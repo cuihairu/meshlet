@@ -106,8 +106,10 @@ pub(crate) fn update_tray(status_path: &std::path::Path, nid: &mut NOTIFYICONDAT
         tracing::info!("tooltip={tooltip}");
 
         let tip_wide: Vec<u16> = tooltip.encode_utf16().collect();
-        for i in 0..127 {
-            nid.szTip[i] = tip_wide.get(i).copied().unwrap_or(0);
+        // Fill the whole buffer so the tip is always NUL-terminated, even if a
+        // previous update left a longer string in place.
+        for (i, slot) in nid.szTip.iter_mut().enumerate() {
+            *slot = tip_wide.get(i).copied().unwrap_or(0);
         }
         nid.uFlags |= NIF_TIP | NIF_ICON;
         unsafe {
