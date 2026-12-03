@@ -385,6 +385,34 @@ impl WindowsNetworkBackend {
         Ok(subnets)
     }
 
+    /// Enumerate addresses of third-party overlay interfaces (e.g. ZeroTier) that
+    /// fall inside an operator-trusted CIDR. Intentionally includes virtual
+    /// interfaces (unlike [`Self::lan_addresses_sync`]) — but only addresses inside
+    /// an explicitly configured `trusted_underlays` CIDR. The managed meshlet
+    /// interface is always excluded (AGENT-ISO-2: no tunnel-in-tunnel loop).
+    pub fn underlay_addresses_sync(
+        &self,
+        trusted: &[meshlet_domain::Ipv4Cidr],
+    ) -> Result<Vec<Ipv4Addr>, NetworkError> {
+        if trusted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut addrs: Vec<Ipv4Addr> = self
+            .lan_ip_entries()?
+            .into_iter()
+            .filter(|(alias, addr, _)| {
+                alias != &self.interface
+                    && !addr.is_loopback()
+                    && !addr.is_unspecified()
+                    && trusted.iter().any(|cidr| cidr.contains(*addr))
+            })
+            .map(|(_, addr, _)| addr)
+            .collect();
+        addrs.sort_unstable();
+        addrs.dedup();
+        Ok(addrs)
+    }
+
     /// The `Get-NetIPAddress` JSON reading (locale-independent): a list of
     /// `(alias, address, prefix)`. PowerShell outputs an object for a single
     /// result and an array for many — normalized uniformly as a `Value`.

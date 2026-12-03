@@ -28,10 +28,11 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::Path;
 
 use meshlet_domain::{
-    classify_probe, classify_promote_probe, decide_direct_path, direct_peer_allowed_ips,
-    is_lan_reachable, on_probe, DirectDecision, DirectLinkStatus, EndpointCandidate, EndpointKind,
-    Ipv4Cidr, PeerEndpoints, PeerLinkAction, PeerLinkState, DIRECT_HEALTH_WINDOW_SECS,
-    DIRECT_PERSISTENT_KEEPALIVE_SECS, DIRECT_PROMOTE_FRESH_SECS, MAX_PROMOTE_ATTEMPTS,
+    classify_probe, classify_promote_probe, decide_direct_path_with_trust, direct_peer_allowed_ips,
+    is_lan_reachable, is_trusted_underlay, on_probe, DirectDecision, DirectLinkStatus,
+    EndpointCandidate, EndpointKind, Ipv4Cidr, PeerEndpoints, PeerLinkAction, PeerLinkState,
+    DIRECT_HEALTH_WINDOW_SECS, DIRECT_PERSISTENT_KEEPALIVE_SECS, DIRECT_PROMOTE_FRESH_SECS,
+    MAX_PROMOTE_ATTEMPTS,
 };
 
 /// Per-peer direct-connection management state (domain state machine state +
@@ -85,6 +86,10 @@ pub struct DirectPeer {
 #[derive(Debug, Default)]
 pub struct DirectManager {
     peers: BTreeMap<String, DirectPeer>,
+    /// Operator-trusted third-party underlay CIDRs. Underlay faces are eligible
+    /// only when their address falls inside one of these (AGENT-ISO-2 still
+    /// absolutely excludes the meshlet overlay itself). Set once at construction.
+    trusted_underlays: Vec<Ipv4Cidr>,
 }
 
 /// Direct actions for one cycle (the executor issues `wg set` from these).
@@ -110,6 +115,13 @@ impl DirectManager {
     /// Build an empty manager (at agent startup).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Attach operator-trusted underlay CIDRs (builder, called once at agent
+    /// construction). Empty = legacy behaviour (underlay faces never eligible).
+    pub fn with_trusted_underlays(mut self, trusted: Vec<Ipv4Cidr>) -> Self {
+        self.trusted_underlays = trusted;
+        self
     }
 
     /// Public keys of direct peers that should survive a plan replay
@@ -155,9 +167,10 @@ impl DirectManager {
         hold_relay: &BTreeSet<String>,
         suppress_promote: &BTreeMap<String, String>,
     ) -> (Vec<DirectUpdate>, Vec<PeerDecisionRecord>) {
-        plan_updates_logged(
+        plan_updates_logged_with_trust(
             wanted,
             my_lan_subnets,
+            &self.trusted_underlays,
             scope,
             self_vip,
             &mut self.peers,
@@ -433,6 +446,36 @@ pub fn plan_updates_logged(
     hold_relay: &BTreeSet<String>,
     suppress_promote: &BTreeMap<String, String>,
 ) -> (Vec<DirectUpdate>, Vec<PeerDecisionRecord>) {
+    plan_updates_logged_with_trust(
+        wanted,
+        my_lan_subnets,
+        &[],
+        scope,
+        self_vip,
+        current,
+        handshake_ages,
+        degraded,
+        unhealthy_faces,
+        hold_relay,
+        suppress_promote,
+    )
+}
+
+/// Like [plan_updates_logged] but honours operator-trusted underlay faces.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_updates_logged_with_trust(
+    wanted: &[PeerEndpoints],
+    my_lan_subnets: &[Ipv4Cidr],
+    trusted_underlays: &[Ipv4Cidr],
+    scope: Ipv4Cidr,
+    self_vip: Ipv4Addr,
+    current: &mut BTreeMap<String, DirectPeer>,
+    handshake_ages: &BTreeMap<String, u64>,
+    degraded: &BTreeMap<String, bool>,
+    unhealthy_faces: &BTreeSet<(String, EndpointCandidate)>,
+    hold_relay: &BTreeSet<String>,
+    suppress_promote: &BTreeMap<String, String>,
+) -> (Vec<DirectUpdate>, Vec<PeerDecisionRecord>) {
     let mut updates = Vec::new();
     let mut records = Vec::new();
 
@@ -517,13 +560,15 @@ pub fn plan_updates_logged(
         let memory = current
             .get(&key)
             .and_then(|entry| entry.last_direct)
-            .filter(|c| is_viable_endpoint(c, my_lan_subnets, scope));
+            .filter(|c| is_viable_endpoint_with_trust(c, my_lan_subnets, trusted_underlays, scope));
         let decision = match state {
             PeerLinkState::Relay => {
                 match memory {
                     Some(c) if !unhealthy(&c) => {
                         used_memory_face = true;
-                        DirectDecision::SameLan(c)
+                        // Rebuild the decision variant from the face's kind so an
+                        // underlay memory face stays classified correctly.
+                        memory_decision(c, trusted_underlays)
                     }
                     _ => {
                         let healthy: Vec<_> = candidates
@@ -531,10 +576,20 @@ pub fn plan_updates_logged(
                             .copied()
                             .filter(|c| !unhealthy(c))
                             .collect();
-                        let filtered = decide_direct_path(my_lan_subnets, &healthy);
+                        let filtered = decide_direct_path_with_trust(
+                            my_lan_subnets,
+                            trusted_underlays,
+                            &healthy,
+                        );
                         if matches!(filtered, DirectDecision::Relay) {
-                            let full = decide_direct_path(my_lan_subnets, &candidates);
-                            if let DirectDecision::SameLan(c) | DirectDecision::HolePunch(c) = full
+                            let full = decide_direct_path_with_trust(
+                                my_lan_subnets,
+                                trusted_underlays,
+                                &candidates,
+                            );
+                            if let DirectDecision::SameLan(c)
+                            | DirectDecision::TrustedUnderlay(c)
+                            | DirectDecision::HolePunch(c) = full
                             {
                                 deferred_face = Some(c);
                             } else if let Some(c) = memory {
@@ -548,7 +603,7 @@ pub fn plan_updates_logged(
                     }
                 }
             }
-            _ => decide_direct_path(my_lan_subnets, &candidates),
+            _ => decide_direct_path_with_trust(my_lan_subnets, trusted_underlays, &candidates),
         };
         // SEL-003 recovery gate: fewer than N consecutive healthy rounds since
         // falling back to relay → stay on relay (no immediate switch back;
@@ -750,12 +805,16 @@ pub fn plan_updates_logged(
             let current_viable = current
                 .get(&key)
                 .and_then(|entry| crate::agent::endpoint::parse_endpoint_candidate(&entry.endpoint))
-                .map(|c| is_viable_endpoint(&c, my_lan_subnets, scope))
+                .map(|c| {
+                    is_viable_endpoint_with_trust(&c, my_lan_subnets, trusted_underlays, scope)
+                })
                 .unwrap_or(true);
             if !current_viable
                 && matches!(
                     decision,
-                    DirectDecision::SameLan(_) | DirectDecision::HolePunch(_)
+                    DirectDecision::SameLan(_)
+                        | DirectDecision::TrustedUnderlay(_)
+                        | DirectDecision::HolePunch(_)
                 )
             {
                 tracing::info!(
@@ -783,7 +842,10 @@ pub fn plan_updates_logged(
         let mut last_direct = current.get(&key).and_then(|entry| entry.last_direct);
         match &action {
             PeerLinkAction::Promote(path) => {
-                if let DirectDecision::SameLan(c) | DirectDecision::HolePunch(c) = *path {
+                if let DirectDecision::SameLan(c)
+                | DirectDecision::TrustedUnderlay(c)
+                | DirectDecision::HolePunch(c) = *path
+                {
                     last_direct = Some(c);
                 }
             }
@@ -965,24 +1027,51 @@ pub(crate) fn is_viable_endpoint(
     my_lan_subnets: &[Ipv4Cidr],
     scope: Ipv4Cidr,
 ) -> bool {
+    is_viable_endpoint_with_trust(candidate, my_lan_subnets, &[], scope)
+}
+
+/// Like [is_viable_endpoint] but also accepts faces the operator explicitly
+/// marked trusted. AGENT-ISO-2's overlay exclusion stays absolute — a trusted
+/// underlay can never be the meshlet overlay itself.
+pub(crate) fn is_viable_endpoint_with_trust(
+    candidate: &EndpointCandidate,
+    my_lan_subnets: &[Ipv4Cidr],
+    trusted_underlays: &[Ipv4Cidr],
+    scope: Ipv4Cidr,
+) -> bool {
+    // Absolute: the meshlet overlay is never a valid face, trusted or not.
     if scope.contains(candidate.ip) {
         return false;
     }
-    is_lan_reachable(my_lan_subnets, candidate) || candidate.kind == EndpointKind::Public
+    is_lan_reachable(my_lan_subnets, candidate)
+        || candidate.kind == EndpointKind::Public
+        || is_trusted_underlay(trusted_underlays, candidate)
 }
 
-/// The endpoint of the decision path (SameLan / HolePunch each yield a direct
-/// address).
+/// The endpoint of the decision path (SameLan / TrustedUnderlay / HolePunch each
+/// yield a direct address).
 fn path_endpoint(path: DirectDecision) -> SocketAddrV4 {
     match path {
-        DirectDecision::SameLan(candidate) | DirectDecision::HolePunch(candidate) => {
-            candidate.socket()
-        }
+        DirectDecision::SameLan(candidate)
+        | DirectDecision::TrustedUnderlay(candidate)
+        | DirectDecision::HolePunch(candidate) => candidate.socket(),
         DirectDecision::Relay => {
             // `on_probe` only issues Promote on a non-Relay decision; this
             // arm is unreachable.
             SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)
         }
+    }
+}
+
+/// Rebuild a decision variant for a remembered face. A trusted-underlay face
+/// stays classified as `TrustedUnderlay`; everything else keeps the legacy
+/// `SameLan` treatment (the memory face only supplies an endpoint, so the exact
+/// variant does not change behaviour).
+fn memory_decision(candidate: EndpointCandidate, trusted: &[Ipv4Cidr]) -> DirectDecision {
+    if is_trusted_underlay(trusted, &candidate) {
+        DirectDecision::TrustedUnderlay(candidate)
+    } else {
+        DirectDecision::SameLan(candidate)
     }
 }
 

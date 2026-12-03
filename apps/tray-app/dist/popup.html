@@ -7,6 +7,10 @@
   <style>
     :root { color-scheme: dark; }
     * { margin: 0; padding: 0; box-sizing: border-box; }
+    /* The webview paints the html canvas white by default. Any gap between the
+       rounded body and the window edge shows up as a white rim in the tray
+       popup, so paint the root the same dark color as the app. */
+    html { background: #101821; }
     html, body { border-radius: 12px; overflow: hidden; }
     body {
       font-family: "Segoe UI", "PingFang SC", system-ui, sans-serif;
@@ -186,7 +190,13 @@
       const wgIf = (diag.interfaces || []).find(i => /meshlet|wg/i.test(i.name) && i.ipv4);
       document.getElementById('vOverlayIp').textContent =
         wgIf ? (wgIf.ipv4 + (wgIf.prefix != null ? '/' + wgIf.prefix : '')) : '—';
-      const wgUp = (diag.interfaces || []).some(i => /meshlet|wg/i.test(i.name) && i.state === 'up');
+      // Windows reports NetAdapter.Status verbatim as `Up`/`Down` (capitalized),
+      // Linux reports `UP`/`DOWN`; older builds used `connected`. Compare
+      // case-insensitively across all of them so the tunnel is not falsely
+      // shown as "no interface" when it is actually present and up.
+      const ifaceUp = i => /^(up|connected)$/i.test(String(i.state || '').trim());
+      const wgIfaces = (diag.interfaces || []).filter(i => /meshlet|wg|wg-mlt/i.test(i.name));
+      const wgUp = wgIfaces.some(ifaceUp);
       document.getElementById('vTunnel').textContent = wgUp ? t.tunnelUp : t.tunnelDown;
     }
     function renderPeers(peers) {

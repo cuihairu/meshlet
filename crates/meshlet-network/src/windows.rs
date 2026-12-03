@@ -32,6 +32,7 @@ mod nat;
 mod netsh;
 mod parsing;
 mod process_cmds;
+mod registry;
 mod route;
 mod wireguard;
 

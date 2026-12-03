@@ -37,6 +37,15 @@ struct RawBackoffConfig {
 struct RawDirectConnectConfig {
     enabled: Option<bool>,
     listen_port: Option<u16>,
+    /// Operator-trusted third-party underlay CIDRs (e.g. `["10.147.19.0/24"]` for
+    /// ZeroTier). Peers whose reported underlay address falls inside one of these
+    /// become eligible direct faces. Empty = feature off (legacy behaviour).
+    trusted_underlays: Option<Vec<String>>,
+    /// Enable UDP broadcast neighbour discovery on physical LAN interfaces
+    /// (mutual discovery of same-L2 peers). Default off.
+    lan_discovery: Option<bool>,
+    /// UDP port for LAN neighbour discovery (both advertise and listen). Default 51821.
+    lan_discovery_port: Option<u16>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -304,6 +313,13 @@ pub struct DirectConnectConfig {
     /// Dataplane WireGuard listen port (used by direct-connection candidate
     /// endpoints): the firewall must allow this UDP port.
     pub listen_port: u16,
+    /// Operator-trusted third-party underlay subnets. Only underlay faces whose
+    /// address falls inside one of these CIDRs are eligible for direct connect.
+    pub trusted_underlays: Vec<meshlet_domain::Ipv4Cidr>,
+    /// UDP broadcast neighbour discovery on physical LAN interfaces.
+    pub lan_discovery: bool,
+    /// UDP port used by LAN neighbour discovery.
+    pub lan_discovery_port: u16,
 }
 
 impl Default for DirectConnectConfig {
@@ -311,6 +327,9 @@ impl Default for DirectConnectConfig {
         Self {
             enabled: true,
             listen_port: 51820,
+            trusted_underlays: Vec::new(),
+            lan_discovery: false,
+            lan_discovery_port: 51821,
         }
     }
 }
@@ -579,6 +598,15 @@ impl AgentConfig {
             }
         };
         let raw_dc = dataplane.direct_connect.unwrap_or_default();
+        let mut trusted_underlays = Vec::new();
+        for raw in raw_dc.trusted_underlays.unwrap_or_default() {
+            let cidr: meshlet_domain::Ipv4Cidr = raw.parse().map_err(|_| {
+                ConfigError::InvalidDataPlane(format!(
+                    "dataplane.direct_connect.trusted_underlays contains invalid CIDR {raw:?}"
+                ))
+            })?;
+            trusted_underlays.push(cidr);
+        }
         let direct_connect = DirectConnectConfig {
             enabled: raw_dc
                 .enabled
@@ -586,12 +614,28 @@ impl AgentConfig {
             listen_port: raw_dc
                 .listen_port
                 .unwrap_or(default.dataplane.direct_connect.listen_port),
+            trusted_underlays,
+            lan_discovery: raw_dc
+                .lan_discovery
+                .unwrap_or(default.dataplane.direct_connect.lan_discovery),
+            lan_discovery_port: raw_dc
+                .lan_discovery_port
+                .unwrap_or(default.dataplane.direct_connect.lan_discovery_port),
         };
         if direct_connect.listen_port == 0 {
             return Err(ConfigError::InvalidDataPlane(
                 "dataplane.direct_connect.listen_port must be 1..=65535".into(),
             ));
         }
+        if direct_connect.lan_discovery && direct_connect.lan_discovery_port == 0 {
+            return Err(ConfigError::InvalidDataPlane(
+                "dataplane.direct_connect.lan_discovery_port must be 1..=65535".into(),
+            ));
+        }
+        // NOTE: a trusted underlay must never overlap the meshlet overlay itself (that
+        // would reintroduce the tunnel-in-tunnel loop AGENT-ISO-2 prevents). The overlay
+        // CIDR comes from the server-issued plan, not this config, so the check lives in
+        // the agent's decision layer (`is_viable_endpoint`: `scope.contains` is absolute).
         let raw_probe = dataplane.probe.unwrap_or_default();
         // The switch-cooldown default = interval×required×2 (per the proposal),
         // so both must be resolved first.

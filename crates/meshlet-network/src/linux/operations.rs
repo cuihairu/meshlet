@@ -142,6 +142,37 @@ impl LinuxNetworkBackend {
         Ok(subnets)
     }
 
+    /// Enumerate addresses of third-party overlay interfaces (e.g. ZeroTier `zt*`,
+    /// Tailscale) that fall inside an operator-trusted CIDR. Unlike
+    /// [`lan_addresses_sync`] this intentionally includes virtual overlay
+    /// interfaces — but **only** when their address is inside a CIDR the operator
+    /// explicitly listed in `trusted_underlays`. The managed meshlet interface is
+    /// always excluded (AGENT-ISO-2: never let the overlay itself be an underlay
+    /// face, which would loop the tunnel through itself).
+    pub fn underlay_addresses_sync(
+        &self,
+        trusted: &[meshlet_domain::Ipv4Cidr],
+    ) -> Result<Vec<Ipv4Addr>, NetworkError> {
+        if trusted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let out = self.run(&["ip", "-4", "-o", "addr", "show"])?;
+        let mut addrs: Vec<Ipv4Addr> = parse_ip_octet_addrs(&String::from_utf8_lossy(&out.stdout))
+            .into_iter()
+            .filter(|(ifname, addr)| {
+                ifname != &self.interface
+                    && ifname != "lo"
+                    && !addr.is_loopback()
+                    && !addr.is_unspecified()
+                    && trusted.iter().any(|cidr| cidr.contains(*addr))
+            })
+            .map(|(_, addr)| addr)
+            .collect();
+        addrs.sort_unstable();
+        addrs.dedup();
+        Ok(addrs)
+    }
+
     /// R-DIAG network diagnostics information surface (2026-11-01 user
     /// directive): three snapshot families.
     ///

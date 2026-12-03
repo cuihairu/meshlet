@@ -35,6 +35,8 @@ use crate::agent::receipts::PendingReceipt;
 pub use paths::read_private_key;
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -70,6 +72,63 @@ const BACKOFF_MIN_SECS: u64 = 1;
 /// second; without a floor that becomes a tick flood — 1s granularity still
 /// counts as "immediate").
 const NET_WAKE_FLOOR: Duration = Duration::from_secs(1);
+/// Granularity for checking the SCM shutdown flag during a long wait/sleep.
+/// A STOP must be honoured in bounded time even with a 30s poll interval.
+const SHUTDOWN_POLL: Duration = Duration::from_millis(200);
+
+/// Outcome of a shutdown-aware wait on the network-event channel.
+enum WaitOutcome {
+    /// A network-change event woke the wait (immediate retry).
+    Event,
+    /// The full wait elapsed without an event.
+    Timeout,
+    /// The watcher thread is gone; caller must fall back to sleeping.
+    Disconnected,
+    /// SCM stop/shutdown signalled during the wait.
+    Stopped,
+}
+
+/// Like `recv_timeout`, but checks the shutdown flag every [`SHUTDOWN_POLL`]
+/// so a service STOP is not stuck behind a long poll/backoff interval.
+fn wait_for_event(
+    rx: &std::sync::mpsc::Receiver<()>,
+    wait: Duration,
+    shutdown: Option<&AtomicBool>,
+) -> WaitOutcome {
+    let deadline = Instant::now() + wait;
+    loop {
+        if shutdown.is_some_and(|f| f.load(Ordering::SeqCst)) {
+            return WaitOutcome::Stopped;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return WaitOutcome::Timeout;
+        }
+        let slice = remaining.min(SHUTDOWN_POLL);
+        match rx.recv_timeout(slice) {
+            Ok(()) => return WaitOutcome::Event,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return WaitOutcome::Disconnected;
+            }
+        }
+    }
+}
+
+/// Sleep in bounded slices so a service STOP can interrupt a long sleep.
+fn sleep_or_stopped(duration: Duration, shutdown: Option<&AtomicBool>) {
+    let deadline = Instant::now() + duration;
+    loop {
+        if shutdown.is_some_and(|f| f.load(Ordering::SeqCst)) {
+            return;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return;
+        }
+        std::thread::sleep(remaining.min(SHUTDOWN_POLL));
+    }
+}
 
 /// Device-side agent: pull plan → reconcile → apply → heartbeat, in a loop.
 pub struct Agent {
@@ -115,6 +174,10 @@ pub struct Agent {
     /// R-DIAG-2 direct-RTT background runtime: pings direct peers on its own
     /// thread (does not block the tick).
     direct_rtt: crate::direct_rtt::DirectRttRuntime,
+    /// Plan A LAN neighbour discovery runtime (`None` when disabled or socket
+    /// bind failed): broadcasts our direct face on the LAN and caches beacons
+    /// from neighbours. Beacons only enrich peers already authorized by the hub.
+    lan_discovery: Option<crate::lan_discovery::LanDiscoveryRuntime>,
     /// MT-002 task channel: a background worker (its own thread pulls pending
     /// tasks and ack → execute → receipt). The main-loop tick only submits via
     /// [kick](crate::tasks::TaskRuntime::kick) and returns immediately, so a
@@ -271,6 +334,36 @@ impl Agent {
         // config), so `ping_rtt_ms` inside the worker thread does not drag on
         // the main loop.
         let direct_rtt = crate::direct_rtt::DirectRttRuntime::start(backend.clone());
+        // Plan B: operator-trusted underlay CIDRs (e.g. a ZeroTier network) are
+        // eligible direct faces. Extract before `config.dataplane` is moved below.
+        let trusted_underlays = config.dataplane.direct_connect.trusted_underlays.clone();
+        // Plan A: LAN neighbour discovery (opt-in). Derive our WireGuard public
+        // key from the private key and announce our LAN addresses + wg listen
+        // port. All of it is best-effort: no key / no addresses / bind failure
+        // simply leaves discovery disabled.
+        let dc = &config.dataplane.direct_connect;
+        let lan_discovery = if dc.enabled && dc.lan_discovery {
+            let pubkey = private_key
+                .as_deref()
+                .and_then(|k| meshlet_network::keys::public_from_private(k).ok());
+            let addrs = backend
+                .lan_addresses_sync()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|ip| meshlet_domain::is_private_ip(*ip))
+                .collect::<Vec<_>>();
+            match pubkey {
+                Some(key) => crate::lan_discovery::LanDiscoveryRuntime::start(
+                    dc.lan_discovery_port,
+                    key,
+                    dc.listen_port,
+                    addrs,
+                ),
+                None => None,
+            }
+        } else {
+            None
+        };
         Self {
             server_url: config.server_url,
             token: config.device_token.unwrap_or_default(),
@@ -289,11 +382,13 @@ impl Agent {
             backend,
             publish: PublishRuntime::new(),
             direct_ledger: direct_ledger_path(&config.state_dir),
-            direct: DirectManager::load(&direct_ledger_path(&config.state_dir)),
+            direct: DirectManager::load(&direct_ledger_path(&config.state_dir))
+                .with_trusted_underlays(trusted_underlays),
             resolved_direct_port: None,
             direct_port_blocked: false,
             last_direct_probe: None,
             direct_rtt,
+            lan_discovery,
             task_runtime: crate::tasks::TaskRuntime::start(
                 server_url,
                 device_token,
@@ -346,10 +441,31 @@ impl Agent {
     /// by [`NET_WAKE_FLOOR`]: the event burst of a single network change must
     /// not become a tick flood.
     pub fn run(mut self) -> ! {
+        // `None` shutdown flag: the normal entry path never stops (unchanged
+        // behaviour from before the Windows service mode was added).
+        self.run_loop(None);
+        unreachable!("run_loop returns only when a shutdown flag is set")
+    }
+
+    /// Service-mode entry: same loop, but exits promptly when the SCM handler
+    /// sets `shutdown`, so the single-instance lock and IPC endpoint are
+    /// released and the service can report SERVICE_STOPPED honestly.
+    pub fn run_until(mut self, shutdown: Arc<AtomicBool>) {
+        self.run_loop(Some(shutdown));
+    }
+
+    fn run_loop(&mut self, shutdown: Option<Arc<AtomicBool>>) {
         let mut backoff = Duration::from_secs(BACKOFF_MIN_SECS);
         let net_events = crate::net_event::watch();
         let mut last_net_wake: Option<Instant> = None;
         loop {
+            if shutdown
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::SeqCst))
+            {
+                tracing::info!("shutdown requested: leaving reconcile loop");
+                break;
+            }
             match self.tick() {
                 Ok(()) => backoff = Duration::from_secs(BACKOFF_MIN_SECS),
                 Err(e) => {
@@ -361,8 +477,8 @@ impl Agent {
             } else {
                 backoff
             };
-            match net_events.recv_timeout(wait) {
-                Ok(()) => {
+            match wait_for_event(&net_events, wait, shutdown.as_deref()) {
+                WaitOutcome::Event => {
                     // Drain the events already queued: one batch triggers only
                     // one immediate retry.
                     while net_events.try_recv().is_ok() {}
@@ -374,7 +490,7 @@ impl Agent {
                     if let Some(last) = last_net_wake {
                         let since = last.elapsed();
                         if since < NET_WAKE_FLOOR {
-                            std::thread::sleep(NET_WAKE_FLOOR - since);
+                            sleep_or_stopped(NET_WAKE_FLOOR - since, shutdown.as_deref());
                             while net_events.try_recv().is_ok() {}
                         }
                     }
@@ -389,12 +505,14 @@ impl Agent {
                     self.last_direct_probe = None;
                     tracing::info!("network change observed: retrying immediately");
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                WaitOutcome::Timeout => {}
                 // The watcher thread is gone (subscription failed / exited):
                 // fall back to plain sleep — Disconnected returns immediately,
                 // and ignoring it would be busy-spinning.
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    std::thread::sleep(wait);
+                WaitOutcome::Disconnected => sleep_or_stopped(wait, shutdown.as_deref()),
+                WaitOutcome::Stopped => {
+                    tracing::info!("shutdown requested while waiting: leaving reconcile loop");
+                    break;
                 }
             }
             backoff = (backoff * 2).min(Duration::from_secs(BACKOFF_MAX_SECS));

@@ -31,8 +31,8 @@ mod test_support;
 
 pub use allowed_ips::{direct_peer_allowed_ips, DirectPeerError};
 pub use endpoint::{
-    decide_direct_path, is_lan_reachable, is_private_ip, DirectDecision, EndpointCandidate,
-    EndpointKind,
+    decide_direct_path, decide_direct_path_with_trust, is_lan_reachable, is_private_ip,
+    is_trusted_underlay, DirectDecision, EndpointCandidate, EndpointKind,
 };
 pub use link::{
     classify_probe, classify_promote_probe, on_probe, DirectCandidateStatus, DirectLinkStatus,

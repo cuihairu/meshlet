@@ -380,7 +380,8 @@
       const wgIf = diag.interfaces.find(i => /meshlet|wg/i.test(i.name) && i.ipv4);
       document.getElementById('overlayIp').textContent =
         wgIf ? wgIf.ipv4 + (wgIf.prefix != null ? '/' + wgIf.prefix : '') : '—';
-      const wgUp = diag.interfaces.some(i => /meshlet|wg/i.test(i.name) && i.state === 'up');
+      // Windows NetAdapter.Status arrives verbatim as `Up`/`Down`; match case-insensitively.
+      const wgUp = diag.interfaces.some(i => /meshlet|wg/i.test(i.name) && /^up$/i.test(i.state || ''));
       document.getElementById('tunnelState').textContent =
         wgUp ? (lang === 'zh' ? 'up（接口在位）' : 'up (interface present)')
              : (lang === 'zh' ? 'down（无接口）' : 'down (no interface)');

@@ -4,6 +4,7 @@ use std::net::Ipv4Addr;
 /// Parse `reg query IPEnableRouter` output into a boolean (`0x1` → true,
 /// `0x0` → false, value missing / anything else → None). Pure string verdict:
 /// the Windows language pack does not affect the `0x` prefix.
+#[cfg(test)]
 pub(super) fn parse_ip_enable_router(text: &str) -> Option<bool> {
     if text.contains("0x1") {
         Some(true)

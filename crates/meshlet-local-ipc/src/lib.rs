@@ -103,6 +103,13 @@ pub fn socket_path(state_dir: &Path) -> PathBuf {
     state_dir.join(SOCKET_FILE)
 }
 
+/// Fallback socket name when the canonical path is occupied by a stale,
+/// undeletable file: `local-agent-<pid>.sock`. Deterministic and unique per
+/// agent process so two live agents never collide.
+pub fn socket_path_with_suffix(state_dir: &Path, pid: u32) -> PathBuf {
+    state_dir.join(format!("local-agent-{pid}.sock"))
+}
+
 pub fn write_handoff(state_dir: &Path, handoff: &Handoff) -> std::io::Result<()> {
     let body = serde_json::to_vec(handoff).map_err(std::io::Error::other)?;
     let target = handoff_path(state_dir);
@@ -208,7 +215,7 @@ where
     F: Fn(Request) -> Response + Send + Sync + 'static,
 {
     std::fs::create_dir_all(state_dir).map_err(|e| format!("create state dir: {e}"))?;
-    let path = socket_path(state_dir);
+    let mut path = socket_path(state_dir);
 
     // A leftover file from a crash is safe to remove only if nothing is
     // listening on it. A successful connect means another live agent owns it.
@@ -216,7 +223,24 @@ where
         let _ = std::fs::remove_file(&path);
     }
 
-    let listener = UnixListener::bind(&path).map_err(|e| format!("bind local socket: {e}"))?;
+    // On Windows the socket is an AF_UNIX reparse point. Under a restricted
+    // token it may not be deletable (ACL denies DELETE) even though nothing is
+    // listening — `bind` then fails with AddrInUse forever. Fall back to a
+    // unique path and publish it through the handoff file, which clients
+    // already treat as the source of truth. This keeps a stale, undeletable
+    // socket from permanently disabling local IPC.
+    let listener = match UnixListener::bind(&path) {
+        Ok(listener) => listener,
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+            let fallback = socket_path_with_suffix(state_dir, std::process::id());
+            if fallback == path {
+                return Err(format!("bind local socket: {error}"));
+            }
+            path = fallback;
+            UnixListener::bind(&path).map_err(|e| format!("bind local socket: {e}"))?
+        }
+        Err(error) => return Err(format!("bind local socket: {error}")),
+    };
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -328,6 +352,18 @@ mod tests {
         let err = Response::failure("nope");
         assert!(!err.ok);
         assert_eq!(err.error.as_deref(), Some("nope"));
+    }
+
+    #[test]
+    fn fallback_socket_name_is_pid_scoped() {
+        assert_eq!(
+            socket_path_with_suffix(Path::new("state"), 4242),
+            Path::new("state").join("local-agent-4242.sock")
+        );
+        assert_ne!(
+            socket_path_with_suffix(Path::new("state"), 4242),
+            socket_path_with_suffix(Path::new("state"), 4243)
+        );
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::net::Ipv4Addr;
 
 use crate::cidr::Ipv4Cidr;
 use crate::entities::{Device, DeviceId};
-use crate::p2p::endpoint::{is_private_ip, EndpointCandidate};
+use crate::p2p::endpoint::{is_private_ip, EndpointCandidate, EndpointKind};
 use crate::p2p::link::DirectLinkStatus;
 
 /// Local direct-connect entry points reported in the agent heartbeat: this host's wg UDP
@@ -20,6 +20,11 @@ pub struct DirectEndpointReport {
     pub listen_port: u16,
     /// RFC1918 addresses of this host's interfaces (no port; the port is always `listen_port`).
     pub lan_addrs: Vec<Ipv4Addr>,
+    /// Addresses of third-party overlay interfaces (ZeroTier/Tailscale) that this host
+    /// has explicitly marked trusted in its config. `#[serde(default)]` keeps older
+    /// agents (which never send this field) compatible with newer hubs.
+    #[serde(default)]
+    pub underlay_addrs: Vec<Ipv4Addr>,
 }
 
 /// Per-device direct-connect state recorded by the hub: the most recently observed agent
@@ -84,7 +89,24 @@ pub fn endpoint_candidates(
         .collect();
     lan.sort_by_key(|c| (c.ip, c.port));
     lan.dedup();
+    // Trusted-underlay candidates carry their own kind tag, so the agent can tell
+    // them apart from LAN faces and apply the trusted-CIDR gate at decision time.
+    // Only the addresses the agent itself classified as trusted are listed here.
+    let mut underlay: Vec<_> = report
+        .underlay_addrs
+        .iter()
+        .copied()
+        .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+        .map(|ip| EndpointCandidate {
+            ip,
+            port: report.listen_port,
+            kind: EndpointKind::Underlay,
+        })
+        .collect();
+    underlay.sort_by_key(|c| (c.ip, c.port));
+    underlay.dedup();
     let mut out = lan;
+    out.extend(underlay);
     if let Some(c) = public_candidate(observed_ip, report.listen_port) {
         out.push(c);
     }
@@ -120,6 +142,20 @@ pub fn peer_endpoints_for(
     devices: &[Device],
     direct: &BTreeMap<DeviceId, DeviceDirectState>,
 ) -> Vec<PeerEndpoints> {
+    // Plan C (same-NAT suppression): the hub observed this device's own public
+    // IP at heartbeat time. A peer whose public candidate shares that IP is
+    // behind the same NAT — two endpoints on one public address cannot hairpin
+    // to each other (the router would have to send a packet back out the same
+    // interface it arrived on, which most NATs do not do). Such a candidate can
+    // never produce a handshake, yet every probe round promotes to it and then
+    // demotes, churning the state machine. Drop it here, at distribution time,
+    // so the agent only ever sees reachable candidates (LAN / trusted underlay
+    // survive; only the futile Public face is removed).
+    let self_public_ip = direct
+        .get(self_id)
+        .and_then(|s| s.observed_ip)
+        .filter(|ip| !is_private_ip(*ip));
+
     let mut out = Vec::new();
     for device in devices {
         if &device.id == self_id || !device.is_active() {
@@ -134,7 +170,10 @@ pub fn peer_endpoints_for(
         if !scope_cidr.contains(device.virtual_ipv4) {
             continue;
         }
-        let endpoints = endpoint_candidates(state.observed_ip, report);
+        let mut endpoints = endpoint_candidates(state.observed_ip, report);
+        if let Some(own_ip) = self_public_ip {
+            endpoints.retain(|c| !(c.kind == EndpointKind::Public && c.ip == own_ip));
+        }
         if endpoints.is_empty() {
             continue;
         }
@@ -158,6 +197,7 @@ mod tests {
     };
     use crate::entities::{Device, DeviceId, DeviceStatus, NetworkId, Platform, SegmentId};
     use crate::p2p::test_support::{cidr, lan, public, OVERLAY};
+    use crate::EndpointKind;
     use std::collections::BTreeMap;
 
     fn device(id: &str, ip: &str, status: DeviceStatus) -> Device {
@@ -185,6 +225,7 @@ mod tests {
         DirectEndpointReport {
             listen_port: port,
             lan_addrs: addrs.iter().map(|a| a.parse().unwrap()).collect(),
+            underlay_addrs: Vec::new(),
         }
     }
 
@@ -376,6 +417,74 @@ mod tests {
         direct.insert(DeviceId("dev-a".into()), DeviceDirectState::default());
         let list = peer_endpoints_for(cidr(OVERLAY), &DeviceId("dev-b".into()), &devices, &direct);
         assert!(list.is_empty());
+    }
+
+    #[test]
+    fn peer_endpoints_drops_same_nat_public_candidate() {
+        // Self and dev-a are observed at the same public IP -> same NAT. The
+        // futile Public face must be stripped so no promote/demote churn occurs;
+        // dev-b at a different public IP keeps its face.
+        let devices = vec![
+            device("dev-a", "10.240.0.2", DeviceStatus::Active),
+            device("dev-b", "10.240.0.3", DeviceStatus::Active),
+            device("dev-c", "10.240.0.4", DeviceStatus::Active),
+        ];
+        let mut direct = BTreeMap::new();
+        // Self observation (same public IP as dev-a).
+        direct.insert(
+            DeviceId("dev-self".into()),
+            DeviceDirectState {
+                observed_ip: Some("180.152.54.66".parse().unwrap()),
+                report: Some(report(51820, &[])),
+                links: Vec::new(),
+            },
+        );
+        // dev-a: same public IP + a private LAN address.
+        direct.insert(
+            DeviceId("dev-a".into()),
+            DeviceDirectState {
+                observed_ip: Some("180.152.54.66".parse().unwrap()),
+                report: Some(report(51820, &["10.147.19.166"])),
+                links: Vec::new(),
+            },
+        );
+        // dev-b: a different public IP.
+        direct.insert(
+            DeviceId("dev-b".into()),
+            DeviceDirectState {
+                observed_ip: Some("203.0.113.9".parse().unwrap()),
+                report: Some(report(51820, &[])),
+                links: Vec::new(),
+            },
+        );
+        // dev-c: same public IP but no other face -> no candidates at all.
+        direct.insert(
+            DeviceId("dev-c".into()),
+            DeviceDirectState {
+                observed_ip: Some("180.152.54.66".parse().unwrap()),
+                report: Some(report(51820, &[])),
+                links: Vec::new(),
+            },
+        );
+
+        let list = peer_endpoints_for(
+            cidr(OVERLAY),
+            &DeviceId("dev-self".into()),
+            &devices,
+            &direct,
+        );
+        // dev-a survives (LAN face kept, public stripped); dev-b keeps public;
+        // dev-c is dropped entirely (no reachable face remains).
+        assert_eq!(list.len(), 2, "{list:?}");
+        let a = list.iter().find(|p| p.device_id.0 == "dev-a").unwrap();
+        assert!(a.endpoints.iter().all(|c| c.kind != EndpointKind::Public));
+        assert!(a.endpoints.iter().any(|c| c.kind == EndpointKind::Lan));
+        let b = list.iter().find(|p| p.device_id.0 == "dev-b").unwrap();
+        assert!(b
+            .endpoints
+            .iter()
+            .any(|c| c.kind == EndpointKind::Public && c.ip.to_string() == "203.0.113.9"));
+        assert!(list.iter().all(|p| p.device_id.0 != "dev-c"));
     }
 
     #[test]

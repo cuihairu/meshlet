@@ -342,21 +342,30 @@ mod tests {
 
     #[test]
     fn direct_report_gates_on_resolved_port_and_carries_it() {
-        let report = direct_report_from(Some(51820), vec!["192.168.1.50".parse().unwrap()])
-            .expect("resolved");
+        let report = direct_report_from(
+            Some(51820),
+            vec!["192.168.1.50".parse().unwrap()],
+            vec!["10.147.19.97".parse().unwrap()],
+        )
+        .expect("resolved");
         assert_eq!(report.listen_port, 51820);
         assert_eq!(
             report.lan_addrs,
             vec!["192.168.1.50".parse::<Ipv4Addr>().unwrap()]
         );
+        assert_eq!(
+            report.underlay_addrs,
+            vec!["10.147.19.97".parse::<Ipv4Addr>().unwrap()]
+        );
 
         // Empty candidates are still valid (the peer may try the publicly observed address).
-        let report = direct_report_from(Some(51820), vec![]).expect("empty candidates");
+        let report = direct_report_from(Some(51820), vec![], vec![]).expect("empty candidates");
         assert!(report.lan_addrs.is_empty());
+        assert!(report.underlay_addrs.is_empty());
 
         // Effective port missing (disabled / unresolved / all candidates blocked shut by WIN-PORT-1 B2):
         // the report is omitted (None), no endpoint fabricated - reporting a port this machine cannot bind just points the peer at a dead port.
-        assert_eq!(direct_report_from(None, vec![]), None);
+        assert_eq!(direct_report_from(None, vec![], vec![]), None);
     }
 
     #[test]

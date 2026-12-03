@@ -27,13 +27,17 @@ pub mod desktop_unsupported;
 pub mod direct;
 pub mod direct_rtt;
 pub mod instance_lock;
+pub mod lan_discovery;
 pub mod local_ipc;
 pub mod mcp;
 pub mod net_event;
 pub mod probe;
 pub mod reconcile;
+pub mod runner;
 pub mod self_update;
 pub mod server;
+#[cfg(windows)]
+pub mod service_mode;
 pub mod ssh_sync;
 pub mod tasks;
 pub mod tray;

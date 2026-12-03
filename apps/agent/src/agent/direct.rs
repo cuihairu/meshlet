@@ -90,6 +90,16 @@ impl super::Agent {
                 return;
             }
         };
+        // Plan A: LAN neighbour discovery only *enriches* peers the hub already
+        // authorized (matched by WireGuard public key). Unknown beacons are
+        // ignored by the merge; discovered faces still pass the AGENT-ISO-3
+        // viability filter below before they can be used.
+        if let Some(discovery) = &self.lan_discovery {
+            let enriched = discovery.enrich(&wanted);
+            if enriched != wanted {
+                wanted = enriched;
+            }
+        }
         let now_secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())

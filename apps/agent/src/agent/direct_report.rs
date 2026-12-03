@@ -15,9 +15,11 @@ use meshlet_domain::DirectEndpointReport;
 pub(super) fn direct_report_from(
     listen_port: Option<u16>,
     lan_addrs: Vec<Ipv4Addr>,
+    underlay_addrs: Vec<Ipv4Addr>,
 ) -> Option<DirectEndpointReport> {
     Some(DirectEndpointReport {
         listen_port: listen_port?,
         lan_addrs,
+        underlay_addrs,
     })
 }

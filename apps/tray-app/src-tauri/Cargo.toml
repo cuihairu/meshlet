@@ -19,6 +19,12 @@ meshlet-commands = { workspace = true }
 meshlet-local-ipc = { workspace = true }
 meshlet-network = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Registry",
+] }
+
 [dev-dependencies]
 # Mock runtime for the contract tests (MockRuntime is platform-independent, so both the host and cross-check legs compile).
 tauri = { version = "2", features = ["test"] }

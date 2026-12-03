@@ -11,8 +11,8 @@ impl WindowsNetworkBackend {
     /// ordered by the user 2026-11-01): three kinds of snapshots.
     ///
     /// - route table: `route print` (raw full IPv4 table);
-    /// - interface list: `Get-NetIPConfiguration` (Name / IPv4 / Prefix / MTU /
-    ///   InterfaceOperationalStatus);
+    /// - interface list: `Get-NetIPConfiguration` (Name / IPv4 / Prefix / IP-layer
+    ///   MTU from `Get-NetIPInterface.NlMtu` / InterfaceOperationalStatus);
     /// - wg-mlt readings: parsed from `wg.exe show <if> dump` (same source as
     ///   [parse_wg_dump_peers] but keeping the endpoint / handshake / transfer
     ///   columns, [WgPeerDiagnostic]).
@@ -36,11 +36,18 @@ impl WindowsNetworkBackend {
             })
             .unwrap_or_default();
 
+        // NDIS adapter `MtuSize` is not the IP-layer MTU. WireGuardNT/Wintun
+        // advertise 2147483552 (0x7FFFFFE0, i.e. "unspecified") there while the
+        // stack actually carries 1420; showing the NDIS value in the diagnostic
+        // table looks like a 2 GiB jumbo tunnel. `Get-NetIPInterface.NlMtu` is
+        // the value the dataplane uses (same as `netsh interface ipv4 show
+        // subinterfaces`), so read that instead. Verified on wg-meshlet:
+        // MtuSize=2147483552, NlMtu=1420.
         let interfaces = std::process::Command::new("powershell")
             .args([
                 "-NoProfile",
                 "-Command",
-                "Get-NetIPConfiguration | Where-Object { $_.IPv4Address } | ForEach-Object {                  $addr = $_.IPv4Address | Select-Object -First 1;                  $name = $_.InterfaceAlias;                  $state = $_.NetAdapter.Status;                  $mtu = (Get-NetAdapter -Name $name -ErrorAction SilentlyContinue).MtuSize;                  $prefix = if ($addr) { $addr.PrefixLength } else { '' };                  [PSCustomObject]@{ Name=$name; IP=$addr.IPAddress; Prefix=$prefix; State=$state; Mtu=$mtu } } |                  ConvertTo-Json -Compress",
+                "Get-NetIPConfiguration | Where-Object { $_.IPv4Address } | ForEach-Object {                  $addr = $_.IPv4Address | Select-Object -First 1;                  $name = $_.InterfaceAlias;                  $state = $_.NetAdapter.Status;                  $mtu = (Get-NetIPInterface -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1).NlMtu;                  $prefix = if ($addr) { $addr.PrefixLength } else { '' };                  [PSCustomObject]@{ Name=$name; IP=$addr.IPAddress; Prefix=$prefix; State=$state; Mtu=$mtu } } |                  ConvertTo-Json -Compress",
             ])
             .no_window()
             .output()

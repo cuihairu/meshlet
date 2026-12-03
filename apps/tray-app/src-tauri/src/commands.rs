@@ -156,47 +156,85 @@ pub(crate) fn set_autostart(enabled: bool) -> Result<(), String> {
     set_autostart_impl(enabled)
 }
 
+/// Registry autostart value managed here and by `scripts/install.ps1` (HKCU Run).
+#[cfg(windows)]
+const AUTOSTART_VALUE: &str = "meshlet";
+
+/// Write/delete the HKCU Run value in-process via advapi32. The previous
+/// `reg.exe` child-process approach failed under a restricted token (`os error
+/// 5`) even though writing HKCU Run needs no elevation; calling the API
+/// directly removes that dependency and keeps the settings toggle working.
+#[cfg(windows)]
+fn set_autostart_registry(enabled: bool) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+        KEY_SET_VALUE, REG_SZ,
+    };
+
+    fn wide(value: &str) -> Vec<u16> {
+        OsStr::new(value).encode_wide().chain(Some(0)).collect()
+    }
+
+    let subkey = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    unsafe {
+        let mut key: HKEY = std::ptr::null_mut();
+        let status = RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            wide(subkey).as_ptr(),
+            0,
+            KEY_SET_VALUE,
+            &mut key,
+        );
+        if status != ERROR_SUCCESS {
+            return Err(format!("open HKCU Run key: os error {status}"));
+        }
+
+        let result = if enabled {
+            let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+            let data = executable.to_string_lossy();
+            // REG_SZ bytes are UTF-16 code units without the terminator; the
+            // terminating NUL is added by the wide() helper. Pass byte length
+            // (excluding the NUL) as cbData, matching reg.exe REG_SZ semantics.
+            let wide_data = wide(&data);
+            let bytes = std::slice::from_raw_parts(
+                wide_data.as_ptr() as *const u8,
+                (wide_data.len() - 1) * std::mem::size_of::<u16>(),
+            );
+            let status = RegSetValueExW(
+                key,
+                wide(AUTOSTART_VALUE).as_ptr(),
+                0,
+                REG_SZ,
+                bytes.as_ptr(),
+                bytes.len() as u32,
+            );
+            if status == ERROR_SUCCESS {
+                Ok(())
+            } else {
+                Err(format!("write autostart value: os error {status}"))
+            }
+        } else {
+            let status = RegDeleteValueW(key, wide(AUTOSTART_VALUE).as_ptr());
+            // Idempotent: a missing value is success, same as the old reg.exe path.
+            if status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND {
+                Ok(())
+            } else {
+                Err(format!("delete autostart value: os error {status}"))
+            }
+        };
+
+        let _ = RegCloseKey(key);
+        result
+    }
+}
+
 fn set_autostart_impl(enabled: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: reg.exe is a console tool; spawning it from a GUI process flashes a window.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-        let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-        if enabled {
-            let mut command = std::process::Command::new("reg");
-            command
-                .args([
-                    "add",
-                    key,
-                    "/v",
-                    "meshlet",
-                    "/t",
-                    "REG_SZ",
-                    "/d",
-                    &executable.to_string_lossy(),
-                    "/f",
-                ])
-                .creation_flags(CREATE_NO_WINDOW);
-            let output = command.output().map_err(|error| error.to_string())?;
-            if !output.status.success() {
-                return Err(String::from_utf8_lossy(&output.stderr).into_owned());
-            }
-        } else {
-            let mut command = std::process::Command::new("reg");
-            command
-                .args(["delete", key, "/v", "meshlet", "/f"])
-                .creation_flags(CREATE_NO_WINDOW);
-            let output = command.output().map_err(|error| error.to_string())?;
-            // Deleting a nonexistent value makes reg report "unable to find"; treat that as idempotent success.
-            if !output.status.success()
-                && !String::from_utf8_lossy(&output.stderr).contains("unable to find")
-            {
-                return Err(String::from_utf8_lossy(&output.stderr).into_owned());
-            }
-        }
-        Ok(())
+        set_autostart_registry(enabled)
     }
     #[cfg(not(windows))]
     {

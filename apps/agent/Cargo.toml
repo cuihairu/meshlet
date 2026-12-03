@@ -38,6 +38,7 @@ windows-sys = { workspace = true, features = [
   "Win32_System_IO",
   "Win32_System_Console",
   "Win32_NetworkManagement_IpHelper",
+  "Win32_System_Services",
 ] }
 
 [build-dependencies]

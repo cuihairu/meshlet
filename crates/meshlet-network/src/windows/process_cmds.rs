@@ -1,5 +1,4 @@
 use super::backend::WindowsNetworkBackend;
-use super::parsing::parse_ip_enable_router;
 use crate::windows_console::NoWindowCommand;
 use crate::NetworkError;
 
@@ -15,17 +14,7 @@ impl WindowsNetworkBackend {
     }
 
     pub(super) fn forwarding_enabled(&self) -> Option<bool> {
-        let output = std::process::Command::new("reg")
-            .args([
-                "query",
-                r"HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters",
-                "/v",
-                "IPEnableRouter",
-            ])
-            .no_window()
-            .output()
-            .ok()?;
-        parse_ip_enable_router(&String::from_utf8_lossy(&output.stdout))
+        super::registry::ip_forwarding_enabled()
     }
 
     /// Make sure IP forwarding is enabled (mirrors Linux
@@ -41,28 +30,9 @@ impl WindowsNetworkBackend {
         if self.forwarding_enabled() == Some(true) {
             return Ok(());
         }
-        let status = std::process::Command::new("reg")
-            .args([
-                "add",
-                r"HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters",
-                "/v",
-                "IPEnableRouter",
-                "/t",
-                "REG_DWORD",
-                "/d",
-                "1",
-                "/f",
-            ])
-            .no_window()
-            .status()
-            .map_err(|error| {
-                NetworkError::Io(format!(
-                    "enable IP forwarding (reg add IPEnableRouter): {error}"
-                ))
-            })?;
-        if !status.success() {
-            return Err(NetworkError::ApplyRejected(
-                "enable IP forwarding failed: `reg add IPEnableRouter=1` did not succeed \
+        if !super::registry::enable_ip_forwarding() {
+            return Err(NetworkError::InsufficientPrivileges(
+                "enable IP forwarding: writing HKLM IPEnableRouter=1 was denied \
                  (run the agent elevated)"
                     .to_string(),
             ));

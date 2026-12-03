@@ -212,6 +212,9 @@ fn agent_direct_connect_defaults_on_and_parses_section() {
     let d = AgentConfig::default().dataplane.direct_connect;
     assert!(d.enabled);
     assert_eq!(d.listen_port, 51820);
+    assert!(d.trusted_underlays.is_empty());
+    assert!(!d.lan_discovery);
+    assert_eq!(d.lan_discovery_port, 51821);
     // Without a [dataplane] section it is likewise on by default.
     assert!(
         AgentConfig::from_toml("")
@@ -231,6 +234,32 @@ listen_port = 20000
     .unwrap();
     assert!(!c.dataplane.direct_connect.enabled);
     assert_eq!(c.dataplane.direct_connect.listen_port, 20000);
+}
+
+#[test]
+fn agent_direct_connect_parses_trusted_underlays_and_lan_discovery() {
+    let c = AgentConfig::from_toml(
+        r#"
+[dataplane.direct_connect]
+trusted_underlays = ["10.147.19.0/24", "100.64.0.0/10"]
+lan_discovery = true
+lan_discovery_port = 51829
+"#,
+    )
+    .unwrap();
+    let d = c.dataplane.direct_connect;
+    assert_eq!(d.trusted_underlays.len(), 2);
+    assert_eq!(d.trusted_underlays[0].to_string(), "10.147.19.0/24");
+    assert!(d.lan_discovery);
+    assert_eq!(d.lan_discovery_port, 51829);
+}
+
+#[test]
+fn agent_direct_connect_rejects_invalid_underlay_cidr() {
+    let err =
+        AgentConfig::from_toml("[dataplane.direct_connect]\ntrusted_underlays = [\"not-a-cidr\"]")
+            .unwrap_err();
+    assert!(matches!(err, ConfigError::InvalidDataPlane(_)));
 }
 
 #[test]

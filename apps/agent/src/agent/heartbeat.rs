@@ -54,9 +54,15 @@ impl super::Agent {
         if !self.dataplane.direct_connect.enabled {
             return None;
         }
+        let trusted = &self.dataplane.direct_connect.trusted_underlays;
+        let underlay_addrs = self
+            .backend
+            .underlay_addresses_sync(trusted)
+            .unwrap_or_default();
         direct_report_from(
             self.resolved_direct_port,
             self.backend.lan_addresses_sync().unwrap_or_default(),
+            underlay_addrs,
         )
     }
 
