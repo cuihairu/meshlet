@@ -122,12 +122,14 @@ impl super::Agent {
                 Vec::new()
             }
         };
-        // AGENT-ISO-3: source filtering — keep only faces "reachable in the same subnet or punchable
-        // on the public internet". The peer's own overlay address (hairpin) and foreign-subnet
-        // addresses (e.g. its ZeroTier address) are all excluded; the peer itself is retained (no usable face = relay, same semantics as no candidate).
+        let trusted_underlays = self.dataplane.direct_connect.trusted_underlays.clone();
+        // AGENT-ISO-3: source filtering — keep same-subnet, public and explicitly
+        // trusted-underlay faces. The peer's own overlay address (hairpin) and
+        // foreign-subnet addresses are excluded; the peer itself is retained (no
+        // usable face = relay, same semantics as no candidate).
         for peer in &mut wanted {
             peer.endpoints
-                .retain(|c| is_viable_endpoint(c, &my_lan_subnets, scope));
+                .retain(|c| is_viable_endpoint(c, &my_lan_subnets, &trusted_underlays, scope));
         }
         // FLIP-001 candidate table reconciliation: insert/refresh the config faces (server authoritative) → reap peers
         // that left the set and expired roaming faces → merge into the effective candidate set (config order first,
@@ -142,7 +144,7 @@ impl super::Agent {
         let mut effective = self.candidates.merge_into(&wanted);
         for peer in &mut effective {
             peer.endpoints
-                .retain(|c| is_viable_endpoint(c, &my_lan_subnets, scope));
+                .retain(|c| is_viable_endpoint(c, &my_lan_subnets, &trusted_underlays, scope));
         }
         // SEL-001: candidate set refresh (reused by the probe thread; no extra server request — zero control-plane load).
         self.probe.update_candidates(&effective);
@@ -201,7 +203,7 @@ impl super::Agent {
         let mut effective = self.candidates.merge_into(&wanted);
         for peer in &mut effective {
             peer.endpoints
-                .retain(|c| is_viable_endpoint(c, &my_lan_subnets, scope));
+                .retain(|c| is_viable_endpoint(c, &my_lan_subnets, &trusted_underlays, scope));
         }
         self.probe.update_candidates(&effective);
         // SEL-003: derive from the probe window whether each peer's **current direct path** is degraded

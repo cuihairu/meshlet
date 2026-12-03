@@ -592,6 +592,17 @@ pub(crate) fn agent_in_direct(
     server_url: &str,
     token: &str,
 ) -> Agent {
+    agent_in_direct_with_trusted_underlays(node, state_dir, listen_port, server_url, token, &[])
+}
+
+pub(crate) fn agent_in_direct_with_trusted_underlays(
+    node: &Node,
+    state_dir: &str,
+    listen_port: u16,
+    server_url: &str,
+    token: &str,
+    trusted_underlays: &[&str],
+) -> Agent {
     let config = AgentConfig {
         server_url: server_url.into(),
         state_dir: state_dir.into(),
@@ -605,6 +616,10 @@ pub(crate) fn agent_in_direct(
             direct_connect: DirectConnectConfig {
                 enabled: true,
                 listen_port,
+                trusted_underlays: trusted_underlays
+                    .iter()
+                    .map(|cidr| cidr.parse().expect("valid trusted underlay CIDR"))
+                    .collect(),
                 ..DirectConnectConfig::default()
             },
             ..DataplaneConfig::default()
@@ -681,11 +696,21 @@ pub(crate) fn spawn_endpoint_server(
 
 /// The per-device candidate list as seen by the server (the `GET .../peers/endpoints` response body).
 pub(crate) fn endpoints_body(public_key: &str, vip: &str, lan_ip: &str, port: u16) -> String {
+    endpoints_body_with_kind(public_key, vip, lan_ip, port, "lan")
+}
+
+pub(crate) fn endpoints_body_with_kind(
+    public_key: &str,
+    vip: &str,
+    ip: &str,
+    port: u16,
+    kind: &str,
+) -> String {
     serde_json::json!([{
         "device_id": "dev-peer",
         "public_key": public_key,
         "virtual_ipv4": vip,
-        "endpoints": [{ "ip": lan_ip, "port": port, "kind": "lan" }],
+        "endpoints": [{ "ip": ip, "port": port, "kind": kind }],
     }])
     .to_string()
 }

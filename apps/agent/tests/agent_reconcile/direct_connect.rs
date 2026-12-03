@@ -4,8 +4,9 @@ use std::time::{Duration, Instant};
 use meshlet_network::linux::LinuxNetworkBackend;
 
 use crate::common::{
-    agent_in_direct, endpoints_body, hub_plan, leaf_plan, netns_exec, require_ok,
-    spawn_endpoint_server, temp_state_dir, Topology, HANDSHAKE_TIMEOUT,
+    agent_in_direct, agent_in_direct_with_trusted_underlays, endpoints_body,
+    endpoints_body_with_kind, hub_plan, leaf_plan, netns_exec, require_ok, spawn_endpoint_server,
+    temp_state_dir, Topology, HANDSHAKE_TIMEOUT,
 };
 
 /// On-box acceptance for §12 direct-connect setup/fallback: drives the **full real flow** — the mock
@@ -251,6 +252,158 @@ fn agent_direct_connect_establishes_and_falls_back_to_hub() {
         !decision.needs_apply,
         "no replay after fallback: {:?}",
         decision.reason
+    );
+
+    drop(topo);
+    for dir in [a_dir, b_dir] {
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+/// A server-provided underlay face must survive all agent-side candidate filters,
+/// reach WireGuard and carry traffic after the two-stage promotion.
+#[test]
+fn agent_trusted_underlay_establishes_direct_connect() {
+    let topo = match Topology::setup("u") {
+        Some(t) => t,
+        None => return,
+    };
+    let port: u16 = 51820;
+    let (server_url, _responses) = spawn_endpoint_server(vec![
+        (
+            "tok-a".into(),
+            endpoints_body_with_kind(
+                &topo.b.public_key,
+                &topo.b.overlay,
+                &topo.b.underlay,
+                port,
+                "underlay",
+            ),
+        ),
+        (
+            "tok-b".into(),
+            endpoints_body_with_kind(
+                &topo.a.public_key,
+                &topo.a.overlay,
+                &topo.a.underlay,
+                port,
+                "underlay",
+            ),
+        ),
+    ]);
+
+    let mut hub_backend = LinuxNetworkBackend::new()
+        .with_netns(&topo.hub.netns)
+        .with_sudo()
+        .with_interface("wg0");
+    hub_backend
+        .apply_device_plan_sync(
+            &hub_plan(&topo),
+            Some(topo.hub.private_key.clone()),
+            None,
+            &BTreeSet::new(),
+        )
+        .expect("hub applies its own plan");
+
+    let a_dir = temp_state_dir("trusted-underlay-a");
+    let b_dir = temp_state_dir("trusted-underlay-b");
+    let trusted = ["10.98.0.0/24"];
+    let mut a_agent = agent_in_direct_with_trusted_underlays(
+        &topo.a,
+        &a_dir,
+        port,
+        &server_url,
+        "tok-a",
+        &trusted,
+    );
+    let mut b_agent = agent_in_direct_with_trusted_underlays(
+        &topo.b,
+        &b_dir,
+        port,
+        &server_url,
+        "tok-b",
+        &trusted,
+    );
+    let a_plan = leaf_plan(
+        &topo.a,
+        &topo.hub,
+        &["10.240.0.0/16"],
+        &[],
+        Vec::new(),
+        "hash-a-u",
+    );
+    let b_plan = leaf_plan(
+        &topo.b,
+        &topo.hub,
+        &["10.240.0.0/16"],
+        &[],
+        Vec::new(),
+        "hash-b-u",
+    );
+    a_agent.reconcile(&a_plan).expect("A applies hub plan");
+    b_agent.reconcile(&b_plan).expect("B applies hub plan");
+
+    a_agent.reconcile_direct(&a_plan);
+    b_agent.reconcile_direct(&b_plan);
+    assert_eq!(
+        a_agent.direct_link_statuses()[0].link_state,
+        "direct_pending",
+        "the configured underlay must survive source filtering"
+    );
+
+    let established = {
+        let start = Instant::now();
+        loop {
+            a_agent.reconcile_direct(&a_plan);
+            b_agent.reconcile_direct(&b_plan);
+            let a_statuses = a_agent.direct_link_statuses();
+            let b_statuses = b_agent.direct_link_statuses();
+            if a_statuses.first().is_some_and(|s| s.link_state == "direct")
+                && b_statuses.first().is_some_and(|s| s.link_state == "direct")
+            {
+                break Some((a_statuses, b_statuses));
+            }
+            if start.elapsed() >= Duration::from_secs(50) {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    };
+    let (a_statuses, b_statuses) =
+        established.expect("both underlay state machines promote to Direct");
+    assert_eq!(
+        a_statuses[0].endpoint,
+        format!("{}:{port}", topo.b.underlay)
+    );
+    assert_eq!(
+        b_statuses[0].endpoint,
+        format!("{}:{port}", topo.a.underlay)
+    );
+
+    for node in [&topo.a, &topo.b] {
+        require_ok(
+            &netns_exec(
+                &node.netns,
+                &[
+                    "wg",
+                    "set",
+                    "wg0",
+                    "peer",
+                    &topo.hub.public_key,
+                    "endpoint",
+                    "10.98.0.99:16180",
+                ],
+            ),
+            "kill hub endpoint",
+        );
+    }
+    assert!(
+        topo.ping_within(&topo.a.netns, &topo.b.overlay, HANDSHAKE_TIMEOUT),
+        "A -> B via trusted underlay with hub down"
+    );
+    assert!(
+        topo.ping_within(&topo.b.netns, &topo.a.overlay, HANDSHAKE_TIMEOUT),
+        "B -> A via trusted underlay with hub down"
     );
 
     drop(topo);

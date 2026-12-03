@@ -32,6 +32,28 @@ fn relay_promotes_a_lan_reachable_peer_with_a_32() {
 }
 
 #[test]
+fn source_filter_requires_trust_for_underlay_and_never_allows_overlay() {
+    let trusted = [cidr("10.147.19.0/24")];
+    let underlay = EndpointCandidate::underlay("10.147.19.97".parse().unwrap(), 51820);
+
+    assert!(!is_viable_endpoint(&underlay, &[], &[], cidr(OVERLAY)));
+    assert!(is_viable_endpoint(&underlay, &[], &trusted, cidr(OVERLAY)));
+    assert!(
+        !is_viable_endpoint(&lan("10.147.19.97", 51820), &[], &trusted, cidr(OVERLAY)),
+        "a peer cannot gain trust by relabelling its address as LAN"
+    );
+
+    let overlay = EndpointCandidate::underlay("10.240.0.7".parse().unwrap(), 51820);
+    let trusted_with_overlay = [cidr("10.147.19.0/24"), cidr(OVERLAY)];
+    assert!(!is_viable_endpoint(
+        &overlay,
+        &[],
+        &trusted_with_overlay,
+        cidr(OVERLAY)
+    ));
+}
+
+#[test]
 fn peer_without_any_path_stays_relay_and_emits_nothing() {
     let wanted = vec![peer("dev-b", "10.240.0.3", &[])];
     let mut current = BTreeMap::new();

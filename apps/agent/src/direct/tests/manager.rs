@@ -90,6 +90,32 @@ fn link_statuses_report_active_direct_links_only() {
 }
 
 #[test]
+fn configured_underlay_reaches_the_manager_and_promotes() {
+    let mut manager = DirectManager::new().with_trusted_underlays(vec![cidr("10.147.19.0/24")]);
+    let underlay = EndpointCandidate::underlay("10.147.19.97".parse().unwrap(), 51820);
+    let wanted = vec![peer("peer-b", "10.240.0.3", &[underlay])];
+
+    let (updates, _) = manager.apply_plan(
+        &wanted,
+        &[],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+    );
+
+    assert_eq!(updates.len(), 1, "{updates:?}");
+    assert!(matches!(
+        &updates[0],
+        DirectUpdate::Promote { endpoint, verified: false, .. }
+            if *endpoint == underlay.socket()
+    ));
+}
+
+#[test]
 fn ledger_round_trips_the_keep_set_and_restores_as_direct() {
     let root = std::env::temp_dir().join(format!("meshlet-direct-ledger-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();

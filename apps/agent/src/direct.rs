@@ -560,7 +560,7 @@ pub fn plan_updates_logged_with_trust(
         let memory = current
             .get(&key)
             .and_then(|entry| entry.last_direct)
-            .filter(|c| is_viable_endpoint_with_trust(c, my_lan_subnets, trusted_underlays, scope));
+            .filter(|c| is_viable_endpoint(c, my_lan_subnets, trusted_underlays, scope));
         let decision = match state {
             PeerLinkState::Relay => {
                 match memory {
@@ -805,9 +805,7 @@ pub fn plan_updates_logged_with_trust(
             let current_viable = current
                 .get(&key)
                 .and_then(|entry| crate::agent::endpoint::parse_endpoint_candidate(&entry.endpoint))
-                .map(|c| {
-                    is_viable_endpoint_with_trust(&c, my_lan_subnets, trusted_underlays, scope)
-                })
+                .map(|c| is_viable_endpoint(&c, my_lan_subnets, trusted_underlays, scope))
                 .unwrap_or(true);
             if !current_viable
                 && matches!(
@@ -1008,32 +1006,15 @@ pub fn plan_updates(
 /// Whether an endpoint still qualifies as a direct face (AGENT-ISO-3, shared
 /// by the source filter and the memory-face re-check).
 ///
-/// Same criterion as [decide_direct_path]: **same-subnet reachable, or
-/// public and hole-punchable**. This rejects three classes of bad faces:
-/// - inside the local overlay range → hairpin self-loop (packets must first
-///   enter the tunnel to reach it; measured on the imac 2026-11-23:
-///   1750ms vs 19ms same-subnet);
-/// - private but neither same-subnet nor in the overlay → **foreign subnet**
-///   (the peer's ZeroTier address); using it as the endpoint means riding
-// / another tunnel this host does not control; / - other remote-LAN private ranges → unreachable from
-// here anyway; keep / them out of the candidate table so the probe window and SEL-002
-///   switching cannot bypass the decision layer and make one the active
-///   face.
+/// Same criterion as [decide_direct_path_with_trust]: same-subnet reachable,
+/// public and hole-punchable, or explicitly trusted as an underlay. This rejects
+/// hairpin endpoints inside the local overlay and foreign private subnets that
+/// are neither locally reachable nor trusted.
 ///
 /// `scope` = the local overlay routable range (the whole overlay for a
-/// single-segment network).
+/// single-segment network). AGENT-ISO-2's overlay exclusion stays absolute — a
+/// trusted underlay can never be the meshlet overlay itself.
 pub(crate) fn is_viable_endpoint(
-    candidate: &EndpointCandidate,
-    my_lan_subnets: &[Ipv4Cidr],
-    scope: Ipv4Cidr,
-) -> bool {
-    is_viable_endpoint_with_trust(candidate, my_lan_subnets, &[], scope)
-}
-
-/// Like [is_viable_endpoint] but also accepts faces the operator explicitly
-/// marked trusted. AGENT-ISO-2's overlay exclusion stays absolute — a trusted
-/// underlay can never be the meshlet overlay itself.
-pub(crate) fn is_viable_endpoint_with_trust(
     candidate: &EndpointCandidate,
     my_lan_subnets: &[Ipv4Cidr],
     trusted_underlays: &[Ipv4Cidr],

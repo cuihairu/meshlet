@@ -8,6 +8,7 @@
 
 审查与评估：
 
+- [网络稳定性、低延迟发现、SSH 与服务转发（2026-12-04）](network-stability-discovery-and-forwarding-2026-12-04.md)：直连稳定性、RTT 选路边界、LAN/underlay 配置、SSH config 和跨节点端口转发。
 - [架构与 TODO 审查（2026-10-17）](architecture-review-2026-10-17.md)：六项基础缺口、设备分组/端口转发/HTTP 路由设计与重新验收要求。
 - [可用性评估（2026-10-19）](readiness-2026-10-19.md)：状态计数、MVP 边界和剩余环境/设计依赖。
 - [Agent 本地 API 与授权（2026-10-19）](agent-local-api-2026-10-19.md)：控制现状、本地 IPC 方案对比与推荐。

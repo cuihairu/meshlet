@@ -149,6 +149,7 @@ export default defineConfig({
         sidebar: {
           '/zh/analysis/': [{ text: '分析整理', items: [
             { text: '总览', link: '/zh/analysis/' },
+            { text: '网络稳定性、发现与服务转发', link: '/zh/analysis/network-stability-discovery-and-forwarding-2026-12-04' },
             { text: '架构与 TODO 审查', link: '/zh/analysis/architecture-review-2026-10-17' },
             { text: '可用性评估', link: '/zh/analysis/readiness-2026-10-19' },
             { text: 'TODO 完成状态审计', link: '/zh/analysis/todo-completion-audit-2026-10-27' },
