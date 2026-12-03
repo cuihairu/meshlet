@@ -1054,7 +1054,7 @@ impl LinuxNetworkBackend {
                     overlapping_route_conflict(line, &route.destination, &route.interface)
                 {
                     return Err(NetworkError::ApplyRejected(format!(
-                        "H3: route {} overlaps a foreign kernel route ({conflict}); refusing to take over an existing path",
+                        "H3: route {} already exists on another path ({conflict}): overlaps a foreign kernel route; meshlet does not take over foreign routes",
                         route.destination
                     )));
                 }
