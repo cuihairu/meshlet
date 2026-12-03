@@ -114,8 +114,8 @@ pub fn write_handoff(state_dir: &Path, handoff: &Handoff) -> std::io::Result<()>
 fn read_handoff(state_dir: &Path) -> Result<Handoff, String> {
     let text = std::fs::read_to_string(handoff_path(state_dir))
         .map_err(|e| format!("cannot read local agent handoff: {e}"))?;
-    let handoff: Handoff = serde_json::from_str(&text)
-        .map_err(|e| format!("invalid local agent handoff: {e}"))?;
+    let handoff: Handoff =
+        serde_json::from_str(&text).map_err(|e| format!("invalid local agent handoff: {e}"))?;
     if handoff.version != PROTOCOL_VERSION {
         return Err(format!(
             "local agent protocol {} (client expects {})",
@@ -271,7 +271,10 @@ where
     })
 }
 
-fn serve_peer<S: Read + Write, F: Fn(Request) -> Response>(stream: &mut S, handler: &F) -> std::io::Result<()> {
+fn serve_peer<S: Read + Write, F: Fn(Request) -> Response>(
+    stream: &mut S,
+    handler: &F,
+) -> std::io::Result<()> {
     let body = read_frame(stream)?;
     let request: Request = serde_json::from_slice(&body).map_err(std::io::Error::other)?;
     let response = handler(request);
@@ -300,7 +303,9 @@ pub fn call(state_dir: &Path, request: Request) -> Result<Value, String> {
     if response.ok {
         Ok(response.data)
     } else {
-        Err(response.error.unwrap_or_else(|| "agent returned an error".into()))
+        Err(response
+            .error
+            .unwrap_or_else(|| "agent returned an error".into()))
     }
 }
 
@@ -329,7 +334,10 @@ mod tests {
     fn frames_round_trip() {
         let mut buffer = Vec::new();
         write_frame(&mut buffer, br#"{"method":"ping"}"#).unwrap();
-        assert_eq!(read_frame(&mut buffer.as_slice()).unwrap(), br#"{"method":"ping"}"#);
+        assert_eq!(
+            read_frame(&mut buffer.as_slice()).unwrap(),
+            br#"{"method":"ping"}"#
+        );
     }
 
     #[test]

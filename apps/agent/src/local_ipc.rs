@@ -25,8 +25,10 @@ fn handle(state_dir: &Path, request: Request) -> Response {
             Ok(value) => Response::success(value),
             Err(error) => Response::failure(error),
         },
-        Request::DirectPeers => Response::success(read_json(&state_dir.join("direct-peers.json"))
-            .unwrap_or_else(|| Value::Array(Vec::new()))),
+        Request::DirectPeers => Response::success(
+            read_json(&state_dir.join("direct-peers.json"))
+                .unwrap_or_else(|| Value::Array(Vec::new())),
+        ),
         Request::Diagnostics => match diagnostics() {
             Ok(value) => Response::success(value),
             Err(error) => Response::failure(error),
