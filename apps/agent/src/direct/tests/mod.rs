@@ -5,6 +5,7 @@
 use super::*;
 use meshlet_domain::EndpointCandidate;
 
+mod contract;
 mod manager;
 mod plan;
 

@@ -358,3 +358,48 @@ GitHub Actions `linux-kernel` job（run `47070453631`）报编译错误，连续
 **同批修复 tray 看板两个显示缺陷**（用户截图反馈）：
 - 白边：popup 的 `html` 未设背景色，圆角 body 边缘露出白色 webview 画布 → `html { background:#101821 }`（`apps/tray-app/popup.html` 与 `dist/popup.html` 同步）。
 - 隧道状态恒为 `down（无接口）`：前端用 `i.state === 'up'` 严格小写匹配，而 Windows `NetAdapter.Status` 上报 `Up`（大写）→ 改为 `/^(up|connected)$/i` 大小写不敏感匹配（同源+dist 同步）。真实接口 `wg-meshlet => Up => 10.240.0.8` 已核实。需重启 tray 重新加载嵌入的 HTML 生效。
+
+### 5.12 逐功能点复验与修正（2026-12-03 23:00）
+
+对提交 `6ad01b2` 的三块功能逐项静态审查 + 单测/真机命令复验，发现并修正如下问题：
+
+**直连 A/B/C**
+- **信任名单没有贯穿到源头过滤**（P0）：`Agent::reconcile_direct` 的三处 `is_viable_endpoint` 仍是空信任名单版本，策略层刚选中 `TrustedUnderlay`，候选表/探针层就把它当非法地址删掉，ZeroTier 仍只能走 relay。修法：`Agent` 持有 `trusted_underlays`，三处统一改 `is_viable_endpoint_with_trust`；单测 222 项覆盖。
+- **内核/巡检端点重建丢失 Underlay 类型**（P0）：`wg dump` 只给 `ip:port`，旧 `parse_endpoint_candidate` 把 `10.147.19.x` 判成 `Lan`，导致下一轮 Point 2 纠正、隧道抖动。修法：`parse_endpoint_candidate_with_trust` 按配置 CIDR 打 `Underlay` 标签，所有内核/巡检解析点统一使用。
+- **LAN beacon 广播的是配置端口而非实际端口**（P1）：Windows 探测可改端口，邻居会拿到失效的 `listen_port`。修法：`LanDiscoveryRuntime::set_listen_port` 在端口解析后热更新广播内容，无需重启 socket。
+- **beacon 缓存可被伪造/无限增长/时钟回拨卡死**：新增源地址必须在 `addresses` 中、自身公钥过滤、32 地址上限、TTL 清理与未来时间戳（>5s 漂移）判过期；补 4 个单测。
+- **server 分发未二次排除 overlay scope**：`peer_endpoints_for` 现在先 `retain(!scope_cidr.contains(ip))`，老 agent 也不会收到隧道自环候选。
+- 仍需注意：`EndpointKind::Underlay` 是新增 serde 变体，A/B/C 需两端同时升级灰度；server 侧 C 改动需要重启控制面才生效。
+
+**Windows SCM / 注册表 / IPC**
+- **dataplane 关闭时服务立即 STOP**：`runner::run` 现在在 SCM 模式下仍上报 SERVICE_RUNNING 并保持 IPC 直到 STOP；普通 CLI 仍保持一次性退出。
+- **重复 agent 会抢 handoff**：本地 socket 已被活实例占用时 `start_server` 直接报错，不再 fallback 覆盖 handoff；`Server::drop` 只在 handoff 仍属于自己时才删除，避免把活实例踢下线。新增 pid 临时文件避免并发写冲突；handoff 发布失败时停线程、删 socket 再返回。新增 3 个跨平台单测（本地 IPC 8/8 通过）。
+- **HKCU Run 写入的 REG_SZ 缺结尾 NUL、含空格路径未加引号**：`reg_sz_byte_len` 计入 NUL，`autostart_value` 对带空格路径加引号；补 2 个单测。
+- **Windows IPC 无读超时**：`configure_stream` 在 Windows 也设置 5s 读/写超时，避免 tray 被卡死的 agent 永久阻塞。
+- **agent Cargo.toml 缺 `Win32_Foundation` feature**：已补，显式依赖 `ERROR_FAILED_SERVICE_CONTROLLER_CONNECT`。
+- **安装脚本固定 sleep 3s**：改为最多 15s 轮询服务真正进入 Stopped，再重建服务。
+- 环境限制（本轮未改代码）：LocalSystem 创建的 named pipe 是否默认允许交互用户连接，需真实 SCM 安装后确认；等待事件到 STOP 的响应粒度仍是 200ms（<=1 tick）。
+
+**tray / MTU 诊断**
+- **ZeroTier 网卡 MTU 显示空**：`-InterfaceAlias $name` 把 `ZeroTier One [db64858fedb29f06]` 当通配符，查不到接口。改用 `Get-NetIPInterface -InterfaceIndex $_.InterfaceIndex`；本机实测 ZeroTier NlMtu=2800、wg-meshlet=1420。
+- **主窗口仍有白边、外网卡误判为隧道**：`index.html`/`dist` 补 `html{background:#101821}`；popup/index 统一用锚定的 `^(wg-meshlet|meshlet|wg-mlt)` 匹配受管接口，避免把外部 WireGuard 适配器当 meshlet overlay。
+- **状态类型注释过时**：`types.rs` 明确 Windows 状态是 `Up`/`Down` 原文、MTU 来自 `NlMtu` 而非 NDIS 哨兵值。
+
+**验证**：`cargo fmt --all` ✓；`cargo clippy -D warnings`（domain/network/local-ipc/agent/tray）✓；`meshlet-local-ipc` 8/8、`meshlet-domain` 188/188、`meshlet-network` 270/270、`meshlet-agent` 222/222 全绿；tray 编译通过；PowerShell 实读 ZeroTier/wg-meshlet MTU 与 netsh 一致。`windows_cleanup_e2e` 集成测试因沙箱禁止 `sc.exe` 无法在本会话运行，属于环境限制。本轮修正尚未提交。
+
+### 5.13 审核建议全量采纳（2026-12-03 深夜）
+
+对 5.12 之后提出的 10 条改进建议全部落地，逐项如下（每项均带机械验证）：
+
+1. **收敛直连上下文为 `DirectContext`**（#57）：`apps/agent/src/agent/endpoint.rs` 新增拥有数据的 `DirectContext`（trusted_underlays/lan_subnets/scope/self_vip），`reconcile_direct` 每轮构造一次，3 处 viability 过滤 + 2 处 parse + apply_plan 参数统一从 ctx 读取——编译期杜绝"漏传 trusted_underlays"（B 方案 bug 的根因）。新增 `direct_context_unifies_parse_and_viability` 单测。agent 229/229 绿、clippy 净。
+2. **协议兼容矩阵 + golden JSON fixture**（#58）：新建 `docs/design/protocol-compatibility-matrix.md`（v1↔v2 生产/消费矩阵、升级顺序、未来改动守则）+ `crates/meshlet-domain/tests/protocol_compat.rs`（4 个 JSON fixture + 6 测试，锁定 serde default 与 wire 字符串）。明确记录"旧 agent 遇 underlay 变体降级 relay、不中断网络"。domain 188/188 绿。
+3. **编排级端到端契约测试**（#59）：新建 `apps/agent/src/direct/tests/contract.rs`，把 server 分发 → 候选分类 → 过滤 → 决策 → DirectUpdate 串成完整流水线，覆盖 A（LAN face→SameLan）、B（trusted underlay 存活/未信任剔除/overlay 自环拒绝）、C（同 NAT Public 剔除）。4/4 契约测试通过。
+4. **诊断来源 + 统一事件流 correlation id**（#60）：`SwitchEvent`/`DecisionEvent` 新增 `correlation_id`（serde default），reconcile 每轮生成 `round-<ms>` 贯穿 decision/switch/bypass 事件；`InterfaceDiagnostic` 新增 `mtu_source`（Windows `Get-NetIPInterface.NlMtu` / Linux `ip link`），针对 NDIS 哨兵值误读留可追溯来源。旧事件/旧快照因 default 仍可解析（含兼容单测）。network 271/271、agent 229/229、server 47/47 绿。
+5. **Windows 托管唯一化**（#61）：新建 `docs/zh/guide/windows-agent-hosting.md`，明确 SCM 服务（`--service`）为唯一推荐方式，HKCU Run/S4U 计划任务列为遗留；含 LocalSystem named-pipe ACL 真机验收清单（沙箱无法执行，已标注）。`install-agent-service.ps1` 补唯一化与 ACL 文档指引。
+6. **LAN beacon HMAC 安全模型**（#62）：`LanBeacon` 新增可选 `ts`/`sig`（serde default）；配置 `lan_discovery_psk` 后发射端每轮 HMAC-SHA256 签名（覆盖 v/key/port/sorted addresses/ts），接收端验签 + 90s 新鲜度窗口，拒绝未签名/篡改/重放。无 PSK 降级为 legacy 源地址校验。4 个 HMAC 单测 + legacy 兼容测试通过；矩阵文档补 §5。
+7. **`meshlet join <code>` 简化入网**（#63）：新建 `apps/cli/src/cli/join.rs`，一条命令把入网码写入 agent.toml 的 `bootstrap_token`（已有则替换、幂等、原子写）；命令目录 `meshlet-commands` 加 `join`（GROUP_CONNECTION），help/dispatch 同步。5 个纯函数单测通过。高级路径（控制台 invite、手改配置）保留；设计文档 §3.3 高风险项（取消审批/nwid 直连）明确不建议、未采纳。
+8. **todo.md 拆分**（#64）：新建 `todo-active.md`（11 个未完成项活清单），`todo.md` 保留为完整历史账本并加导航横幅；勾账时两边同步。
+9. **清理 stale 依赖**（#65）：移除 `Cargo.toml` 中已无目录的 `meshlet-net-linux` workspace 依赖（文档历史提及保留）。LTO 结论：workspace `lto="thin"` 保持（CI 走 MSVC 无问题），Windows GNU release 的 `zerofrom` 栈溢出用 `CARGO_PROFILE_RELEASE_LTO=false` 绕过（设计文档已载），不改全局 profile 以免影响其他平台优化。
+10. **修复 tray popup 死按钮**（#66）：`btnSettings`/`btnLogs` 补 click 监听（打开设置窗 conn tab / 日志目录），源码与 dist 同步。
+
+**全量验证**：`cargo fmt --all --check` ✓；各 crate lib 测试 domain 188 / config 38 / network 271 / commands 2 / agent 229 / server 47 / cli 14 全绿（合计 789）；相关 crate `clippy -D warnings` 净。`windows_cleanup_e2e` 集成测试因沙箱禁止 `sc.exe` 未跑（环境限制，非代码回归）。本轮改动连同 5.12 修正尚未提交。

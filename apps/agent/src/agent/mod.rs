@@ -41,6 +41,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use meshlet_config::{AgentConfig, DataplaneConfig, TunnelBackend};
+use meshlet_domain::Ipv4Cidr;
 use meshlet_network::probe::RecoveryGate;
 use meshlet_network::{NetworkBackend, SystemBackend};
 
@@ -157,6 +158,11 @@ pub struct Agent {
     /// §12 P2P direct-connect manager: a per-peer link state machine +
     /// restart recovery (ledger).
     direct: DirectManager,
+    /// Operator-trusted underlay CIDRs (Plan B). The same list drives the
+    /// DirectManager planner and the source filter in `reconcile_direct`;
+    /// keeping only the latter would let the planner propose a face that the
+    /// probe/candidate layers immediately drop (ZeroTier stays relay-only).
+    trusted_underlays: Vec<Ipv4Cidr>,
     /// Persistence file for the direct keep set (`{state_dir}/direct.json`).
     direct_ledger: std::path::PathBuf,
     /// WIN-PORT-1 B2 effective listen port (the single source for conf,
@@ -358,6 +364,7 @@ impl Agent {
                     key,
                     dc.listen_port,
                     addrs,
+                    dc.lan_discovery_psk.clone(),
                 ),
                 None => None,
             }
@@ -383,7 +390,8 @@ impl Agent {
             publish: PublishRuntime::new(),
             direct_ledger: direct_ledger_path(&config.state_dir),
             direct: DirectManager::load(&direct_ledger_path(&config.state_dir))
-                .with_trusted_underlays(trusted_underlays),
+                .with_trusted_underlays(trusted_underlays.clone()),
+            trusted_underlays,
             resolved_direct_port: None,
             direct_port_blocked: false,
             last_direct_probe: None,

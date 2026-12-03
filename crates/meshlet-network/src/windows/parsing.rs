@@ -161,6 +161,7 @@ pub(super) fn parse_windows_interfaces_json(text: &str) -> Vec<InterfaceDiagnost
                 prefix,
                 state,
                 mtu,
+                mtu_source: Some("Get-NetIPInterface.NlMtu".into()),
             })
         })
         .collect()

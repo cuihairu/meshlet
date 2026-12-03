@@ -43,11 +43,14 @@ impl WindowsNetworkBackend {
         // the value the dataplane uses (same as `netsh interface ipv4 show
         // subinterfaces`), so read that instead. Verified on wg-meshlet:
         // MtuSize=2147483552, NlMtu=1420.
+        // Query by `InterfaceIndex`, not `-InterfaceAlias $name`: aliases such as
+        // `ZeroTier One [db64858fedb29f06]` are treated as wildcard patterns and
+        // match nothing, leaving that trusted underlay's MTU blank.
         let interfaces = std::process::Command::new("powershell")
             .args([
                 "-NoProfile",
                 "-Command",
-                "Get-NetIPConfiguration | Where-Object { $_.IPv4Address } | ForEach-Object {                  $addr = $_.IPv4Address | Select-Object -First 1;                  $name = $_.InterfaceAlias;                  $state = $_.NetAdapter.Status;                  $mtu = (Get-NetIPInterface -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1).NlMtu;                  $prefix = if ($addr) { $addr.PrefixLength } else { '' };                  [PSCustomObject]@{ Name=$name; IP=$addr.IPAddress; Prefix=$prefix; State=$state; Mtu=$mtu } } |                  ConvertTo-Json -Compress",
+                "Get-NetIPConfiguration | Where-Object { $_.IPv4Address } | ForEach-Object {                  $addr = $_.IPv4Address | Select-Object -First 1;                  $name = $_.InterfaceAlias;                  $idx = $_.InterfaceIndex;                  $state = $_.NetAdapter.Status;                  $mtu = (Get-NetIPInterface -InterfaceIndex $idx -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1).NlMtu;                  $prefix = if ($addr) { $addr.PrefixLength } else { '' };                  [PSCustomObject]@{ Name=$name; IP=$addr.IPAddress; Prefix=$prefix; State=$state; Mtu=$mtu } } |                  ConvertTo-Json -Compress",
             ])
             .no_window()
             .output()

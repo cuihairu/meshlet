@@ -234,6 +234,7 @@ impl LinuxNetworkBackend {
                     prefix: None,
                     state,
                     mtu,
+                    mtu_source: Some("ip link".into()),
                 });
             }
         }

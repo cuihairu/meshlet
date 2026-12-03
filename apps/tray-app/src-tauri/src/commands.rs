@@ -20,6 +20,28 @@ fn state_dir() -> PathBuf {
     PathBuf::from(crate::config_io::meshlet_state_dir())
 }
 
+/// Byte count for a `REG_SZ` payload, including its terminating NUL.
+/// `RegSetValueExW` writes exactly `cbData` bytes; omitting the NUL produces a
+/// malformed string that Run-key consumers may ignore or truncate.
+#[cfg(windows)]
+fn reg_sz_byte_len(value: &str) -> usize {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    (OsStr::new(value).encode_wide().count() + 1) * std::mem::size_of::<u16>()
+}
+
+/// HKCU Run value for the tray exe. Quote paths with spaces (the installer does
+/// the same) so an install under `C:\Program Files\...` actually launches.
+#[cfg(windows)]
+fn autostart_value(exe: &std::path::Path) -> String {
+    let raw = exe.to_string_lossy();
+    if raw.contains(' ') {
+        format!("\"{raw}\"")
+    } else {
+        raw.into_owned()
+    }
+}
+
 /// Ask the agent; `None` means IPC is unavailable and the caller should fall back.
 fn ask_agent(request: Request) -> Option<Value> {
     meshlet_local_ipc::call(&state_dir(), request).ok()
@@ -194,14 +216,15 @@ fn set_autostart_registry(enabled: bool) -> Result<(), String> {
 
         let result = if enabled {
             let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-            let data = executable.to_string_lossy();
-            // REG_SZ bytes are UTF-16 code units without the terminator; the
-            // terminating NUL is added by the wide() helper. Pass byte length
-            // (excluding the NUL) as cbData, matching reg.exe REG_SZ semantics.
+            let data = autostart_value(&executable);
+            // REG_SZ payload must include the terminating NUL. `wide()` already
+            // appends it, so pass the full UTF-16 byte length as cbData; dropping
+            // the NUL writes a malformed non-terminated string that Run-key
+            // consumers may ignore or truncate.
             let wide_data = wide(&data);
             let bytes = std::slice::from_raw_parts(
                 wide_data.as_ptr() as *const u8,
-                (wide_data.len() - 1) * std::mem::size_of::<u16>(),
+                wide_data.len() * std::mem::size_of::<u16>(),
             );
             let status = RegSetValueExW(
                 key,
@@ -209,7 +232,7 @@ fn set_autostart_registry(enabled: bool) -> Result<(), String> {
                 0,
                 REG_SZ,
                 bytes.as_ptr(),
-                bytes.len() as u32,
+                reg_sz_byte_len(&data) as u32,
             );
             if status == ERROR_SUCCESS {
                 Ok(())
@@ -328,5 +351,31 @@ pub(crate) fn verify_exit_guard(app: tauri::AppHandle, password: String) -> Resu
         Ok(())
     } else {
         Err("wrong password".into())
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::{autostart_value, reg_sz_byte_len};
+    use std::path::Path;
+
+    #[test]
+    fn reg_sz_length_includes_terminating_nul() {
+        // UTF-16 code units: "" -> NUL (2 bytes); "ab" -> a,b,NUL (6 bytes).
+        assert_eq!(reg_sz_byte_len(""), 2);
+        assert_eq!(reg_sz_byte_len("ab"), 6);
+        assert_eq!(reg_sz_byte_len("路径"), 6);
+    }
+
+    #[test]
+    fn autostart_quotes_paths_with_spaces() {
+        assert_eq!(
+            autostart_value(Path::new(r"C:\Program Files\Meshlet\meshlet-tray.exe")),
+            r#""C:\Program Files\Meshlet\meshlet-tray.exe""#
+        );
+        assert_eq!(
+            autostart_value(Path::new(r"C:\meshlet\meshlet-tray.exe")),
+            r"C:\meshlet\meshlet-tray.exe"
+        );
     }
 }

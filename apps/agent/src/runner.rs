@@ -7,8 +7,9 @@
 //! callback used to report SERVICE_RUNNING at the correct point.
 
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use meshlet_config::AgentConfig;
 
@@ -46,6 +47,15 @@ fn init_logging(config: &AgentConfig) {
                     .unwrap_or_else(|_| "info".into()),
             )
             .init();
+    }
+}
+
+/// Wait for an SCM STOP while no reconcile loop is running (dataplane-off
+/// status-only mode). Keeps the local IPC guard alive so tray clients still
+/// have an honest endpoint until the service is stopped.
+fn wait_for_shutdown(flag: &AtomicBool) {
+    while !flag.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 
@@ -90,8 +100,14 @@ pub fn run<F: FnOnce()>(
     );
 
     // Dataplane off by default: do not touch the kernel, only report status (§16.4).
+    // SCM hosting must still report SERVICE_RUNNING and keep the local IPC
+    // endpoint available until STOP; the plain CLI keeps its old one-shot exit.
     if !config.dataplane.enabled {
         tracing::info!("dataplane disabled: agent does not touch the kernel (see ADR-007)");
+        on_ready();
+        if let Some(flag) = shutdown {
+            wait_for_shutdown(&flag);
+        }
         return Ok(());
     }
 
@@ -147,5 +163,11 @@ mod tests {
     #[test]
     fn load_config_rejects_a_missing_file() {
         assert!(load_config(Some("definitely-not-a-real-meshlet-config.toml")).is_err());
+    }
+
+    #[test]
+    fn a_pre_set_shutdown_flag_returns_immediately() {
+        let flag = AtomicBool::new(true);
+        wait_for_shutdown(&flag);
     }
 }

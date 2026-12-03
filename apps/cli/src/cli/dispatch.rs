@@ -1,3 +1,4 @@
+use crate::cli::join::cmd_join;
 use crate::cli::local_state::{cmd_config, cmd_info, cmd_networks, cmd_peers, cmd_status};
 use crate::cli::peer_dial::cmd_peer_dial;
 use crate::cli::task_client::{
@@ -66,6 +67,7 @@ pub(crate) fn dispatch(args: Vec<String>) {
         "status" => cmd_status(),
         "peers" => cmd_peers(),
         "networks" => cmd_networks(),
+        "join" => cmd_join(args.get(1).map(String::as_str)),
         "config" => cmd_config(),
         "version" | "--version" | "-V" => {
             println!("meshlet-cli {}", env!("CARGO_PKG_VERSION"));

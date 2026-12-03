@@ -10,15 +10,13 @@ use meshlet_domain::DIRECT_PROBE_INTERVAL_SECS;
 use meshlet_network::dial::{self, DirectDialRequest, DirectDialResult};
 use meshlet_network::{DevicePlan, NetworkDiagnostics};
 
-use crate::agent::endpoint::parse_endpoint_candidate;
+use crate::agent::endpoint::{parse_endpoint_candidate_with_trust, DirectContext};
 use crate::agent::handshake::dump_handshake_ages;
 use crate::agent::rtt_source::honest_rtt_source;
 use crate::agent::scope::direct_scope;
 use crate::agent::verdict::dial_verdict;
 use crate::agent::views::direct_peer_views;
-use crate::direct::{
-    is_viable_endpoint, keepalive_secs, merge_handshake_ages, DirectUpdate, PeerDecisionRecord,
-};
+use crate::direct::{keepalive_secs, merge_handshake_ages, DirectUpdate, PeerDecisionRecord};
 use crate::direct_rtt::{RttCandidate, RttProbe};
 use crate::server;
 
@@ -122,14 +120,23 @@ impl super::Agent {
                 Vec::new()
             }
         };
-        let trusted_underlays = self.dataplane.direct_connect.trusted_underlays.clone();
+        // One decision context per round owns every filtering/parsing input
+        // (trusted CIDRs, LAN subnets, overlay scope, self VIP). All source
+        // filters and endpoint restorations below go through it, so no call
+        // site can omit the trusted-underlay list — the exact class of bug
+        // that made Plan B silently degrade to relay (2026-12-03).
+        let ctx = DirectContext::new(
+            self.trusted_underlays.clone(),
+            my_lan_subnets,
+            scope,
+            plan.tunnel.address,
+        );
         // AGENT-ISO-3: source filtering — keep same-subnet, public and explicitly
         // trusted-underlay faces. The peer's own overlay address (hairpin) and
         // foreign-subnet addresses are excluded; the peer itself is retained (no
         // usable face = relay, same semantics as no candidate).
         for peer in &mut wanted {
-            peer.endpoints
-                .retain(|c| is_viable_endpoint(c, &my_lan_subnets, &trusted_underlays, scope));
+            peer.endpoints.retain(|c| ctx.is_viable(c));
         }
         // FLIP-001 candidate table reconciliation: insert/refresh the config faces (server authoritative) → reap peers
         // that left the set and expired roaming faces → merge into the effective candidate set (config order first,
@@ -143,8 +150,7 @@ impl super::Agent {
         // accumulation and do not expire within the TTL) — filtering once more after the merge keeps them out of the probe window, so SEL-002 has no way to pick them as the active face.
         let mut effective = self.candidates.merge_into(&wanted);
         for peer in &mut effective {
-            peer.endpoints
-                .retain(|c| is_viable_endpoint(c, &my_lan_subnets, &trusted_underlays, scope));
+            peer.endpoints.retain(|c| ctx.is_viable(c));
         }
         // SEL-001: candidate set refresh (reused by the probe thread; no extra server request — zero control-plane load).
         self.probe.update_candidates(&effective);
@@ -180,7 +186,7 @@ impl super::Agent {
                 if !wanted_keys.contains(wg_peer.public_key.as_str()) {
                     continue;
                 }
-                let Some(candidate) = parse_endpoint_candidate(&wg_peer.endpoint) else {
+                let Some(candidate) = ctx.parse(&wg_peer.endpoint) else {
                     continue;
                 };
                 if self
@@ -202,8 +208,7 @@ impl super::Agent {
         // upgraded); feeding it into the probe window lets SEL-002 pick it — i.e. we would actively choose a borrowed path. Roaming is observed and recorded as usual, but **never enters the selectable set**.
         let mut effective = self.candidates.merge_into(&wanted);
         for peer in &mut effective {
-            peer.endpoints
-                .retain(|c| is_viable_endpoint(c, &my_lan_subnets, &trusted_underlays, scope));
+            peer.endpoints.retain(|c| ctx.is_viable(c));
         }
         self.probe.update_candidates(&effective);
         // SEL-003: derive from the probe window whether each peer's **current direct path** is degraded
@@ -215,7 +220,7 @@ impl super::Agent {
             .link_statuses()
             .into_iter()
             .filter(|s| s.link_state == "direct")
-            .filter_map(|s| parse_endpoint_candidate(&s.endpoint).map(|c| (s.public_key, c)))
+            .filter_map(|s| ctx.parse(&s.endpoint).map(|c| (s.public_key, c)))
             .collect();
         let degraded = self.probe.degraded_map(&current_paths);
         // promote prefers healthy faces: the set of faces degraded in the current probe window
@@ -233,6 +238,10 @@ impl super::Agent {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
+        // One correlation id for every decision / switch / bypass event emitted
+        // this round, so a console-less agent can replay a whole round across
+        // the decision log and the switch-event file (2026-12-03 review #4).
+        let correlation_id = format!("round-{now_ms}");
         for peer in &effective {
             let peer_has_healthy_face = healthy_faces
                 .iter()
@@ -291,9 +300,9 @@ impl super::Agent {
         self.backoff.retain(&live_keys);
         let (updates, decisions) = self.direct.apply_plan(
             &effective,
-            &my_lan_subnets,
-            scope,
-            plan.tunnel.address,
+            &ctx.lan_subnets,
+            ctx.scope,
+            ctx.self_vip,
             &handshake_ages,
             &degraded,
             &unhealthy_faces,
@@ -318,10 +327,10 @@ impl super::Agent {
         // switch-gate verdict is appended to the decision log, and a mode flip additionally records
         // a `mode_flip` switch event — degradation/promotion reasons can be replayed afterwards even
         // without a console context (Windows service / schtasks SYSTEM). The verdict input summary (probe window) is looked up against the window snapshot of **this round's** active path.
-        self.record_decisions(&decisions, &current_paths);
+        self.record_decisions(&decisions, &current_paths, &correlation_id);
         // FLIP-001 observation face: recovery-gate bypasses are appended one by one to the decision log
         // (so even without a console context one can replay "why the gate was not waited for").
-        self.record_bypass_events(&gate_bypassed, &handshake_ages);
+        self.record_bypass_events(&gate_bypassed, &handshake_ages, &correlation_id);
         // R-DIAG-2: refresh readings (wg endpoint/handshake/traffic) for peers in the direct state +
         // measured direct-path RTT — refreshed even when this cycle takes no action, for heartbeat and console/CLI display.
         self.enrich_direct_peers(net.as_ref(), now_secs);
@@ -329,7 +338,7 @@ impl super::Agent {
         // path in its candidate window is better for N consecutive samples and ≥30% better than the
         // current path, roam via `wg set endpoint` (zero disconnection) and append a switch event
         // (queryable). Probe disabled / no direct link / no better path are all no-ops — never touching the data-plane loop.
-        self.apply_switch_decisions();
+        self.apply_switch_decisions(&correlation_id);
         // Publish the direct-peer view (`direct-peers.json`): the data source for the tray's
         // "direct nodes / connected nodes…" submenu and for CLI `peer dial` resolving `<node>` (including candidate-table roaming faces).
         self.publish_direct_peers(&effective);
@@ -446,7 +455,7 @@ impl super::Agent {
     /// Only peers in the `direct` state are touched (`direct_pending` is not yet verified and `Relay`
     /// has no direct link, so switching is meaningless). A failed `wg set endpoint` is logged only —
     /// direct is still a gain: keep the current endpoint and retry next cycle; only on success is a switch event recorded (appended by [`dial`]).
-    fn apply_switch_decisions(&mut self) {
+    fn apply_switch_decisions(&mut self, correlation_id: &str) {
         if !self.dataplane.probe.enabled {
             return;
         }
@@ -456,7 +465,9 @@ impl super::Agent {
             if status.link_state != "direct" {
                 continue;
             }
-            let Some(current) = parse_endpoint_candidate(&status.endpoint) else {
+            let Some(current) =
+                parse_endpoint_candidate_with_trust(&status.endpoint, &self.trusted_underlays)
+            else {
                 // No direct endpoint applied yet (anomalous state): no switching.
                 continue;
             };
@@ -486,6 +497,7 @@ impl super::Agent {
                     kind: None,
                     detail: None,
                     ts: Some(dial::rfc3339_now()),
+                    correlation_id: Some(correlation_id.to_string()),
                 };
                 if let Err(e) = dial::append_switch_event(Path::new(&self.state_dir), &event) {
                     tracing::warn!(error = %e, "direct rollback event not recorded");
@@ -526,6 +538,7 @@ impl super::Agent {
                 kind: None,
                 detail: None,
                 ts: Some(dial::rfc3339_now()),
+                correlation_id: Some(correlation_id.to_string()),
             };
             if let Err(e) = dial::append_switch_event(Path::new(&self.state_dir), &event) {
                 tracing::warn!(error = %e, "direct switch event not recorded");
@@ -552,6 +565,7 @@ impl super::Agent {
         &self,
         decisions: &[PeerDecisionRecord],
         current_paths: &BTreeMap<String, meshlet_domain::EndpointCandidate>,
+        correlation_id: &str,
     ) {
         let state_dir = Path::new(&self.state_dir);
         for d in decisions {
@@ -570,6 +584,7 @@ impl super::Agent {
                 degraded: d.degraded,
                 endpoint: d.endpoint.clone(),
                 probe_window,
+                correlation_id: Some(correlation_id.to_string()),
             };
             if let Err(e) = dial::append_decision_event(state_dir, &event) {
                 tracing::warn!(error = %e, "decision log not written");
@@ -587,6 +602,7 @@ impl super::Agent {
                         d.handshake_age_secs, d.degraded, d.endpoint
                     )),
                     ts: Some(event.ts.clone()),
+                    correlation_id: Some(correlation_id.to_string()),
                 };
                 if let Err(e) = dial::append_switch_event(state_dir, &flip) {
                     tracing::warn!(error = %e, "mode flip event not recorded");
@@ -609,10 +625,11 @@ impl super::Agent {
         &self,
         bypassed: &[(String, String)],
         handshake_ages: &BTreeMap<String, u64>,
+        correlation_id: &str,
     ) {
         let state_dir = Path::new(&self.state_dir);
         for (public_key, face) in bypassed {
-            let probe_window = parse_endpoint_candidate(face)
+            let probe_window = parse_endpoint_candidate_with_trust(face, &self.trusted_underlays)
                 .and_then(|c| self.probe.window_summary(public_key, c));
             let event = dial::DecisionEvent {
                 ts: dial::rfc3339_now(),
@@ -630,6 +647,7 @@ impl super::Agent {
                 degraded: false,
                 endpoint: face.clone(),
                 probe_window,
+                correlation_id: Some(correlation_id.to_string()),
             };
             if let Err(e) = dial::append_decision_event(state_dir, &event) {
                 tracing::warn!(error = %e, "bypass decision log not written");

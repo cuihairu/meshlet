@@ -55,6 +55,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         args: &[],
     },
     CommandSpec {
+        name: "join",
+        group: GROUP_CONNECTION,
+        summary: "Join a network with an入网码 (writes bootstrap_token to agent.toml)",
+        args: &["<code>"],
+    },
+    CommandSpec {
         name: "agent diag",
         group: GROUP_DIAGNOSTICS,
         summary: "Show network diagnostics snapshot (routes/interfaces/wg)",

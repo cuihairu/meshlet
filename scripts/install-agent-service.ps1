@@ -92,8 +92,16 @@ if ($state -ne 'Absent') {
     Write-Host "Service '$ServiceName' exists (state: $state); stopping before reconfiguring..."
     if ($state -ne 'Stopped') {
         & sc.exe stop $ServiceName | Out-Null
-        # sc stop is asynchronous; give the agent time to release the lock and socket.
-        Start-Sleep -Seconds 3
+        # sc stop is asynchronous. Wait for the agent to actually release the
+        # single-instance lock and IPC socket instead of assuming 3 seconds.
+        $deadline = (Get-Date).AddSeconds(15)
+        do {
+            Start-Sleep -Milliseconds 500
+            $current = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+        } while ($null -ne $current -and $current.Status -ne 'Stopped' -and (Get-Date) -lt $deadline)
+        if ($null -ne $current -and $current.Status -ne 'Stopped') {
+            Write-Warning "Service '$ServiceName' had not stopped after 15s; lock/socket may still be held"
+        }
     }
     & sc.exe delete $ServiceName | Out-Null
     if ($LASTEXITCODE -ne 0) { Fail "sc delete $ServiceName failed (exit $LASTEXITCODE)" }
@@ -110,6 +118,9 @@ Write-Host "Created service '$ServiceName' (start=auto, LocalSystem, restart-on-
 Write-Host 'Important: remove the HKCU Run agent entry so the SCM service is the only launcher:'
 Write-Host "  Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'meshlet-agent' -ErrorAction SilentlyContinue"
 Write-Host 'The tray HKCU Run entry (name: meshlet) must stay; it talks to this service over local IPC.'
+Write-Host 'Hosting is now unique: SCM service = the only agent launcher. Do NOT also enable the HKCU Run agent entry or the S4U boot task (install-agent-boot-task.ps1).'
+Write-Host 'Note: the IPC endpoint is created by LocalSystem. If the interactive tray cannot connect, grant the user access to the state dir / named pipe; no tray service is installed.'
+Write-Host 'LocalSystem IPC ACL acceptance checklist: docs/zh/guide/windows-agent-hosting.md'
 
 if (-not $NoStart) {
     & sc.exe start $ServiceName | Out-Null

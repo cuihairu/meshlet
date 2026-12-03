@@ -35,11 +35,19 @@ pub struct InterfaceDiagnostic {
     pub ipv4: String,
     /// Prefix length (0–32); `None` when not obtained.
     pub prefix: Option<u8>,
-    /// `up` / `down` / `unknown` (on Linux from the `ip link` UP flag, on
-    /// Windows from the InterfaceOperationalStatus of `Get-NetIPConfiguration`).
+    /// `up` / `down` / `unknown` (on Linux from the `ip link` UP flag; on
+    /// Windows the verbatim `NetAdapter.Status`, e.g. `Up` / `Down` — UI must
+    /// match case-insensitively).
     pub state: String,
-    /// Interface MTU (bytes); `None` = not obtained.
+    /// IP-layer MTU (bytes); on Windows from `Get-NetIPInterface.NlMtu`, not
+    /// the NDIS `Get-NetAdapter.MtuSize` sentinel. `None` = not obtained.
     pub mtu: Option<u32>,
+    /// Which command/field produced `mtu` (e.g. `Get-NetIPInterface.NlMtu`,
+    /// `ip link`). Carries provenance so a wrong-source reading (the 2026-12-03
+    /// `2147483552` NDIS sentinel incident) is self-identifying in the report.
+    /// `#[serde(default)]` keeps old snapshots decoding. `None` = unknown/legacy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtu_source: Option<String>,
 }
 
 /// One wg-mlt interface reading (R-DIAG "wg show: peer/handshake/traffic").
@@ -56,4 +64,32 @@ pub struct WgPeerDiagnostic {
     pub rx_bytes: u64,
     /// Cumulative sent bytes (`transfer-tx`).
     pub tx_bytes: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An old diagnostic snapshot (no `mtu_source` key) must still decode —
+    /// the field is additive and rolling upgrades keep old evidence readable.
+    #[test]
+    fn legacy_interface_diagnostic_decodes_without_mtu_source() {
+        let legacy = r#"{
+            "name":"wg-meshlet","ipv4":"10.240.0.4","prefix":16,
+            "state":"Up","mtu":1420
+        }"#;
+        let iface: InterfaceDiagnostic = serde_json::from_str(legacy).unwrap();
+        assert_eq!(iface.mtu, Some(1420));
+        assert_eq!(iface.mtu_source, None);
+
+        // New snapshots carry the provenance and round-trip.
+        let mut fresh = iface;
+        fresh.mtu_source = Some("Get-NetIPInterface.NlMtu".into());
+        let json = serde_json::to_string(&fresh).unwrap();
+        assert!(json.contains("mtu_source"));
+        assert_eq!(
+            serde_json::from_str::<InterfaceDiagnostic>(&json).unwrap(),
+            fresh
+        );
+    }
 }

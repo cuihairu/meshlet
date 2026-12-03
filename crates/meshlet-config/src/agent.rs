@@ -46,6 +46,10 @@ struct RawDirectConnectConfig {
     lan_discovery: Option<bool>,
     /// UDP port for LAN neighbour discovery (both advertise and listen). Default 51821.
     lan_discovery_port: Option<u16>,
+    /// Optional shared pre-shared key for HMAC-authenticating LAN discovery
+    /// beacons. All nodes in one L2 segment must use the SAME value. Empty /
+    /// unset = legacy unsigned beacons (source-address check only).
+    lan_discovery_psk: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -320,6 +324,8 @@ pub struct DirectConnectConfig {
     pub lan_discovery: bool,
     /// UDP port used by LAN neighbour discovery.
     pub lan_discovery_port: u16,
+    /// Shared secret for HMAC-authenticating LAN beacons (bytes). Empty = legacy.
+    pub lan_discovery_psk: Vec<u8>,
 }
 
 impl Default for DirectConnectConfig {
@@ -330,6 +336,7 @@ impl Default for DirectConnectConfig {
             trusted_underlays: Vec::new(),
             lan_discovery: false,
             lan_discovery_port: 51821,
+            lan_discovery_psk: Vec::new(),
         }
     }
 }
@@ -621,6 +628,11 @@ impl AgentConfig {
             lan_discovery_port: raw_dc
                 .lan_discovery_port
                 .unwrap_or(default.dataplane.direct_connect.lan_discovery_port),
+            lan_discovery_psk: raw_dc
+                .lan_discovery_psk
+                .clone()
+                .unwrap_or_default()
+                .into_bytes(),
         };
         if direct_connect.listen_port == 0 {
             return Err(ConfigError::InvalidDataPlane(

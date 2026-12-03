@@ -187,7 +187,10 @@
       source.className = 'source' + (socket ? ' socket' : '');
     }
     function renderDiag(diag) {
-      const wgIf = (diag.interfaces || []).find(i => /meshlet|wg/i.test(i.name) && i.ipv4);
+      // Only the managed tunnel counts: a foreign WireGuard adapter must not be
+      // reported as the meshlet overlay (same rule as the Rust is_tunnel_interface).
+      const isMeshletIface = name => /^(wg-meshlet|meshlet|wg-mlt)/i.test(String(name || '').trim());
+      const wgIf = (diag.interfaces || []).find(i => isMeshletIface(i.name) && i.ipv4);
       document.getElementById('vOverlayIp').textContent =
         wgIf ? (wgIf.ipv4 + (wgIf.prefix != null ? '/' + wgIf.prefix : '')) : '—';
       // Windows reports NetAdapter.Status verbatim as `Up`/`Down` (capitalized),
@@ -195,7 +198,7 @@
       // case-insensitively across all of them so the tunnel is not falsely
       // shown as "no interface" when it is actually present and up.
       const ifaceUp = i => /^(up|connected)$/i.test(String(i.state || '').trim());
-      const wgIfaces = (diag.interfaces || []).filter(i => /meshlet|wg|wg-mlt/i.test(i.name));
+      const wgIfaces = (diag.interfaces || []).filter(i => isMeshletIface(i.name));
       const wgUp = wgIfaces.some(ifaceUp);
       document.getElementById('vTunnel').textContent = wgUp ? t.tunnelUp : t.tunnelDown;
     }
@@ -235,6 +238,11 @@
     window.__meshletRefresh = status => refresh(status);
     window.goto = zone => invoke('open_settings_at', { zone }).catch(() => {});
     window.openLogs = () => invoke('open_log_dir').catch(() => {});
+    // Wire the footer buttons (previously labelled localised text but inert):
+    // Settings opens the settings window on its default tab, Logs opens the log dir.
+    // Use addEventListener (not inline onclick) so CSP-safe module scope is kept.
+    document.getElementById('btnSettings')?.addEventListener('click', () => window.goto('conn'));
+    document.getElementById('btnLogs')?.addEventListener('click', () => window.openLogs());
 
     whenInvokeReady().then(ready => {
       if (!ready) { document.getElementById('tip').textContent = 'Tauri IPC unavailable'; return; }

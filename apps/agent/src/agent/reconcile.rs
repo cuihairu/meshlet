@@ -90,6 +90,12 @@ impl super::Agent {
                     }
                     local_plan.tunnel.listen_port = Some(port);
                     self.resolved_direct_port = Some(port);
+                    // Plan A: Windows probe-bind may pick a different port than
+                    // config. Keep LAN beacons honest about the real listening
+                    // port so neighbours never probe a stale 51820.
+                    if let Some(runtime) = &self.lan_discovery {
+                        runtime.set_listen_port(port);
+                    }
                 }
                 PortResolution::Blocked => {
                     // Report the error explicitly (recorded once when entering the state, never spammed every

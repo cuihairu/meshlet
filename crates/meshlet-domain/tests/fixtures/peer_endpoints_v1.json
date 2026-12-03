@@ -1,0 +1,11 @@
+[
+  {
+    "device_id": "dev-a",
+    "public_key": "pub-a",
+    "virtual_ipv4": "10.240.0.2",
+    "endpoints": [
+      { "ip": "192.168.1.10", "port": 51821, "kind": "lan" },
+      { "ip": "203.0.113.7", "port": 51821, "kind": "public" }
+    ]
+  }
+]

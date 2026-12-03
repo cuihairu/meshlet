@@ -171,6 +171,10 @@ pub fn peer_endpoints_for(
             continue;
         }
         let mut endpoints = endpoint_candidates(state.observed_ip, report);
+        // Defence in depth for AGENT-ISO-2/3: never hand a candidate that sits
+        // inside the meshlet overlay itself (tunnel-in-tunnel hairpin). The
+        // agent filters this too, but a stale/buggy agent must not receive it.
+        endpoints.retain(|c| !scope_cidr.contains(c.ip));
         if let Some(own_ip) = self_public_ip {
             endpoints.retain(|c| !(c.kind == EndpointKind::Public && c.ip == own_ip));
         }
@@ -394,6 +398,31 @@ mod tests {
         // Self (dev-a) is excluded; out-of-scope and revoked devices are excluded too.
         let list = peer_endpoints_for(cidr(OVERLAY), &DeviceId("dev-a".into()), &devices, &direct);
         assert!(list.is_empty());
+    }
+
+    #[test]
+    fn peer_endpoints_drops_candidates_inside_the_overlay() {
+        let devices = vec![device("dev-a", "10.240.0.2", DeviceStatus::Active)];
+        let mut direct = BTreeMap::new();
+        direct.insert(
+            DeviceId("dev-a".into()),
+            DeviceDirectState {
+                observed_ip: None,
+                report: Some(DirectEndpointReport {
+                    listen_port: 51820,
+                    lan_addrs: vec![],
+                    // Same CIDR as the meshlet overlay: must never be
+                    // distributed as a direct face (AGENT-ISO-2/3).
+                    underlay_addrs: vec!["10.240.0.9".parse().unwrap()],
+                }),
+                links: Vec::new(),
+            },
+        );
+        let list = peer_endpoints_for(cidr(OVERLAY), &DeviceId("dev-b".into()), &devices, &direct);
+        assert!(
+            list.is_empty(),
+            "overlay-scope underlay candidate must be dropped at distribution"
+        );
     }
 
     #[test]

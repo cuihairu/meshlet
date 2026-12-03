@@ -120,6 +120,12 @@ pub struct SwitchEvent {
     /// RFC3339 UTC instant (carried by new events; old events have only `at_ms`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ts: Option<String>,
+    /// Correlation id shared by every decision/switch/bypass event emitted in
+    /// one reconcile round (2026-12-03 review, recommendation #4). Lets a
+    /// console-less agent (Windows service / SYSTEM task) replay a whole round
+    /// across files. `None` = legacy event written before correlation tracking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correlation_id: Option<String>,
 }
 
 /// [`SwitchEvent::kind`]: a direct mode-flip event (migration among `p2p_direct` ↔ `hub_relay` /
@@ -248,6 +254,11 @@ pub struct DecisionEvent {
     /// Criterion input: a probe-window summary of the active path (e.g. `23,31,L,L loss=50% med=27ms`;
     /// `None` when probing is off / not sampled).
     pub probe_window: Option<String>,
+    /// Correlation id shared by every decision/switch/bypass event emitted in
+    /// one reconcile round (2026-12-03 review, recommendation #4). `None` =
+    /// legacy event written before correlation tracking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correlation_id: Option<String>,
 }
 
 /// Decision log path: `{state_dir}/agent-decisions.jsonl`.
@@ -403,6 +414,7 @@ mod tests {
             kind: None,
             detail: None,
             ts: None,
+            correlation_id: None,
         };
         let e2 = SwitchEvent {
             public_key: "key-a".into(),
@@ -413,6 +425,7 @@ mod tests {
             kind: None,
             detail: None,
             ts: None,
+            correlation_id: None,
         };
         append_switch_event(&dir, &e1).unwrap();
         append_switch_event(&dir, &e2).unwrap();
@@ -432,6 +445,7 @@ mod tests {
         assert_eq!(parsed.kind, None);
         assert_eq!(parsed.detail, None);
         assert_eq!(parsed.ts, None);
+        assert_eq!(parsed.correlation_id, None);
     }
 
     #[test]
@@ -447,6 +461,7 @@ mod tests {
             kind: Some(SWITCH_KIND_MODE_FLIP.into()),
             detail: Some("hs_age=Some(56) degraded=true ep=10.147.19.49:51820".into()),
             ts: Some("2026-11-14T02:03:04+00:00".into()),
+            correlation_id: None,
         };
         append_switch_event(&dir, &flip).unwrap();
         assert_eq!(load_switch_events(&dir), vec![flip]);
@@ -466,6 +481,7 @@ mod tests {
             degraded: true,
             endpoint: "10.147.19.49:51820".into(),
             probe_window: Some("23,31,L,L,L loss=60% med=27ms".into()),
+            correlation_id: None,
         }
     }
 

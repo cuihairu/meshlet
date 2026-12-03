@@ -15,7 +15,7 @@ mod tests {
     use meshlet_network::NetworkDiagnostics;
     use meshlet_network::{DevicePlan, SystemBackend};
 
-    use crate::agent::endpoint::parse_endpoint_candidate;
+    use crate::agent::endpoint::parse_endpoint_candidate_with_trust;
     use crate::agent::evidence::probe_decision;
     use crate::agent::handshake::dump_handshake_ages;
     use crate::agent::paths::read_private_key;
@@ -515,16 +515,18 @@ mod tests {
     fn parse_endpoint_candidate_reads_ip_port_and_kind() {
         use meshlet_domain::EndpointKind;
         // Private network -> Lan; malformed/empty -> None.
-        let lan = parse_endpoint_candidate("192.168.1.50:51821").expect("lan parses");
+        let lan =
+            parse_endpoint_candidate_with_trust("192.168.1.50:51821", &[]).expect("lan parses");
         assert_eq!(lan.ip, "192.168.1.50".parse::<Ipv4Addr>().unwrap());
         assert_eq!(lan.port, 51821);
         assert_eq!(lan.kind, EndpointKind::Lan);
-        let public = parse_endpoint_candidate("203.0.113.10:51820").expect("public parses");
+        let public =
+            parse_endpoint_candidate_with_trust("203.0.113.10:51820", &[]).expect("public parses");
         assert_eq!(public.kind, EndpointKind::Public);
-        assert!(parse_endpoint_candidate("").is_none());
-        assert!(parse_endpoint_candidate("192.168.1.50").is_none());
-        assert!(parse_endpoint_candidate("not-an-ip:51821").is_none());
-        assert!(parse_endpoint_candidate("192.168.1.50:99999").is_none());
+        assert!(parse_endpoint_candidate_with_trust("", &[]).is_none());
+        assert!(parse_endpoint_candidate_with_trust("192.168.1.50", &[]).is_none());
+        assert!(parse_endpoint_candidate_with_trust("not-an-ip:51821", &[]).is_none());
+        assert!(parse_endpoint_candidate_with_trust("192.168.1.50:99999", &[]).is_none());
     }
 
     #[test]

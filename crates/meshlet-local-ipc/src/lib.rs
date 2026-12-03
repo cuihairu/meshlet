@@ -113,7 +113,9 @@ pub fn socket_path_with_suffix(state_dir: &Path, pid: u32) -> PathBuf {
 pub fn write_handoff(state_dir: &Path, handoff: &Handoff) -> std::io::Result<()> {
     let body = serde_json::to_vec(handoff).map_err(std::io::Error::other)?;
     let target = handoff_path(state_dir);
-    let tmp = target.with_extension("json.tmp");
+    // PID-scoped temp file: two concurrent agents must not clobber each
+    // other's partially written handoff before rename.
+    let tmp = state_dir.join(format!("{HANDOFF_FILE}.{}.tmp", handoff.pid));
     std::fs::write(&tmp, body)?;
     std::fs::rename(&tmp, target)
 }
@@ -176,10 +178,11 @@ fn configure_stream(stream: &UnixStream) -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
-fn configure_stream(_stream: &UnixStream) -> std::io::Result<()> {
-    // uds_windows exposes the same API surface for the framing code; its
-    // named-pipe transport is already local-only and blocking.
-    Ok(())
+fn configure_stream(stream: &UnixStream) -> std::io::Result<()> {
+    // uds_windows maps these onto pipe timeouts. Without them a wedged agent
+    // can block a tray poll forever (the Unix path has always had this bound).
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))
 }
 
 /// Running IPC listener. Dropping it stops the accept loop and clears both the
@@ -204,7 +207,16 @@ impl Drop for Server {
             let _ = thread.join();
         }
         let _ = std::fs::remove_file(&self.path);
-        let _ = std::fs::remove_file(handoff_path(&self.state_dir));
+        // Only clear a handoff that still points at this process/socket. A
+        // newer agent may have legitimately taken over; deleting its handoff
+        // would silently disconnect every client.
+        if let Ok(handoff) = read_handoff(&self.state_dir) {
+            if handoff.pid == std::process::id()
+                && Path::new(&handoff.socket_path) == self.path.as_path()
+            {
+                let _ = std::fs::remove_file(handoff_path(&self.state_dir));
+            }
+        }
     }
 }
 
@@ -218,9 +230,22 @@ where
     let mut path = socket_path(state_dir);
 
     // A leftover file from a crash is safe to remove only if nothing is
-    // listening on it. A successful connect means another live agent owns it.
-    if path.exists() && UnixStream::connect(&path).is_err() {
-        let _ = std::fs::remove_file(&path);
+    // listening on it. A successful connect means another live agent owns it:
+    // never fall back and overwrite its handoff. The old behaviour let a
+    // duplicate agent briefly steal clients and then delete the handoff file
+    // when the instance lock rejected it, disconnecting the running agent.
+    if path.exists() {
+        match UnixStream::connect(&path) {
+            Ok(_) => {
+                return Err(format!(
+                    "local IPC socket {} is already owned by a live agent",
+                    path.display()
+                ));
+            }
+            Err(_) => {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
     }
 
     // On Windows the socket is an AF_UNIX reparse point. Under a restricted
@@ -232,6 +257,16 @@ where
     let listener = match UnixListener::bind(&path) {
         Ok(listener) => listener,
         Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+            // Race: another agent may have bound between the connect check and
+            // this bind. If that socket is live, fail instead of publishing a
+            // competing handoff. If it is an undeletable stale Windows reparse
+            // point (ACL denies DELETE), the pid-scoped fallback still applies.
+            if UnixStream::connect(&path).is_ok() {
+                return Err(format!(
+                    "local IPC socket {} is already owned by a live agent",
+                    path.display()
+                ));
+            }
             let fallback = socket_path_with_suffix(state_dir, std::process::id());
             if fallback == path {
                 return Err(format!("bind local socket: {error}"));
@@ -277,15 +312,20 @@ where
         })
         .map_err(|e| format!("spawn IPC thread: {e}"))?;
 
-    write_handoff(
-        state_dir,
-        &Handoff {
-            socket_path: path.to_string_lossy().into_owned(),
-            pid: std::process::id(),
-            version: PROTOCOL_VERSION,
-        },
-    )
-    .map_err(|e| format!("publish IPC handoff: {e}"))?;
+    let handoff = Handoff {
+        socket_path: path.to_string_lossy().into_owned(),
+        pid: std::process::id(),
+        version: PROTOCOL_VERSION,
+    };
+    if let Err(error) = write_handoff(state_dir, &handoff) {
+        // The accept thread owns the listener; without a handoff nobody can
+        // reach it. Stop and join it, then remove the socket before returning
+        // so a retry does not leak a thread or an undeletable endpoint.
+        stop.store(true, Ordering::SeqCst);
+        let _ = thread.join();
+        let _ = std::fs::remove_file(&path);
+        return Err(format!("publish IPC handoff: {error}"));
+    }
 
     Ok(Server {
         path,
@@ -382,5 +422,88 @@ mod tests {
         write_frame(&mut buffer, b"x").unwrap();
         buffer[0..4].copy_from_slice(&((MAX_FRAME as u32) + 1).to_be_bytes());
         assert!(read_frame(&mut buffer.as_slice()).is_err());
+    }
+
+    #[test]
+    fn a_second_server_cannot_hijack_a_live_socket() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("meshlet-ipc-live-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let first = start_server(&dir, |_| Response::success(Value::Null)).unwrap();
+        let second = start_server(&dir, |_| Response::success(Value::Null));
+        assert!(
+            second.is_err(),
+            "a duplicate agent must not overwrite the live handoff"
+        );
+        // The running agent's handoff is untouched.
+        let handoff = read_handoff(&dir).unwrap();
+        assert_eq!(handoff.pid, std::process::id());
+
+        drop(first);
+        let third = start_server(&dir, |_| Response::success(Value::Null));
+        assert!(
+            third.is_ok(),
+            "socket must be reusable after clean shutdown"
+        );
+        drop(third.unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drop_does_not_delete_a_newer_handoff() {
+        let dir = std::env::temp_dir().join(format!(
+            "meshlet-ipc-handoff-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let server = start_server(&dir, |_| Response::success(Value::Null)).unwrap();
+
+        // Simulate a newer agent taking over the handoff.
+        write_handoff(
+            &dir,
+            &Handoff {
+                socket_path: "/tmp/new-agent.sock".into(),
+                pid: std::process::id() + 1,
+                version: PROTOCOL_VERSION,
+            },
+        )
+        .unwrap();
+        drop(server);
+        assert!(
+            handoff_path(&dir).exists(),
+            "foreign handoff must survive drop"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn handoff_write_failure_cleans_up_the_socket() {
+        let dir = std::env::temp_dir().join(format!(
+            "meshlet-ipc-badhandoff-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A directory at the handoff path makes rename fail.
+        std::fs::create_dir(handoff_path(&dir)).unwrap();
+        let result = start_server(&dir, |_| Response::success(Value::Null));
+        assert!(result.is_err());
+        assert!(
+            !socket_path(&dir).exists(),
+            "failed publish must not leave a socket behind"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -253,6 +253,7 @@ mod forwarding_tests {
                 prefix: Some(24),
                 state: "up".into(),
                 mtu: Some(1420),
+                mtu_source: None,
             }],
             wg: vec![meshlet_network::WgPeerDiagnostic {
                 public_key: "pk-hub".into(),

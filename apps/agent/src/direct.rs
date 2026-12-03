@@ -322,7 +322,10 @@ impl DirectManager {
     pub fn record_endpoint(&mut self, public_key: &str, endpoint: String) {
         if let Some(peer) = self.peers.get_mut(public_key) {
             if peer.state != PeerLinkState::Relay {
-                peer.last_direct = crate::agent::endpoint::parse_endpoint_candidate(&endpoint);
+                peer.last_direct = crate::agent::endpoint::parse_endpoint_candidate_with_trust(
+                    &endpoint,
+                    &self.trusted_underlays,
+                );
                 peer.endpoint = endpoint;
             }
         }
@@ -804,7 +807,12 @@ pub fn plan_updates_logged_with_trust(
         if matches!(action, PeerLinkAction::Keep) {
             let current_viable = current
                 .get(&key)
-                .and_then(|entry| crate::agent::endpoint::parse_endpoint_candidate(&entry.endpoint))
+                .and_then(|entry| {
+                    crate::agent::endpoint::parse_endpoint_candidate_with_trust(
+                        &entry.endpoint,
+                        trusted_underlays,
+                    )
+                })
                 .map(|c| is_viable_endpoint(&c, my_lan_subnets, trusted_underlays, scope))
                 .unwrap_or(true);
             if !current_viable
@@ -1027,6 +1035,18 @@ pub(crate) fn is_viable_endpoint(
     is_lan_reachable(my_lan_subnets, candidate)
         || candidate.kind == EndpointKind::Public
         || is_trusted_underlay(trusted_underlays, candidate)
+}
+
+/// Alias kept for callers that use the explicit `_with_trust` name (the
+/// `DirectContext` snapshot routes viability through here). Same semantics as
+/// [`is_viable_endpoint`].
+pub(crate) fn is_viable_endpoint_with_trust(
+    candidate: &EndpointCandidate,
+    my_lan_subnets: &[Ipv4Cidr],
+    trusted_underlays: &[Ipv4Cidr],
+    scope: Ipv4Cidr,
+) -> bool {
+    is_viable_endpoint(candidate, my_lan_subnets, trusted_underlays, scope)
 }
 
 /// The endpoint of the decision path (SameLan / TrustedUnderlay / HolePunch each

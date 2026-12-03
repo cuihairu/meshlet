@@ -80,6 +80,9 @@ fn set_status(state: u32, checkpoint: u32, wait_hint_ms: u32, exit_code: u32) {
 }
 
 /// SCM control callback. Must be a plain extern "system" fn with no context.
+/// We intentionally accept only STOP/SHUTDOWN: `ERROR_FAILED_SERVICE_CONTROLLER_CONNECT`
+/// is returned by the dispatcher to `run()`, not delivered here, and is turned
+/// into the actionable "--service must be launched by SCM" error.
 unsafe extern "system" fn control_handler(control: u32) {
     match control {
         SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {

@@ -15,6 +15,15 @@
 //!   scope) before it can be used;
 //! - the runtime is best-effort: socket/bind failures disable discovery, they
 //!   never affect the hub relay path. No control-plane load is added.
+//!
+//! Authentication (2026-12-03 review, recommendation #6): a bare UDP broadcast
+//! is spoofable — any host on the L2 segment can claim an authorized peer's
+//! public key with a rogue face. When `[dataplane.direct_connect]` sets a shared
+//! `lan_discovery_psk`, every beacon carries an HMAC-SHA256 over (version, key,
+//! port, addresses, timestamp) and a fresh timestamp; receivers verify both the
+//! MAC and the freshness window before accepting. Without a configured PSK the
+//! legacy source-address check still applies (degraded security, documented in
+//! `docs/design/protocol-compatibility-matrix.md`).
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
@@ -23,7 +32,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use data_encoding::HEXLOWER;
+use hmac::{Hmac, Mac};
 use meshlet_domain::{EndpointCandidate, PeerEndpoints};
+use sha2::Sha256;
+
+type HmacSha256 = Hmac<Sha256>;
 
 /// Wire format version. Bumped when the beacon shape changes so old beacons are ignored.
 pub const BEACON_VERSION: u8 = 1;
@@ -32,9 +46,27 @@ pub const BEACON_VERSION: u8 = 1;
 pub const BEACON_TTL_SECS: u64 = 90;
 /// Broadcast interval (seconds) — comfortably inside the TTL.
 const BROADCAST_INTERVAL_SECS: u64 = 20;
+/// Sanity bound on addresses advertised in one beacon (a host rarely has more
+/// than a handful of LAN faces; an unbounded list makes a malicious beacon
+/// expensive to merge into every authorized peer).
+const MAX_BEACON_ADDRESSES: usize = 32;
+/// Allow a small clock skew before treating a timestamp from the future as
+/// invalid; without this, a wall-clock rollback makes a beacon look fresh
+/// forever (`saturating_sub` would keep returning 0).
+const BEACON_CLOCK_SKEW_SECS: u64 = 5;
+
+/// Maximum age (seconds) of a beacon timestamp before it is rejected as a
+/// replay. Beacons are rebroadcast every 20s and cached 90s, so 90s is both
+/// generous enough for normal operation and bounded against replay.
+/// Keep in sync with `BEACON_TTL_SECS`.
+const BEACON_SIG_MAX_AGE_SECS: u64 = BEACON_TTL_SECS;
 
 /// LAN discovery beacon payload (JSON over UDP). The public key is the identity
 /// anchor: it is the same WireGuard key the hub knows for this device.
+///
+/// `ts` / `sig` are `#[serde(default)]` so a legacy (unsigned) beacon still
+/// decodes; signature enforcement is a receiver-side decision based on whether
+/// a PSK is configured (see [`LanBeacon::verify`]).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LanBeacon {
     pub v: u8,
@@ -44,16 +76,78 @@ pub struct LanBeacon {
     pub listen_port: u16,
     /// Sender's RFC1918 / underlay addresses (no port; `listen_port` applies).
     pub addresses: Vec<Ipv4Addr>,
+    /// Unix seconds when the beacon was signed (`0` = unsigned legacy beacon).
+    #[serde(default)]
+    pub ts: u64,
+    /// Hex-encoded HMAC-SHA256 over the canonical form (empty = unsigned).
+    #[serde(default)]
+    pub sig: String,
 }
 
 impl LanBeacon {
+    /// Unsigned beacon (legacy, used when no PSK is configured and in tests).
     pub fn new(public_key: String, listen_port: u16, addresses: Vec<Ipv4Addr>) -> Self {
         Self {
             v: BEACON_VERSION,
             public_key,
             listen_port,
             addresses,
+            ts: 0,
+            sig: String::new(),
         }
+    }
+
+    /// Canonical byte string covered by the MAC. Deterministic independent of
+    /// address order (sorted) and of the `sig` field itself; includes `ts` so a
+    /// captured beacon cannot be replayed outside the freshness window.
+    fn signing_bytes(&self) -> Vec<u8> {
+        let mut addrs: Vec<String> = self.addresses.iter().map(|a| a.to_string()).collect();
+        addrs.sort();
+        format!(
+            "meshlet-lan-beacon-v{}|{}|{}|{}|{}",
+            self.v,
+            self.ts,
+            self.public_key,
+            self.listen_port,
+            addrs.join(",")
+        )
+        .into_bytes()
+    }
+
+    fn compute_mac(psk: &[u8], beacon: &LanBeacon) -> String {
+        let mut mac =
+            <HmacSha256 as Mac>::new_from_slice(psk).expect("HMAC-SHA256 accepts any key length");
+        mac.update(&beacon.signing_bytes());
+        HEXLOWER.encode(&mac.finalize().into_bytes())
+    }
+
+    /// Stamp this beacon with the current timestamp and its HMAC. Called by the
+    /// sender on every broadcast tick when a PSK is configured.
+    pub fn sign(&mut self, psk: &[u8], now: u64) {
+        self.ts = now;
+        self.sig = Self::compute_mac(psk, self);
+    }
+
+    /// Receiver-side authentication. When `psk` is empty the beacon is accepted
+    /// (legacy degraded mode); otherwise both the MAC and the freshness window
+    /// must hold. Uses a constant-time-ish comparison via byte-wise XOR fold so
+    /// a wrong signature does not leak position through early exit.
+    pub fn verify(&self, psk: &[u8], now: u64) -> bool {
+        if psk.is_empty() {
+            return true; // legacy: no shared secret configured
+        }
+        if self.ts == 0 || now.abs_diff(self.ts) > BEACON_SIG_MAX_AGE_SECS {
+            return false;
+        }
+        let expected = Self::compute_mac(psk, self);
+        if expected.len() != self.sig.len() {
+            return false;
+        }
+        let mut diff = 0u8;
+        for (a, b) in expected.bytes().zip(self.sig.bytes()) {
+            diff |= a ^ b;
+        }
+        diff == 0
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, String> {
@@ -61,13 +155,14 @@ impl LanBeacon {
     }
 
     /// Decode + validate a beacon. Any malformed / version-mismatched / empty
-    /// payload is rejected (never trusted).
+    /// payload is rejected (never trusted). Signature verification is separate
+    /// ([`LanBeacon::verify`]) because it depends on the receiver's PSK config.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let beacon: Self = serde_json::from_slice(bytes).ok()?;
         if beacon.v != BEACON_VERSION || beacon.listen_port == 0 || beacon.public_key.is_empty() {
             return None;
         }
-        if beacon.addresses.is_empty() {
+        if beacon.addresses.is_empty() || beacon.addresses.len() > MAX_BEACON_ADDRESSES {
             return None;
         }
         Some(beacon)
@@ -94,6 +189,35 @@ fn now_secs() -> u64 {
 /// In-memory beacon cache: public key → (beacon, received-at epoch secs).
 type BeaconCache = BTreeMap<String, (LanBeacon, u64)>;
 
+/// Decide whether an incoming beacon may enter the cache. Besides the wire
+/// validation in [LanBeacon::decode], require that the UDP source address is
+/// one of the addresses the sender advertises: a bare broadcast carries no
+/// authentication, so an off-path/loopback source must not be able to inject
+/// arbitrary faces for a known public key. Expired entries are pruned here so
+/// a flood of distinct keys cannot grow the cache without bound.
+fn accept_beacon(
+    from: IpAddr,
+    seen: LanBeacon,
+    self_key: &str,
+    now: u64,
+    cache: &mut BeaconCache,
+) -> bool {
+    if seen.public_key == self_key {
+        return false; // our own broadcast
+    }
+    let IpAddr::V4(source) = from else {
+        return false;
+    };
+    if source.is_loopback() || source.is_unspecified() || !seen.addresses.contains(&source) {
+        return false;
+    }
+    cache.retain(|_, (_, at)| {
+        *at <= now + BEACON_CLOCK_SKEW_SECS && now.saturating_sub(*at) <= BEACON_TTL_SECS
+    });
+    cache.insert(seen.public_key.clone(), (seen, now));
+    true
+}
+
 /// Pure merge: add discovered LAN faces to hub-authorized peers, matched by
 /// exact public key. Unknown peers are ignored; expired entries are dropped;
 /// existing server faces are never removed. Deterministic (sorted by key/addr).
@@ -107,7 +231,10 @@ pub fn merge_discovered_faces(
         let Some((beacon, seen_at)) = cache.get(&peer.public_key) else {
             continue;
         };
-        if now.saturating_sub(*seen_at) > BEACON_TTL_SECS {
+        // A clock rollback can leave `seen_at` in the future; `saturating_sub`
+        // would report age 0 forever. Treat future timestamps as expired.
+        if *seen_at > now + BEACON_CLOCK_SKEW_SECS || now.saturating_sub(*seen_at) > BEACON_TTL_SECS
+        {
             continue;
         }
         for candidate in beacon.candidates() {
@@ -124,6 +251,9 @@ pub fn merge_discovered_faces(
 /// reads a snapshot (never blocks on a send/recv).
 pub struct LanDiscoveryRuntime {
     cache: Arc<Mutex<BeaconCache>>,
+    /// Our own beacon, updated when the effective WireGuard listen port is
+    /// resolved (Windows probe-bind can pick a different port than config).
+    beacon: Arc<Mutex<LanBeacon>>,
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
     port: u16,
@@ -137,6 +267,7 @@ impl LanDiscoveryRuntime {
         public_key: String,
         listen_port: u16,
         local_addresses: Vec<Ipv4Addr>,
+        psk: Vec<u8>,
     ) -> Option<Self> {
         if port == 0 {
             return None;
@@ -150,11 +281,17 @@ impl LanDiscoveryRuntime {
             .ok()?;
         let cache: Arc<Mutex<BeaconCache>> = Arc::new(Mutex::new(BTreeMap::new()));
         let stop = Arc::new(AtomicBool::new(false));
-        let beacon = LanBeacon::new(public_key, listen_port, local_addresses);
-        let payload = beacon.encode().ok()?;
+        let beacon = Arc::new(Mutex::new(LanBeacon::new(
+            public_key.clone(),
+            listen_port,
+            local_addresses,
+        )));
         let handle = {
             let cache = Arc::clone(&cache);
             let stop = Arc::clone(&stop);
+            let beacon = Arc::clone(&beacon);
+            let psk_for_thread = psk.clone();
+            let self_key = public_key;
             std::thread::Builder::new()
                 .name("meshlet-lan-discovery".into())
                 .spawn(move || {
@@ -163,19 +300,13 @@ impl LanDiscoveryRuntime {
                         .unwrap_or_else(Instant::now);
                     let mut buf = [0u8; 4096];
                     while !stop.load(Ordering::Relaxed) {
+                        let now = now_secs();
                         // Non-blocking-ish receive (500ms timeout).
                         if let Ok((len, from)) = sock.recv_from(&mut buf) {
                             if let Some(seen) = LanBeacon::decode(&buf[..len]) {
-                                // Ignore our own beacons and loopback sources.
-                                let loopback = match from.ip() {
-                                    IpAddr::V4(ip) => {
-                                        ip.is_loopback() || seen.public_key == beacon.public_key
-                                    }
-                                    IpAddr::V6(_) => true,
-                                };
-                                if !loopback {
+                                if seen.verify(&psk_for_thread, now) {
                                     let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
-                                    map.insert(seen.public_key.clone(), (seen, now_secs()));
+                                    accept_beacon(from.ip(), seen, &self_key, now, &mut map);
                                 }
                             }
                         }
@@ -184,7 +315,16 @@ impl LanDiscoveryRuntime {
                             // routers do not forward it, which is exactly the L2 scope
                             // we want for neighbour discovery.
                             let target = SocketAddrV4::new(Ipv4Addr::BROADCAST, port);
-                            let _ = sock.send_to(&payload, target);
+                            let payload = {
+                                let mut guard = beacon.lock().unwrap_or_else(|e| e.into_inner());
+                                if !psk_for_thread.is_empty() {
+                                    guard.sign(&psk_for_thread, now);
+                                }
+                                guard.encode()
+                            };
+                            if let Ok(payload) = payload {
+                                let _ = sock.send_to(&payload, target);
+                            }
                             last_send = Instant::now();
                         }
                     }
@@ -194,6 +334,7 @@ impl LanDiscoveryRuntime {
         let handle = handle?;
         Some(Self {
             cache,
+            beacon,
             stop,
             handle: Some(handle),
             port,
@@ -212,6 +353,19 @@ impl LanDiscoveryRuntime {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Update the advertised WireGuard port once the effective port has been
+    /// resolved (Windows probe-bind may choose a different port than config).
+    /// The next broadcast carries the corrected value; no socket restart.
+    pub fn set_listen_port(&self, listen_port: u16) {
+        if listen_port == 0 {
+            return;
+        }
+        let mut beacon = self.beacon.lock().unwrap_or_else(|e| e.into_inner());
+        if beacon.listen_port != listen_port {
+            beacon.listen_port = listen_port;
+        }
     }
 }
 
@@ -258,6 +412,60 @@ mod tests {
         assert_eq!(LanBeacon::decode(&bad.encode().unwrap()), None);
     }
 
+    /// A legacy beacon (no `ts`/`sig` keys) still decodes — rolling upgrade must
+    /// not drop unsigned neighbours. This is the exact wire shape pre-HMAC.
+    #[test]
+    fn legacy_unsigned_beacon_json_still_decodes() {
+        let legacy =
+            br#"{"v":1,"public_key":"K","listen_port":51820,"addresses":["192.168.1.50"]}"#;
+        let beacon = LanBeacon::decode(legacy).expect("legacy beacon must decode");
+        assert_eq!(beacon.ts, 0);
+        assert_eq!(beacon.sig, "");
+        // With no PSK configured everything is accepted (degraded legacy mode).
+        assert!(beacon.verify(b"", 1000));
+    }
+
+    #[test]
+    fn hmac_signature_accepts_valid_rejects_tamper_and_replay() {
+        let psk = b"shared-l2-secret";
+        let now = 1_700_000_000u64;
+        let mut beacon = LanBeacon::new(
+            "PEER-KEY".into(),
+            51821,
+            vec!["192.168.1.77".parse().unwrap()],
+        );
+        beacon.sign(psk, now);
+        assert!(!beacon.sig.is_empty());
+
+        // Fresh + correct MAC → accepted, and survives encode/decode round trip.
+        let decoded = LanBeacon::decode(&beacon.encode().unwrap()).unwrap();
+        assert!(decoded.verify(psk, now));
+        assert!(decoded.verify(psk, now + BEACON_SIG_MAX_AGE_SECS));
+
+        // Wrong key → rejected.
+        assert!(!decoded.verify(b"wrong-secret", now));
+        // Stale or future timestamp → rejected (replay window).
+        assert!(!decoded.verify(psk, now + BEACON_SIG_MAX_AGE_SECS + 1));
+        assert!(!decoded.verify(psk, now.saturating_sub(BEACON_SIG_MAX_AGE_SECS + 1)));
+
+        // Tampering with a signed field invalidates the MAC.
+        let mut tampered = decoded.clone();
+        tampered.addresses = vec!["192.168.1.99".parse().unwrap()];
+        assert!(!tampered.verify(psk, now));
+        let mut tampered2 = decoded;
+        tampered2.listen_port = 9999;
+        assert!(!tampered2.verify(psk, now));
+    }
+
+    #[test]
+    fn unsigned_beacon_rejected_when_psk_configured() {
+        // A signed-only receiver must reject a legacy unsigned beacon (ts=0,
+        // empty sig) — otherwise an attacker could downgrade by sending v1
+        // beacons with no signature.
+        let beacon = LanBeacon::new("K".into(), 51821, vec!["192.168.1.1".parse().unwrap()]);
+        assert!(!beacon.verify(b"psk", 1_700_000_000));
+    }
+
     #[test]
     fn beacon_candidates_are_lan_faces() {
         let beacon = LanBeacon::new("K".into(), 51820, vec!["192.168.1.50".parse().unwrap()]);
@@ -291,6 +499,25 @@ mod tests {
                 now,
             ),
         );
+        // Future timestamp (clock rollback) must not stay fresh forever.
+        let mut future = cache.clone();
+        future.insert(
+            "AUTH-KEY".into(),
+            (
+                LanBeacon::new(
+                    "AUTH-KEY".into(),
+                    51820,
+                    vec!["192.168.1.99".parse().unwrap()],
+                ),
+                now + 3600,
+            ),
+        );
+        let future_merge = merge_discovered_faces(std::slice::from_ref(&authorized), &future, now);
+        assert!(future_merge[0]
+            .endpoints
+            .iter()
+            .all(|c| c.ip.to_string() != "192.168.1.99"));
+
         // Expired entry for the authorized peer (must be ignored).
         let mut expired = cache.clone();
         expired.insert(
@@ -319,5 +546,59 @@ mod tests {
             .endpoints
             .iter()
             .all(|c| c.ip.to_string() != "192.168.1.88"));
+    }
+
+    #[test]
+    fn decode_rejects_unbounded_address_lists() {
+        let beacon = LanBeacon::new(
+            "K".into(),
+            51820,
+            vec!["192.168.1.1".parse().unwrap(); MAX_BEACON_ADDRESSES + 1],
+        );
+        assert_eq!(LanBeacon::decode(&beacon.encode().unwrap()), None);
+    }
+
+    #[test]
+    fn accept_beacon_requires_advertised_source_and_prunes_expired() {
+        let now = 10_000u64;
+        let mut cache = BeaconCache::new();
+        cache.insert(
+            "OLD".into(),
+            (
+                LanBeacon::new("OLD".into(), 51820, vec!["192.168.1.9".parse().unwrap()]),
+                now - BEACON_TTL_SECS - 1,
+            ),
+        );
+
+        // Source not among the advertised addresses: rejected.
+        let spoof = LanBeacon::new("PEER".into(), 51820, vec!["192.168.1.77".parse().unwrap()]);
+        assert!(!accept_beacon(
+            IpAddr::V4("192.168.1.1".parse().unwrap()),
+            spoof.clone(),
+            "SELF",
+            now,
+            &mut cache
+        ));
+        assert!(!cache.contains_key("PEER"));
+
+        // Own beacon: rejected even though the source is advertised.
+        assert!(!accept_beacon(
+            IpAddr::V4("192.168.1.77".parse().unwrap()),
+            spoof.clone(),
+            "PEER",
+            now,
+            &mut cache
+        ));
+
+        // Valid beacon: accepted, and the expired entry is pruned.
+        assert!(accept_beacon(
+            IpAddr::V4("192.168.1.77".parse().unwrap()),
+            spoof,
+            "SELF",
+            now,
+            &mut cache
+        ));
+        assert!(cache.contains_key("PEER"));
+        assert!(!cache.contains_key("OLD"), "expired entries must be pruned");
     }
 }

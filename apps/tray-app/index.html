@@ -6,6 +6,7 @@
   <title>Meshlet</title>
   <style>
     :root { color-scheme: dark; }
+    html { background: #101821; }
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body {
       font-family: "Segoe UI", "PingFang SC", system-ui, sans-serif;
@@ -377,11 +378,15 @@
       }
     }
     function renderConnFromDiag(diag) {
-      const wgIf = diag.interfaces.find(i => /meshlet|wg/i.test(i.name) && i.ipv4);
+      // Only the managed tunnel counts. Loose /wg/ matching can mislabel a
+      // foreign WireGuard adapter as the meshlet overlay.
+      const isMeshletIface = name => /^(wg-meshlet|meshlet|wg-mlt)/i.test(String(name || '').trim());
+      const wgIf = diag.interfaces.find(i => isMeshletIface(i.name) && i.ipv4);
       document.getElementById('overlayIp').textContent =
         wgIf ? wgIf.ipv4 + (wgIf.prefix != null ? '/' + wgIf.prefix : '') : '—';
-      // Windows NetAdapter.Status arrives verbatim as `Up`/`Down`; match case-insensitively.
-      const wgUp = diag.interfaces.some(i => /meshlet|wg/i.test(i.name) && /^up$/i.test(i.state || ''));
+      // Windows NetAdapter.Status arrives verbatim as `Up`/`Down`; match case/whitespace-insensitively.
+      const ifaceUp = i => /^(up|connected)$/i.test(String(i.state || '').trim());
+      const wgUp = diag.interfaces.some(i => isMeshletIface(i.name) && ifaceUp(i));
       document.getElementById('tunnelState').textContent =
         wgUp ? (lang === 'zh' ? 'up（接口在位）' : 'up (interface present)')
              : (lang === 'zh' ? 'down（无接口）' : 'down (no interface)');
