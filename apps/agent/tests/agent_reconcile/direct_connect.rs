@@ -102,14 +102,24 @@ fn agent_direct_connect_establishes_and_falls_back_to_hub() {
 
     // ---- §12.3 status reporting: wait for a probe cycle that becomes "due" (the 30s throttle really
     // applies; keepalive refreshes the handshake every 15s -> the due cycle reads healthy -> the state
-    // machine switches to Direct). The link state then exports "direct" carrying the handshake-age snapshot from that probe (for hub/console display). ----
+    // machine switches to Direct). The link state then exports "direct" carrying the handshake-age snapshot from that probe (for hub/console display).
+    //
+    // Drive BOTH ends: since the 2026-12-03 blackhole fix the first `Promote`
+    // is unverified and installs the peer with empty AllowedIPs; only the
+    // second round (handshake verified) issues the /32. WireGuard drops
+    // packets whose source is outside the peer's AllowedIPs, so a B still in
+    // `DirectPending` would discard A's pings even after A owns its /32. ----
     let reported_direct = {
         let start = Instant::now();
         loop {
             a_agent.reconcile_direct(&a_plan);
-            let statuses = a_agent.direct_link_statuses();
-            if statuses.first().is_some_and(|s| s.link_state == "direct") {
-                break Some(statuses);
+            b_agent.reconcile_direct(&b_plan);
+            let a_statuses = a_agent.direct_link_statuses();
+            let b_statuses = b_agent.direct_link_statuses();
+            if a_statuses.first().is_some_and(|s| s.link_state == "direct")
+                && b_statuses.first().is_some_and(|s| s.link_state == "direct")
+            {
+                break Some(a_statuses);
             }
             if start.elapsed() >= Duration::from_secs(50) {
                 break None;
@@ -117,7 +127,8 @@ fn agent_direct_connect_establishes_and_falls_back_to_hub() {
             std::thread::sleep(Duration::from_millis(500));
         }
     };
-    let statuses = reported_direct.expect("state machine promotes to Direct within a due probe");
+    let statuses =
+        reported_direct.expect("both state machines promote to Direct within a due probe");
     assert_eq!(statuses.len(), 1, "one direct link reported: {statuses:?}");
     assert_eq!(statuses[0].public_key, topo.b.public_key, "{statuses:?}");
     assert!(
