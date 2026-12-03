@@ -90,12 +90,16 @@ pub struct DirectManager {
 /// Direct actions for one cycle (the executor issues `wg set` from these).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DirectUpdate {
-    /// Establish direct: `allowed-ips` carries only the peer `/32` plus the
-    /// direct endpoint and keepalive.
+    /// Establish or probe a direct link. `verified=false` installs the peer
+    /// with an **empty** allowed-ips set: WireGuard can complete a handshake,
+    /// but routing still prefers the hub's whole-range route. Only once the
+    /// handshake is verified (`verified=true`) is the peer `/32` installed and
+    /// traffic actually steered onto the direct path.
     Promote {
         public_key: String,
         allowed_ips: Vec<Ipv4Cidr>,
         endpoint: SocketAddrV4,
+        verified: bool,
     },
     /// Fall back to hub: remove the peer's direct peer entry (the hub's whole
     /// routed range takes over automatically).
@@ -760,6 +764,14 @@ pub fn plan_updates_logged(
                     "direct endpoint not viable; re-selecting"
                 );
                 action = PeerLinkAction::Promote(decision);
+            } else if matches!(state, PeerLinkState::DirectPending { .. })
+                && matches!(next_state, PeerLinkState::Direct)
+            {
+                // The handshake has now been verified. The peer was installed
+                // without AllowedIPs during DirectPending, so promote it to a
+                // real /32 route only here. Without this step the direct peer
+                // would never carry traffic.
+                action = PeerLinkAction::Promote(decision);
             }
         }
         // Memory-face maintenance: promote records the face being dialed; a
@@ -889,6 +901,11 @@ pub fn plan_updates_logged(
                     public_key: key,
                     allowed_ips,
                     endpoint: path_endpoint(path),
+                    // A first attempt from Relay is unverified: install the
+                    // peer for handshake only. Any promote issued from an
+                    // already-pending/established peer has handshake evidence
+                    // (or is an endpoint re-selection) and may own the /32.
+                    verified: !matches!(state, PeerLinkState::Relay),
                 });
             }
         }

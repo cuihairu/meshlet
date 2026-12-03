@@ -426,4 +426,14 @@ impl LinuxNetworkBackend {
         del.extend(tokens[2..].iter().cloned());
         Some(del)
     }
+
+    /// H1 preflight: whether an existing interface is genuinely a WireGuard
+    /// link. `wg show <if>` fails for a physical NIC, bridge or veth even when
+    /// `ip link show <if>` succeeds — that distinction is what prevents a
+    /// misconfigured interface name from turning the isolation rules into a
+    /// host-wide INPUT DROP. Freshly created wg links answer `wg show` before
+    /// any key is set, so this also works on first boot.
+    pub(super) fn interface_is_wireguard(&self, interface: &str) -> bool {
+        self.run(&["wg", "show", interface]).is_ok()
+    }
 }

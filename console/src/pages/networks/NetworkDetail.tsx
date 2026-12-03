@@ -32,12 +32,14 @@ export function NetworkDetail({
           {t('revisions.hubStatus', { status: network.apply_status })}
         </Tag>
       </p>
-      <RoutesSection
-        networkId={network.id}
-        overlayCidr={network.overlay_cidr}
-        onChanged={onChanged}
-      />
-      <RevisionsSection key={network.id} networkId={network.id} />
+      <div className="split">
+        <RoutesSection
+          networkId={network.id}
+          overlayCidr={network.overlay_cidr}
+          onChanged={onChanged}
+        />
+        <RevisionsSection key={network.id} networkId={network.id} />
+      </div>
     </section>
   );
 }

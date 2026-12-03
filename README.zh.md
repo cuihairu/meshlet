@@ -14,7 +14,7 @@
 > 已有 Linux 真实内核与非 root 服务回归证据。
 > Windows 后端模块已实现并完成路由、防火墙、服务控制与卸载清理的真机验收。
 > nightly 现已附带 Windows agent+CLI+tray-app zip 与 `install.ps1`。
-> agent 数据面接线已按 ADR-008 落地（tunnel-only v1），R-05 三项真机验收 2026-11-12 全过；端到端 apply 真机走查与安装包/托盘真机验收（AGENT-WIN-3、NIGHTLY-MSI-1、#52）已于 2026-11-13 全部通过。`tray-host` 已于 2026-11-20 退役、由 `meshlet-tray.exe` 设置面板接替，后者真机验收仍待做。
+> agent 数据面接线已按 ADR-008 落地（tunnel-only v1），R-05 三项真机验收 2026-11-12 全过；端到端 apply 真机走查与安装包/托盘真机验收（AGENT-WIN-3、NIGHTLY-MSI-1、#52）已于 2026-11-13 全部通过。旧 `tray-host` 已被 `meshlet-tray.exe` 取代并移除源码，后者真机验收仍待做。
 > 空 VPS 安装和真实设备
 > 走查也仍待完成。每日构建与一键安装见下节，当前验收范围见 [TODO](todo.md)。
 

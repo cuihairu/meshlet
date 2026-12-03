@@ -124,8 +124,8 @@
 - **headless / CI 为 no-op**：`EnvProbe::has_desktop_session` 为 false 时直接返回
   `TrayWrite::Skipped`——不写任何文件、不 panic、不让 agent 起不来。
 
-素材纪律：图标是简单自绘形状，不使用品牌 logo 代餐（`logo.svg` 的分层透镜多边形
-在 16px 下会糊，只沿用其圆形轮廓作底形）；不引入 GUI / 托盘 crate
+素材纪律：图标是简单自绘形状，不使用品牌 logo 代餐（`logo.svg` 已是 32px 六边形汇聚标记，
+其链路细节在 16px 下会糊，只沿用六边形轮廓作底形）；不引入 GUI / 托盘 crate
 （`tray-icon` / `tao` / `winit` 全无），托盘宿主由桌面壳按上述 PNG 自行接入。
 测试证据：`cargo test -p meshlet-agent tray`（状态映射、四态轮廓两两不同、
 PNG 往返解码、headless no-op 不触碰文件系统）。

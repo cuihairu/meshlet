@@ -78,6 +78,20 @@ fn main() -> std::process::ExitCode {
             )
             .init();
     }
+    let state_dir = std::path::PathBuf::from(&config.state_dir);
+    // Local IPC starts before the dataplane gate so the tray can query this
+    // agent (and get an honest "unknown" status) even before a plan is applied.
+    let _local_ipc = match meshlet_agent::local_ipc::start(&state_dir) {
+        Ok(server) => {
+            tracing::info!(socket = %server.socket_path().display(), "local IPC listening");
+            Some(server)
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, "local IPC unavailable; local clients will fall back to state files");
+            None
+        }
+    };
+
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "agent starting");
     tracing::info!(
         server_url = %config.server_url,
@@ -99,7 +113,6 @@ fn main() -> std::process::ExitCode {
     // if another instance holds it, error out explicitly - better to fail this startup than fight over device identity.
     // The lock is taken **before** credential resolution: concurrent bootstraps would likewise race on the ledger.
     // The pure-status path above already returned early, touching no lock and creating no directory.
-    let state_dir = std::path::PathBuf::from(&config.state_dir);
     let lock_display = meshlet_agent::instance_lock::lock_path(&state_dir)
         .display()
         .to_string();

@@ -4,7 +4,7 @@
 //! item-by-item with the approved four-state PNG design (the hexagon language of the 32px masters
 //! `icon-{online,degraded,offline,error}.png` plus `gen_icons.py`'s 16px readability tweaks: enlarged
 //! offline inner hole, feather tightened to 0.5px). The brand logo is not used as a stand-in —
-//! the main shape of in-repo [logo.svg](../../../../logo.svg) is a layered lens polygon whose detail blurs at 16px. Color is only a second channel; the four silhouettes are **pairwise distinct** (pinned by a pixel-probe test).
+//! the in-repo [logo.svg](../../../../logo.svg) is a 32px hex-relay mark whose spokes blur at 16px. Color is only a second channel; the four silhouettes are **pairwise distinct** (pinned by a pixel-probe test).
 
 use super::state::TrayState;
 

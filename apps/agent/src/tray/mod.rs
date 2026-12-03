@@ -38,8 +38,8 @@
 //! Icons are **simple self-drawn shapes**, with their geometry and color values aligned item-by-item with the
 //! approved four-state PNG designs (the 32px masters' hex glyphs in `icon-{online,degraded,offline,error}.png` plus
 //! `gen_icons.py`'s 16px legibility tweaks: the offline inner hole enlarged, feathers tightened to 0.5px), with no
-//! brand-logo stand-ins: the main form of the in-repo [logo.svg](../../../logo.svg) is a layered lens polygon
-//! (`viewBox="0 0 1024 1024"`), whose detail turns to mush at 16px. State information is carried by shape + color
+//! brand-logo stand-ins: the in-repo [logo.svg](../../../logo.svg) is a 32px hex-relay mark whose spoke detail
+//! blurs at 16px. State information is carried by shape + color
 //! in two channels, rendered natively 1:1 at 16/24px (without scaling, avoiding the "32px downscaled to 16px fills the
 //! inner hole with antialiasing residue" defect recorded in gen_icons.py).
 //!

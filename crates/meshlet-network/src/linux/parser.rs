@@ -248,3 +248,136 @@ pub(crate) fn foreign_route_line(line: &str, interface: &str) -> Option<String> 
         _ => Some(line.trim().to_string()),
     }
 }
+
+/// H2 preflight: parse the next-hop IPv4 of `ip -4 route show default`
+/// (`default via 10.0.0.1 dev eth0 proto dhcp ...`). The overlay must not
+/// contain this address — a wg connected route covering the gateway would
+/// pull the host's egress into the tunnel and cut outbound traffic.
+pub(crate) fn parse_default_gateway(route_show: &str) -> Option<Ipv4Addr> {
+    let line = route_show.lines().find(|line| {
+        let line = line.trim_start();
+        line == "default" || line.starts_with("default ")
+    })?;
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    tokens
+        .iter()
+        .position(|token| *token == "via")
+        .and_then(|index| tokens.get(index + 1))
+        .and_then(|addr| addr.parse().ok())
+}
+
+/// H2 preflight: parse `nameserver <ip>` lines from `/etc/resolv.conf`.
+/// DNS servers are as critical as the gateway: an overlay covering them
+/// makes name resolution travel through an unestablished tunnel.
+pub(crate) fn parse_dns_servers(resolv_conf: &str) -> Vec<Ipv4Addr> {
+    resolv_conf
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            match (fields.next(), fields.next()) {
+                (Some("nameserver"), Some(addr)) => addr.parse().ok(),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// The host paths that a Meshlet overlay must never capture (H2 preflight).
+/// Pure data so the decision is unit-testable without touching the kernel.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct LocalEgress {
+    pub gateway: Option<Ipv4Addr>,
+    pub dns: Vec<Ipv4Addr>,
+    pub subnets: Vec<Ipv4Cidr>,
+}
+
+impl LocalEgress {
+    /// Name the first host object that `overlay` would capture, if any.
+    /// `None` means the overlay is safe to install.
+    pub(crate) fn conflict(&self, overlay: &Ipv4Cidr) -> Option<String> {
+        if let Some(gateway) = self.gateway {
+            if overlay.contains(gateway) {
+                return Some(format!("default gateway {gateway}"));
+            }
+        }
+        for dns in &self.dns {
+            if overlay.contains(*dns) {
+                return Some(format!("DNS server {dns}"));
+            }
+        }
+        // Only reject when the overlay swallows a whole physical LAN. The
+        // reverse case (a large corporate LAN containing a smaller overlay,
+        // e.g. 10.0.0.0/8 vs 10.240.0.0/16) is common and safe as long as the
+        // gateway and DNS are outside the overlay — those are checked above.
+        // Using plain `overlaps()` here would reject that legitimate layout.
+        for subnet in &self.subnets {
+            if overlay.contains_cidr(subnet) {
+                return Some(format!("local subnet {subnet}"));
+            }
+        }
+        None
+    }
+}
+
+/// H3 preflight: parse one `ip -4 route show` line's destination. `default`
+/// and non-destination lines (`broadcast`, `blackhole` without a prefix, …)
+/// return `None`: a universal default route coexists with every specific
+/// Meshlet route, so treating it as an overlapping foreign route would reject
+/// every plan. The caller special-cases `default` for a planned `/0` instead.
+pub(crate) fn parse_route_line_destination(line: &str) -> Option<Ipv4Cidr> {
+    let mut tokens = line.split_whitespace();
+    let token = tokens.next()?;
+    if token == "default" {
+        return None;
+    }
+    let as_cidr = |text: &str| match text.parse::<Ipv4Addr>() {
+        Ok(addr) => Ipv4Cidr::new(addr, 32).ok(),
+        Err(_) => text.parse().ok(),
+    };
+    if let Some(cidr) = as_cidr(token) {
+        return Some(cidr);
+    }
+    // `blackhole`/`unreachable`/`prohibit <dst>` have no `dev` field; their
+    // destination is the next token. These objects do capture traffic, so
+    // they must be recognized as conflicts rather than silently skipped.
+    // `broadcast`/`local` kernel rows are host-address reflections, not
+    // competing paths, and deliberately stay unparsed.
+    if matches!(token, "blackhole" | "unreachable" | "prohibit") {
+        return tokens.next().and_then(as_cidr);
+    }
+    None
+}
+
+/// H3 preflight: decide whether one `ip -4 route show` line conflicts with a
+/// planned route by **prefix overlap**, not just exact-prefix equality. A
+/// planned `192.168.1.0/24` inside a physical `192.168.0.0/16` is a conflict:
+/// the longer prefix would win longest-prefix matching and hijack the host's
+/// gateway traffic. Routes through the managed interface are Meshlet's own
+/// objects (idempotent rewrite, not a conflict); lines without a `dev` (e.g.
+/// `blackhole`) fail closed as foreign objects. Returns the raw line so the
+/// rejection message can name it.
+pub(crate) fn overlapping_route_conflict(
+    line: &str,
+    destination: &Ipv4Cidr,
+    interface: &str,
+) -> Option<String> {
+    let text = line.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    if tokens.first() == Some(&"default") {
+        return (destination.prefix_len() == 0).then(|| text.to_string());
+    }
+    if let Some(dev) = tokens
+        .iter()
+        .position(|token| *token == "dev")
+        .and_then(|index| tokens.get(index + 1))
+    {
+        if *dev == interface {
+            return None;
+        }
+    }
+    let existing = parse_route_line_destination(text)?;
+    existing.overlaps(destination).then(|| text.to_string())
+}

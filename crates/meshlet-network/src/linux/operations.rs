@@ -1,10 +1,12 @@
 use super::{
-    chrono_now_iso, direct_udp_firewall_allow_actions, enforced_tunnel_mtu, foreign_route_line,
-    host_firewall_allow_actions, is_lan_interface, mtu_matches_planned, overlay_isolation_rules,
-    parse_default_route_interface, parse_ip_octet_addrs, parse_ip_octet_subnets, parse_link_mtu,
+    chrono_now_iso, direct_udp_firewall_allow_actions, enforced_tunnel_mtu,
+    host_firewall_allow_actions, is_lan_interface, mtu_matches_planned, overlapping_route_conflict,
+    overlay_isolation_rules, parse_default_gateway, parse_default_route_interface,
+    parse_dns_servers, parse_ip_octet_addrs, parse_ip_octet_subnets, parse_link_mtu,
     parse_ping_rtt_ms, parse_ss_udp_listen_ports, parse_wg_dump_diag_line, route_source,
-    ForeignOverlay, HostFirewallAction, FOREIGN_OVERLAY_USER, FOREIGN_OVERLAY_WELLKNOWN_PORT,
-    MESHLET_FILTER_COMMENT, MESHLET_ISOLATION_COMMENT, MESHLET_ROUTE_PROTO,
+    ForeignOverlay, HostFirewallAction, LocalEgress, FOREIGN_OVERLAY_USER,
+    FOREIGN_OVERLAY_WELLKNOWN_PORT, MESHLET_FILTER_COMMENT, MESHLET_ISOLATION_COMMENT,
+    MESHLET_ROUTE_PROTO,
 };
 use crate::doctor::{
     parse_zerotier_paths, run_doctor, DoctorInputs, DoctorReport, DOCTOR_SAMPLE_SECS,
@@ -296,7 +298,21 @@ impl LinuxNetworkBackend {
     }
 
     /// Hub traffic can only be forwarded between peers of this network.
+    ///
+    /// H1: the INPUT DROP rule below matches `-i <interface>` with no source
+    /// restriction, so it must never be installed on a physical NIC. Verify
+    /// the managed interface is a real WireGuard link **before** creating any
+    /// chain or rule; a misconfigured name now fails closed instead of
+    /// dropping all host inbound traffic ("start agent → network dies").
     pub fn isolate_hub_sync(&self, address: Ipv4Addr) -> Result<(), NetworkError> {
+        if self.run(&["ip", "link", "show", &self.interface]).is_ok()
+            && !self.interface_is_wireguard(&self.interface)
+        {
+            return Err(NetworkError::ApplyRejected(format!(
+                "H1: interface {} is not a WireGuard link; refusing to install isolation rules on a physical/foreign interface",
+                self.interface
+            )));
+        }
         let chain = format!("MLT_{}", self.interface);
         if self.run(&["iptables", "-S", &chain]).is_err() {
             self.run(&["iptables", "-N", &chain])?;
@@ -564,9 +580,29 @@ impl LinuxNetworkBackend {
                 self.interface
             )));
         }
-        // Reuse the interface when it exists, create it otherwise
-        // (idempotent).
-        if self.run(&["ip", "link", "show", &ifname]).is_err() {
+        // H2: validate the overlay against the host's critical egress paths
+        // BEFORE creating the link or writing any address. A wg connected
+        // route covering the default gateway, a DNS server or a physical LAN
+        // would win longest-prefix matching and cut the host off; refusing
+        // here leaves the kernel untouched.
+        let overlay = Ipv4Cidr::from_host_address(config.address, config.address_prefix).map_err(
+            |error| NetworkError::ApplyRejected(format!("H2: invalid overlay prefix: {error}")),
+        )?;
+        if let Some(conflict) = self.local_egress_sync()?.conflict(&overlay) {
+            return Err(NetworkError::ApplyRejected(format!(
+                "H2: overlay {overlay} would capture host {conflict}; refusing to write the tunnel address"
+            )));
+        }
+        // H1: reuse the interface only when it is genuinely a WireGuard link.
+        // A physical NIC wearing the configured name must never be adopted —
+        // `ip address replace` and the isolation DROP would both land on it.
+        if self.run(&["ip", "link", "show", &ifname]).is_ok() {
+            if !self.interface_is_wireguard(&ifname) {
+                return Err(NetworkError::ApplyRejected(format!(
+                    "H1: interface {ifname} already exists but is not a WireGuard link; refusing to hijack a physical/foreign interface"
+                )));
+            }
+        } else {
             self.run(&["ip", "link", "add", &ifname, "type", "wireguard"])?;
         }
         self.run(&[
@@ -612,11 +648,11 @@ impl LinuxNetworkBackend {
         &mut self,
         routes: &[RouteConfig],
     ) -> Result<ApplyResult, NetworkError> {
-        // §18.3 conflict pre-check: when the destination prefix already has a
-        // route toward another interface, reject explicitly — `ip route
-        // replace` would silently take over a foreign route, so this names the
-        // conflicting object and refuses, and the refusal happens before any
-        // kernel state (sysctl/iptables) is touched.
+        // H3 conflict pre-check: an overlapping (not merely exact) foreign
+        // prefix is rejected before any kernel state (sysctl/iptables/routes)
+        // is touched — `ip route replace` would otherwise silently take over
+        // a foreign path, and a longer planned prefix can hijack the host's
+        // gateway even when no exact route for it existed.
         for route in routes {
             if let Some(line) = self.foreign_route_conflict(&route.destination, &route.interface)? {
                 return Err(NetworkError::ApplyRejected(format!(
@@ -684,23 +720,22 @@ impl LinuxNetworkBackend {
         Ok(ApplyResult::ok())
     }
 
-    /// §18.3 conflict pre-check: any line of `ip route show exact <dst>` that
-    /// points to a non-managed interface is a conflict, and that line is
-    /// returned verbatim so the rejection message can name it. Returns None
-    /// when there is no existing route or every route goes through a managed
-    /// interface (Meshlet's own objects; an idempotent rewrite is a normal plan
-    /// change).
+    /// H3 conflict pre-check: scan the whole IPv4 route table and reject any
+    /// **overlapping** (not merely exact) prefix on a foreign path. The old
+    /// `ip route show exact <dst>` missed containment in both directions: a
+    /// planned `192.168.1.0/24` under a physical `192.168.0.0/16` was installed
+    /// and won longest-prefix matching, hijacking the host's gateway traffic.
+    /// Lines through the managed interface stay rewritable (idempotent plan
+    /// change); unparsable/foreign objects fail closed. The raw conflicting
+    /// line is returned so the rejection can name it.
     fn foreign_route_conflict(
         &self,
         destination: &Ipv4Cidr,
         interface: &str,
     ) -> Result<Option<String>, NetworkError> {
-        let out = self.run(&["ip", "route", "show", "exact", &destination.to_string()])?;
+        let out = self.run(&["ip", "-4", "route", "show"])?;
         for line in String::from_utf8_lossy(&out.stdout).lines() {
-            if line.trim().is_empty() {
-                continue;
-            }
-            if let Some(conflict) = foreign_route_line(line, interface) {
+            if let Some(conflict) = overlapping_route_conflict(line, destination, interface) {
                 return Ok(Some(conflict));
             }
         }
@@ -956,6 +991,78 @@ impl LinuxNetworkBackend {
         self.run(&argv).is_ok()
     }
 
+    /// Read the host paths that the overlay must not capture (H2). All reads
+    /// are best-effort: an absent default route (common inside a netns) or a
+    /// missing resolv.conf is a legitimate state, not a reason to reject the
+    /// plan. The writes themselves still fail loudly if `ip` is unavailable.
+    pub(super) fn local_egress_sync(&self) -> Result<LocalEgress, NetworkError> {
+        let gateway = self
+            .run(&["ip", "-4", "route", "show", "default"])
+            .ok()
+            .and_then(|out| parse_default_gateway(&String::from_utf8_lossy(&out.stdout)));
+        let dns = std::fs::read_to_string("/etc/resolv.conf")
+            .map(|text| parse_dns_servers(&text))
+            .unwrap_or_default();
+        let subnets = self
+            .run(&["ip", "-4", "-o", "addr", "show"])
+            .ok()
+            .map(|out| parse_ip_octet_subnets(&String::from_utf8_lossy(&out.stdout)))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(interface, _)| is_lan_interface(interface, &self.interface))
+            .map(|(_, subnet)| subnet)
+            .collect();
+        Ok(LocalEgress {
+            gateway,
+            dns,
+            subnets,
+        })
+    }
+
+    /// Validate the whole plan against H1/H2/H3 **before any kernel write**.
+    ///
+    /// The individual `apply_*_sync` methods carry the same checks for direct
+    /// callers; this aggregate preflight closes the gap between them: without
+    /// it, `apply_tunnel_sync` could create the link/address and install
+    /// iptables rules, and only then would `apply_routes_sync` reject a
+    /// conflicting route — leaving a half-configured host (H5).
+    pub fn preflight_sync(&self, plan: &DevicePlan) -> Result<(), NetworkError> {
+        // H1 — an existing managed interface must be a real WireGuard link.
+        if self.run(&["ip", "link", "show", &self.interface]).is_ok()
+            && !self.interface_is_wireguard(&self.interface)
+        {
+            return Err(NetworkError::ApplyRejected(format!(
+                "H1: interface {} is not a WireGuard link; refusing to hijack a physical/foreign interface",
+                self.interface
+            )));
+        }
+        // H2 — overlay must not contain the gateway/DNS or overlap a local LAN.
+        let overlay = Ipv4Cidr::from_host_address(plan.tunnel.address, plan.tunnel.address_prefix)
+            .map_err(|error| {
+                NetworkError::ApplyRejected(format!("H2: invalid overlay prefix: {error}"))
+            })?;
+        if let Some(conflict) = self.local_egress_sync()?.conflict(&overlay) {
+            return Err(NetworkError::ApplyRejected(format!(
+                "H2: overlay {overlay} would capture host {conflict}; refusing to write the tunnel address"
+            )));
+        }
+        // H3 — no planned route may overlap a foreign kernel route.
+        let routes = self.run(&["ip", "-4", "route", "show"])?;
+        for route in &plan.routes {
+            for line in String::from_utf8_lossy(&routes.stdout).lines() {
+                if let Some(conflict) =
+                    overlapping_route_conflict(line, &route.destination, &route.interface)
+                {
+                    return Err(NetworkError::ApplyRejected(format!(
+                        "H3: route {} overlaps a foreign kernel route ({conflict}); refusing to take over an existing path",
+                        route.destination
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Synchronous application entry point for the device data-plane plan:
     /// the agent (§16.4 structured configuration objects) and the tests share
     /// one execution path. A failure raises an error and never reports
@@ -975,6 +1082,10 @@ impl LinuxNetworkBackend {
         gateway_lan_addr: Option<Ipv4Addr>,
         keep_keys: &BTreeSet<String>,
     ) -> Result<(), NetworkError> {
+        // Validate everything that could hijack the host's default path first;
+        // no link, address, iptables or route is written until all three
+        // preflights pass (see `preflight_sync`).
+        self.preflight_sync(plan)?;
         let mut tunnel = plan.tunnel.clone();
         tunnel.private_key = private_key;
         let tunnel_result = self.apply_tunnel_sync(&tunnel, keep_keys)?;

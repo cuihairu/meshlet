@@ -16,6 +16,7 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 rand = { workspace = true }
 meshlet-commands = { workspace = true }
+meshlet-local-ipc = { workspace = true }
 meshlet-network = { workspace = true }
 
 [dev-dependencies]

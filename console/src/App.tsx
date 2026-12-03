@@ -1,9 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Button, ConfigProvider, Form, Input, Select } from 'antd';
+import {
+  ApartmentOutlined,
+  DashboardOutlined,
+  DesktopOutlined,
+  ExperimentOutlined,
+  FileSearchOutlined,
+  RocketOutlined,
+  SwapOutlined,
+  TeamOutlined,
+  ToolOutlined,
+  ClusterOutlined,
+} from '@ant-design/icons';
 import enUS from 'antd/locale/en_US';
 import zhCN from 'antd/locale/zh_CN';
 import {
   HashRouter,
+  Link,
   Navigate,
   NavLink,
   Route,
@@ -12,7 +25,8 @@ import {
 import { api, ApiError, type SessionUser } from './api';
 import { useNetwork } from './network-context';
 import { NetworkProvider } from './network-provider';
-import { useLanguage } from './i18n/language-context';
+import { useLanguage, type Translate } from './i18n/language-context';
+import type { MessageKey } from './i18n/en';
 import { LanguageSwitch } from './i18n/LanguageSwitch';
 import { useTheme } from './theme/theme-context';
 import { antdThemeConfig } from './theme/antd-theme';
@@ -23,8 +37,129 @@ import { ForwardsPage } from './pages/forwards/ForwardsPage';
 import { DiagnosticsPage } from './pages/diagnostics/DiagnosticsPage';
 import { TopologyPage } from './pages/topology/TopologyPage';
 import { NetworksPage } from './pages/networks/NetworksPage';
+import { DashboardPage } from './pages/dashboard/DashboardPage';
+import { PublishPage } from './pages/publish/PublishPage';
+import { AuditPage } from './pages/audit/AuditPage';
+import { OperationsPage } from './pages/operations/OperationsPage';
 import './theme.css';
 import './App.css';
+import './preview-parity.css';
+
+/**
+ * Brand mark — the meshlet hex relay: the original hexagonal shell keeps the
+ * tray identity, while three links converge on a central node. Shared with
+ * the tray panel and the favicon so all surfaces show the same mark.
+ */
+function BrandMark({ size = 26 }: { size?: number }) {
+  return (
+    <svg
+      className="brand-mark"
+      width={size}
+      height={size}
+      viewBox="0 0 32 32"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M16 3 L27 9.5 V22.5 L16 29 L5 22.5 V9.5 Z"
+        stroke="#C97B2E"
+        strokeWidth="2.6"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M16 16 L16 8 M16 16 L9 20 M16 16 L23 20"
+        stroke="#C97B2E"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        opacity="0.85"
+      />
+      <circle cx="16" cy="16" r="3" fill="#0F6E56" />
+    </svg>
+  );
+}
+
+interface NavItemDef {
+  to: string;
+  labelKey: MessageKey;
+  icon: ReactNode;
+}
+
+interface NavGroupDef {
+  labelKey: MessageKey;
+  items: NavItemDef[];
+}
+
+/**
+ * Information architecture, grouped by user intent rather than by backend
+ * object: monitor first, then devices/access, then network configuration,
+ * then operations. Every route has one canonical home.
+ */
+const NAV_GROUPS: NavGroupDef[] = [
+  {
+    labelKey: 'nav.group.overview',
+    items: [{ to: '/dashboard', labelKey: 'nav.dashboard', icon: <DashboardOutlined /> }],
+  },
+  {
+    labelKey: 'nav.group.monitor',
+    items: [
+      { to: '/topology', labelKey: 'nav.topology', icon: <ApartmentOutlined /> },
+      { to: '/diagnostics', labelKey: 'nav.diagnostics', icon: <ExperimentOutlined /> },
+    ],
+  },
+  {
+    labelKey: 'nav.group.devices',
+    items: [
+      { to: '/devices', labelKey: 'nav.devices', icon: <DesktopOutlined /> },
+      { to: '/access', labelKey: 'nav.access', icon: <TeamOutlined /> },
+    ],
+  },
+  {
+    labelKey: 'nav.group.network',
+    items: [
+      { to: '/networks', labelKey: 'nav.networks', icon: <ClusterOutlined /> },
+      { to: '/forwards', labelKey: 'nav.forwards', icon: <SwapOutlined /> },
+      { to: '/publish', labelKey: 'nav.publish', icon: <RocketOutlined /> },
+    ],
+  },
+  {
+    labelKey: 'nav.group.operations',
+    items: [
+      { to: '/audit', labelKey: 'nav.audit', icon: <FileSearchOutlined /> },
+      { to: '/operations', labelKey: 'nav.operations', icon: <ToolOutlined /> },
+    ],
+  },
+];
+
+function ConsoleNav({ t }: { t: Translate }) {
+  return (
+    <nav className="sidenav" aria-label={t('shell.consoleDomains')}>
+      {NAV_GROUPS.map((group) => (
+        <div className="nav-group" key={group.labelKey}>
+          <span className="nav-group-label">{t(group.labelKey)}</span>
+          {group.items.map((item) => (
+            <NavLink key={item.to} to={item.to}>
+              <span className="nav-icon" aria-hidden="true">
+                {item.icon}
+              </span>
+              <span>{t(item.labelKey)}</span>
+            </NavLink>
+          ))}
+        </div>
+      ))}
+    </nav>
+  );
+}
+
+function NotFound() {
+  const { t } = useLanguage();
+  return (
+    <div className="not-found">
+      <h1>{t('shell.notFound')}</h1>
+      <p className="muted">{t('shell.notFoundHint')}</p>
+      <Link to="/dashboard">{t('shell.backToDashboard')}</Link>
+    </div>
+  );
+}
 
 type AuthState =
   | { kind: 'checking' }
@@ -78,10 +213,7 @@ function App() {
   );
 }
 
-/**
- * Signed-in shell: top bar (brand, network picker, user) + left nav for the
- * four functional domains, with each domain on its own route.
- */
+/** Signed-in shell: top bar, grouped navigation and one page per intent. */
 function ConsoleLayout({
   user,
   onLogout,
@@ -93,7 +225,10 @@ function ConsoleLayout({
   return (
     <>
       <header className="topbar">
-        <span className="brand">meshlet</span>
+        <Link to="/dashboard" className="brand" aria-label="meshlet overview">
+          <BrandMark />
+          <span>meshlet</span>
+        </Link>
         <NetworkSelector />
         <span className="user">
           <LanguageSwitch />
@@ -105,23 +240,21 @@ function ConsoleLayout({
         </span>
       </header>
       <main className="shell">
-        <nav className="sidenav" aria-label={t('shell.consoleDomains')}>
-          <NavLink to="/networks">{t('nav.networks')}</NavLink>
-          <NavLink to="/access">{t('nav.access')}</NavLink>
-          <NavLink to="/devices">{t('nav.devices')}</NavLink>
-          <NavLink to="/forwards">{t('nav.forwards')}</NavLink>
-          <NavLink to="/topology">{t('nav.topology')}</NavLink>
-          <NavLink to="/diagnostics">{t('nav.diagnostics')}</NavLink>
-        </nav>
+        <ConsoleNav t={t} />
         <div className="page">
           <Routes>
-            <Route path="/" element={<Navigate to="/networks" replace />} />
+            <Route path="/" element={<Navigate to="/dashboard" replace />} />
+            <Route path="/dashboard" element={<DashboardPage />} />
             <Route path="/networks" element={<NetworksPage />} />
             <Route path="/access" element={<AccessPage />} />
             <Route path="/devices" element={<DevicesPage />} />
             <Route path="/forwards" element={<ForwardsPage />} />
+            <Route path="/publish" element={<PublishPage />} />
             <Route path="/topology" element={<TopologyPage />} />
             <Route path="/diagnostics" element={<DiagnosticsPage />} />
+            <Route path="/audit" element={<AuditPage />} />
+            <Route path="/operations" element={<OperationsPage />} />
+            <Route path="*" element={<NotFound />} />
           </Routes>
         </div>
       </main>
@@ -202,7 +335,8 @@ function AuthGate({ onSignedIn }: { onSignedIn: (user: SessionUser) => void }) {
   return (
     <div className="auth-wrap">
       <span className="brand auth-brand" aria-hidden="true">
-        meshlet
+        <BrandMark size={34} />
+        <span>meshlet</span>
       </span>
       <Form className="auth" layout="vertical" onFinish={submit}>
         <h1>

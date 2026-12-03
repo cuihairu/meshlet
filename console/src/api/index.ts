@@ -368,6 +368,47 @@ export class ApiError extends Error {
   }
 }
 
+/** Audit trail entry (`/api/v1/audit`). Detail is a controlled-field map; secrets never enter. */
+export interface AuditEvent {
+  id: string;
+  created_at: string;
+  actor_id: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  detail: Record<string, unknown> | null;
+}
+
+export interface AuditPage {
+  total: number;
+  events: AuditEvent[];
+}
+
+/** Result of a local consistency snapshot (`VACUUM INTO`); restore is an offline CLI step. */
+export interface BackupResult {
+  path: string;
+  created_at: string;
+  bytes: number;
+  networks: number;
+  devices: number;
+  routes: number;
+  invites: number;
+  revisions: number;
+}
+
+export interface ApiTokenCreated {
+  token_id: string;
+  /** Raw token, returned exactly once — the server stores only its SHA-256 digest. */
+  token: string;
+}
+
+export interface ApiToken {
+  id: string;
+  scope: 'read' | 'write';
+  created_at: string;
+  last_used_at: string | null;
+}
+
 /** R-06 L4 publish object: one listener bind on a device, traffic gated by policy. */
 export interface PublishForward {
   id: string;
@@ -692,4 +733,13 @@ export const api = {
   /** Run the 13 checks now and persist the snapshot. */
   runDiagnostics: (networkId: string) =>
     request<DiagnosticsReport>('POST', `/networks/${networkId}/diagnostics`, {}),
+  // --- operations: audit / backup / API tokens (backend already implemented) ---
+  listAudit: (limit = 20, offset = 0) =>
+    request<AuditPage>('GET', `/audit?limit=${limit}&offset=${offset}`),
+  createBackup: () => request<BackupResult>('POST', '/system/backup', {}),
+  listApiTokens: () => request<ApiToken[]>('GET', '/auth/tokens'),
+  createApiToken: (scope: 'read' | 'write') =>
+    request<ApiTokenCreated>('POST', '/auth/tokens', { scope }),
+  revokeApiToken: (tokenId: string) =>
+    request<void>('DELETE', `/auth/tokens/${tokenId}`),
 };

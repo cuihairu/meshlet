@@ -10,10 +10,10 @@ members = [
     "crates/meshlet-publish",
     "crates/meshlet-executor",
     "crates/meshlet-commands",
+    "crates/meshlet-local-ipc",
     "apps/server",
     "apps/agent",
     "apps/cli",
-    "apps/tray-host",
     "apps/tray-app/src-tauri",
 ]
 
@@ -55,6 +55,7 @@ meshlet-api-types = { path = "crates/meshlet-api-types" }
 meshlet-config = { path = "crates/meshlet-config" }
 meshlet-network = { path = "crates/meshlet-network" }
 meshlet-commands = { path = "crates/meshlet-commands" }
+meshlet-local-ipc = { path = "crates/meshlet-local-ipc" }
 meshlet-net-linux = { path = "crates/meshlet-net-linux" }
 meshlet-planner = { path = "crates/meshlet-planner" }
 meshlet-publish = { path = "crates/meshlet-publish" }

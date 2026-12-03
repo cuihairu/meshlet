@@ -1,415 +1,217 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Meshlet Settings</title>
+  <title>Meshlet</title>
   <style>
+    :root { color-scheme: dark; }
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body {
-      font-family: "Segoe UI", system-ui, sans-serif;
-      background: #1a1a2e;
-      color: #e0e0e0;
-      padding: 20px 24px 24px;
-      font-size: 14px;
+      font-family: "Segoe UI", "PingFang SC", system-ui, sans-serif;
+      background: #101821; color: #e6edf3; font-size: 13px; line-height: 1.55;
     }
-    h1 { font-size: 17px; margin-bottom: 14px; color: #4e8fa6; }
-    /* ── Four-zone tabs ── */
-    .tabs { display: flex; gap: 6px; margin-bottom: 16px; border-bottom: 1px solid #2a2a4a; }
-    .tab {
-      padding: 8px 18px;
-      background: transparent;
-      border: none;
-      border-bottom: 2px solid transparent;
-      color: #80868c;
-      font-size: 14px;
-      cursor: pointer;
-    }
-    .tab:hover { color: #e0e0e0; }
-    .tab.active { color: #4e8fa6; border-bottom-color: #4e8fa6; font-weight: 600; }
-    .zone { display: none; }
+    body.no-anim *, body.no-anim *::before, body.no-anim *::after { transition: none !important; animation: none !important; }
+    .top { display: flex; align-items: center; gap: 9px; padding: 14px 18px; background: #16212e; border-bottom: 1px solid #273446; }
+    .top strong { font-size: 15px; font-weight: 600; }
+    .source { margin-left: auto; font-size: 11px; color: #9fb0bf; border: 1px solid #33445a; border-radius: 10px; padding: 2px 9px; }
+    .source.socket { color: #5dcaa5; border-color: #236b57; }
+    .tabs { display: flex; gap: 4px; padding: 8px 12px 0; background: #16212e; border-bottom: 1px solid #273446; }
+    .tab { display: flex; align-items: center; gap: 6px; padding: 8px 11px; background: none; border: 0; border-bottom: 2px solid transparent; color: #9fb0bf; cursor: pointer; font-size: 12.5px; }
+    .tab svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+    .tab:hover { color: #f0b877; }
+    .tab.active { color: #f0b877; border-bottom-color: #c97b2e; }
+    .zone { display: none; padding: 16px 18px 22px; }
     .zone.active { display: block; }
-    .zone h2 { font-size: 13px; color: #80868c; font-weight: 500; margin: 18px 0 8px; text-transform: uppercase; letter-spacing: 0.04em; }
-    .zone h2:first-child { margin-top: 0; }
-
-    .status-bar {
-      background: #16213e;
-      border-radius: 8px;
-      padding: 12px 16px;
-      margin-bottom: 14px;
-      display: flex;
-      align-items: center;
-      gap: 10px;
+    h2 { font-size: 13px; font-weight: 600; margin: 18px 0 9px; color: #d9e3ec; }
+    h2:first-child { margin-top: 0; }
+    .card { background: #151f2b; border: 1px solid #273446; border-radius: 10px; padding: 13px 14px; margin-bottom: 12px; }
+    .row { display: flex; align-items: center; gap: 10px; margin-bottom: 9px; }
+    .row:last-child { margin-bottom: 0; }
+    .row label { width: 108px; flex: none; color: #9fb0bf; font-size: 12px; }
+    input[type=text], input[type=password], select {
+      flex: 1; min-width: 0; background: #101821; border: 1px solid #33445a; border-radius: 7px;
+      color: #e6edf3; padding: 7px 9px; font-size: 12.5px; outline: none;
     }
-    .status-dot { width: 10px; height: 10px; border-radius: 50%; background: #80868c; }
-    .status-dot.online { background: #22c55e; }
-    /* Four-tier status dot (same semantics as tray/popup): disconnected/down→gray,
-       error/failed→red, tunnel_only→copper (brand amber #C97B2E) */
+    input:focus, select:focus { border-color: #c97b2e; }
+    .kv { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; }
+    .kv .k { color: #9fb0bf; }
+    .kv .v { font-family: Consolas, monospace; text-align: right; overflow-wrap: anywhere; }
+    .status-dot { width: 9px; height: 9px; border-radius: 50%; background: #676d72; flex: none; }
+    .status-dot.online { background: #5dcaa5; }
     .status-dot.degraded { background: #c97b2e; }
     .status-dot.error { background: #ef4444; }
-    .status-dot.offline { background: #80868c; }
-
-    .kv { display: flex; gap: 8px; align-items: baseline; margin-bottom: 6px; }
-    .kv .k { color: #80868c; min-width: 130px; }
-    .kv .v { color: #e0e0e0; font-family: Consolas, monospace; }
-
-    .field { margin-bottom: 12px; }
-    .field label { display: block; font-size: 13px; color: #80868c; margin-bottom: 6px; }
-    .field input {
-      width: 100%;
-      padding: 8px 12px;
-      background: #16213e;
-      border: 1px solid #2a2a4a;
-      border-radius: 6px;
-      color: #e0e0e0;
-      font-size: 14px;
-    }
-    .field input:focus { outline: none; border-color: #4e8fa6; }
-
-    .actions { display: flex; gap: 10px; margin-top: 16px; }
-    .btn {
-      padding: 8px 20px;
-      border: none;
-      border-radius: 6px;
-      font-size: 14px;
-      cursor: pointer;
-    }
-    .btn-primary { background: #4e8fa6; color: #fff; }
-    .btn-primary:hover { background: #5a9fb8; }
-    .btn-secondary { background: #2a2a4a; color: #e0e0e0; }
-    .btn-secondary:hover { background: #3a3a5a; }
-    .btn-mini { padding: 3px 10px; font-size: 12px; background: #2a2a4a; color: #e0e0e0; border-radius: 4px; }
-    .btn-mini:hover { background: #3a3a5a; }
-    .msg { font-size: 13px; margin-top: 12px; color: #22c55e; display: none; }
-    .msg.err { color: #ef4444; }
-
-    .peer-card { background: #16213e; border-radius: 6px; padding: 10px 12px; margin-bottom: 8px; }
-    .peer-header { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
-    .peer-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
-    .peer-dot.on { background: #22c55e; }
-    .peer-dot.off { background: #ef4444; }
-    .peer-endpoint { color: #e0e0e0; font-weight: 500; }
-    .peer-detail { color: #80868c; font-size: 12px; }
-    .muted { color: #80868c; font-size: 13px; }
-
-    /* Diagnostics zone */
-    .diag-pre {
-      background: #16213e;
-      border: 1px solid #2a2a4a;
-      border-radius: 6px;
-      padding: 10px 12px;
-      font-family: Consolas, monospace;
-      font-size: 12px;
-      max-height: 220px;
-      overflow: auto;
-      white-space: pre;
-      margin-bottom: 8px;
-    }
-    table.diag { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-bottom: 8px; }
-    table.diag th, table.diag td {
-      text-align: left;
-      padding: 4px 8px;
-      border-bottom: 1px solid #2a2a4a;
-      white-space: nowrap;
-    }
-    table.diag th { color: #80868c; font-weight: 500; }
-    table.diag td.mono { font-family: Consolas, monospace; }
-
-    /* Commands zone */
-    .cmd-group { margin-bottom: 14px; }
-    .cmd-row {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 7px 10px;
-      background: #16213e;
-      border-radius: 6px;
-      margin-bottom: 6px;
-    }
-    .cmd-name { font-family: Consolas, monospace; color: #4e8fa6; white-space: nowrap; }
-    .cmd-summary { color: #80868c; font-size: 12.5px; flex: 1; }
-
-    /* General zone */
-    .gen-row { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
-    .gen-row label { min-width: 130px; color: #e0e0e0; }
-    .gen-row select {
-      background: #16213e;
-      border: 1px solid #2a2a4a;
-      border-radius: 6px;
-      color: #e0e0e0;
-      padding: 6px 10px;
-    }
-    .switch { position: relative; width: 40px; height: 20px; flex: none; }
-    .switch input { opacity: 0; position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
-    .switch .slider {
-      position: absolute; inset: 0;
-      background: #2a2a4a;
-      border-radius: 20px;
-      cursor: pointer;
-      transition: background 0.2s;
-      pointer-events: none;
-    }
-    .switch .slider::before {
-      content: '';
-      position: absolute;
-      width: 14px; height: 14px;
-      left: 3px; top: 3px;
-      background: #80868c;
-      border-radius: 50%;
-      transition: transform 0.2s, background 0.2s;
-    }
-    .switch input:checked + .slider { background: #2a4a5a; }
-    .switch input:checked + .slider::before { transform: translateX(20px); background: #22c55e; }
-    body.no-anim * { transition: none !important; animation: none !important; }
+    .btn { border: 0; border-radius: 7px; padding: 7px 14px; font-size: 12.5px; cursor: pointer; }
+    .btn-primary { background: #c97b2e; color: #1b1206; font-weight: 600; }
+    .btn-primary:hover { background: #df8f3f; }
+    .btn-ghost { background: #223043; color: #e6edf3; }
+    .btn-ghost:hover { background: #2b3d54; }
+    .btn-mini { padding: 3px 9px; font-size: 11px; background: #223043; color: #e6edf3; border-radius: 6px; border: 0; cursor: pointer; }
+    .muted { color: #8fa1b3; }
+    .msg { margin-top: 10px; padding: 7px 10px; border-radius: 7px; background: #16382f; color: #8ee0c0; font-size: 12px; }
+    .msg.err { background: #3d1f22; color: #f6a5a5; }
+    .peer-card { border: 1px solid #273446; border-radius: 8px; padding: 8px 10px; margin-bottom: 7px; background: #131c27; }
+    .peer-header { display: flex; align-items: center; gap: 7px; font-family: Consolas, monospace; font-size: 12px; }
+    .peer-dot { width: 7px; height: 7px; border-radius: 50%; }
+    .peer-dot.on { background: #5dcaa5; }
+    .peer-dot.off { background: #676d72; }
+    .peer-detail { color: #9fb0bf; font-size: 11.5px; margin-top: 3px; }
+    table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+    th, td { text-align: left; padding: 6px 7px; border-bottom: 1px solid #273446; vertical-align: top; }
+    th { color: #9fb0bf; font-weight: 500; white-space: nowrap; }
+    pre { background: #101821; border: 1px solid #273446; border-radius: 8px; padding: 10px; overflow: auto; font-size: 11.5px; max-height: 240px; }
+    .cmd-group h2 { margin-top: 14px; }
+    .cmd-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; padding: 7px 0; border-bottom: 1px solid #273446; }
+    .cmd-name { font-family: Consolas, monospace; font-size: 12px; }
+    .cmd-summary { grid-column: 1; color: #9fb0bf; font-size: 11.5px; }
+    .cmd-row button { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
   </style>
 </head>
 <body>
-  <h1 id="title">Meshlet Settings</h1>
-
-  <div class="tabs">
-    <button class="tab active" data-zone="conn" id="tabConn"></button>
-    <button class="tab" data-zone="direct" id="tabDirect"></button>
-    <button class="tab" data-zone="diag" id="tabDiag"></button>
-    <button class="tab" data-zone="cmd" id="tabCmd"></button>
-    <button class="tab" data-zone="gen" id="tabGen"></button>
+  <div class="top">
+    <svg width="22" height="22" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+      <path d="M16 3 L27 9.5 V22.5 L16 29 L5 22.5 V9.5 Z" stroke="#C97B2E" stroke-width="2.6" stroke-linejoin="round"/>
+      <path d="M16 16 L16 8 M16 16 L9 20 M16 16 L23 20" stroke="#C97B2E" stroke-width="1.6" stroke-linecap="round" opacity="0.85"/>
+      <circle cx="16" cy="16" r="3" fill="#0F6E56"/>
+    </svg>
+    <strong id="title">Meshlet Settings</strong>
+    <span class="source" id="source">—</span>
   </div>
 
-  <!-- ① Connection: hub URL / tunnel state / local overlay IP / direct peers -->
+  <div class="tabs">
+    <button class="tab active" data-zone="conn"><svg viewBox="0 0 20 20"><path d="M3 12a7 7 0 0 1 14 0"/><circle cx="10" cy="12" r="3"/></svg><span id="tabConn">连接</span></button>
+    <button class="tab" data-zone="direct"><svg viewBox="0 0 20 20"><path d="M3 14 8 9l3 3 6-6"/><path d="M13 6h4v4"/></svg><span id="tabDirect">直连</span></button>
+    <button class="tab" data-zone="diag"><svg viewBox="0 0 20 20"><path d="M3 10h3l2-5 4 10 2-5h3"/></svg><span id="tabDiag">诊断</span></button>
+    <button class="tab" data-zone="cmd"><svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M5.5 8h3M5.5 12h6"/></svg><span id="tabCmd">命令</span></button>
+    <button class="tab" data-zone="gen"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.5"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4"/></svg><span id="tabGen">常规</span></button>
+  </div>
+
   <section class="zone active" id="zone-conn">
-    <div class="status-bar">
-      <div class="status-dot" id="statusDot"></div>
-      <span id="statusText">Loading...</span>
+    <div class="card">
+      <div class="row"><span class="status-dot offline" id="statusDot"></span><span id="statusText">未知</span></div>
+      <div class="kv"><span class="k" id="lblTunnelState">隧道状态</span><span class="v" id="tunnelState">—</span></div>
+      <div class="kv"><span class="k" id="lblOverlayIp">本机 overlay IP</span><span class="v" id="overlayIp">—</span></div>
     </div>
-
-    <h2 id="lblConnInfo">Connection</h2>
-    <div class="kv"><span class="k" id="lblTunnelState">Tunnel</span><span class="v" id="tunnelState">—</span></div>
-    <div class="kv"><span class="k" id="lblOverlayIp">Overlay IP</span><span class="v" id="overlayIp">—</span></div>
-
-    <h2 id="lblHubCfg">Hub</h2>
-    <div class="field">
-      <label for="serverUrl" id="lblServer">Server URL</label>
-      <input id="serverUrl" type="text" placeholder="https://meshlet.example.com" />
+    <h2 id="lblHubCfg">Hub 配置</h2>
+    <div class="card">
+      <div class="row"><label for="serverUrl" id="lblServer">服务器地址</label><input id="serverUrl" type="text" placeholder="https://meshlet.example.com" /></div>
+      <div class="row"><label for="deviceName" id="lblDevice">设备名称</label><input id="deviceName" type="text" /></div>
+      <div class="row"><label for="hubEndpoint" id="lblHub">Hub 端点</label><input id="hubEndpoint" type="text" /></div>
+      <div class="row"><button class="btn btn-primary" id="btnSave" onclick="save()">保存</button><button class="btn btn-ghost" id="btnClose" onclick="window.close()">关闭</button></div>
+      <div class="msg" id="msg" style="display:none"></div>
     </div>
-    <div class="field">
-      <label for="deviceName" id="lblDevice">Device Name</label>
-      <input id="deviceName" type="text" placeholder="my-device" />
-    </div>
-    <div class="field">
-      <label for="hubEndpoint" id="lblHub">Hub Endpoint</label>
-      <input id="hubEndpoint" type="text" placeholder="1.2.3.4:51820" />
-    </div>
-    <div class="actions">
-      <button class="btn btn-primary" id="btnSave" onclick="save()"></button>
-      <button class="btn btn-secondary" id="btnClose" onclick="window.close()"></button>
-    </div>
-    <div class="msg" id="msg"></div>
-
-    <h2 id="peersTitle">Peers</h2>
-    <div id="peers" class="muted">Loading...</div>
+    <h2 id="peersTitle">直连节点</h2>
+    <div class="card" id="peers">...</div>
   </section>
 
-  <!-- ⑤ Direct: direct-peer table (get_direct_peers → `<state>/direct-peers.json`) -->
   <section class="zone" id="zone-direct">
-    <h2 id="lblDirectTitle">Direct peers</h2>
-    <div id="directBody" class="muted">Loading...</div>
+    <h2 id="lblDirectTitle">直连对端</h2>
+    <div class="card" id="directBody">...</div>
   </section>
 
-  <!-- ② Diagnostics: route table / interface list / wg readings (tied to R-DIAG) -->
   <section class="zone" id="zone-diag">
-    <div class="muted" id="diagState">Loading...</div>
-    <div id="diagBody" style="display:none;">
-      <h2 id="lblRoutes">Route table</h2>
-      <pre class="diag-pre" id="diagRoutes"></pre>
-      <h2 id="lblIfaces">Interfaces</h2>
-      <table class="diag" id="diagIfaces">
-        <thead><tr><th id="thIfName">name</th><th id="thIfAddr">address</th><th id="thIfState">state</th><th>MTU</th></tr></thead>
-        <tbody></tbody>
-      </table>
-      <h2 id="lblWg">WireGuard peers</h2>
-      <table class="diag" id="diagWg">
-        <thead><tr><th id="thWgEndpoint">endpoint</th><th>allowed IPs</th><th id="thWgHandshake">handshake</th><th id="thWgTraffic">traffic</th></tr></thead>
-        <tbody></tbody>
-      </table>
+    <div class="msg" id="diagState">诊断采集中...</div>
+    <div id="diagBody" style="display:none">
+      <h2 id="lblRoutes">路由表</h2><div class="card"><pre id="diagRoutes"></pre></div>
+      <h2 id="lblIfaces">接口清单</h2>
+      <div class="card"><table id="diagIfaces"><thead><tr><th id="thIfName">接口</th><th id="thIfAddr">地址</th><th id="thIfState">状态</th><th>MTU</th></tr></thead><tbody></tbody></table></div>
+      <h2 id="lblWg">WireGuard 对端</h2>
+      <div class="card"><table id="diagWg"><thead><tr><th id="thWgEndpoint">端点</th><th>AllowedIPs</th><th id="thWgHandshake">握手</th><th id="thWgTraffic">流量</th></tr></thead><tbody></tbody></table></div>
     </div>
   </section>
 
-  <!-- ③ Commands: all CLI subcommands (catalog is the single source of truth, tied to R-TRAY-1) -->
   <section class="zone" id="zone-cmd">
-    <div id="cmdList"></div>
+    <div id="cmdList">...</div>
   </section>
 
-  <!-- ④ General: autostart / animation / language / log directory -->
   <section class="zone" id="zone-gen">
-    <div class="gen-row">
-      <label for="autostart" id="lblAutostart">Start with Windows</label>
-      <span class="switch"><input type="checkbox" id="autostart" onchange="onAutostart(this.checked)" /><span class="slider"></span></span>
+    <div class="card">
+      <div class="row"><label for="autostart" id="lblAutostart">开机自启</label><input id="autostart" type="checkbox" onchange="onAutostart(this.checked)" /></div>
+      <div class="row"><label for="animToggle" id="lblAnim">动效</label><input id="animToggle" type="checkbox" onchange="onAnim(this.checked)" /></div>
+      <div class="row"><label for="langSel" id="lblLang">语言</label><select id="langSel" onchange="onLang(this.value)"><option value="zh">中文</option><option value="en">English</option></select></div>
+      <div class="row"><button class="btn btn-ghost" id="btnLogDir" onclick="openLogs()">打开日志目录</button></div>
     </div>
-    <div class="gen-row">
-      <label for="animToggle" id="lblAnim">Animations</label>
-      <span class="switch"><input type="checkbox" id="animToggle" onchange="onAnim(this.checked)" /><span class="slider"></span></span>
+    <h2 id="lblGuardH2">退出密码</h2>
+    <div class="card">
+      <div class="kv"><span class="k" id="lblGuard">状态</span><span class="v" id="guardStatus">未设置</span></div>
+      <div class="row" id="guardCurrentRow" style="display:none"><label for="exitGuardCurrent" id="lblGuardCurrent">当前密码</label><input id="exitGuardCurrent" type="password" /></div>
+      <div class="row"><label for="exitGuardNew" id="lblGuardNew">新密码</label><input id="exitGuardNew" type="password" /></div>
+      <div class="row"><button class="btn btn-primary" id="btnGuardSet">设置密码</button><button class="btn btn-ghost" id="btnGuardClear">清除密码</button></div>
+      <div class="msg" id="genMsg" style="display:none"></div>
     </div>
-    <div class="gen-row">
-      <label for="langSel" id="lblLang">Language</label>
-      <select id="langSel" onchange="onLang(this.value)">
-        <option value="en">English</option>
-        <option value="zh">中文</option>
-      </select>
-    </div>
-    <h2 id="lblGuardH2">Quit password</h2>
-    <div class="gen-row">
-      <label id="lblGuard">Status</label>
-      <span class="muted" id="guardStatus"></span>
-    </div>
-    <div class="field" id="guardCurrentRow" style="display:none;">
-      <label for="exitGuardCurrent" id="lblGuardCurrent">Current password</label>
-      <input id="exitGuardCurrent" type="password" autocomplete="current-password" />
-    </div>
-    <div class="field">
-      <label for="exitGuardNew" id="lblGuardNew">New password</label>
-      <input id="exitGuardNew" type="password" autocomplete="new-password" />
-    </div>
-    <div class="actions" style="margin-top:8px;">
-      <button class="btn btn-primary" id="btnGuardSet"></button>
-      <button class="btn btn-secondary" id="btnGuardClear"></button>
-    </div>
-    <div class="gen-row">
-      <label id="lblLogDir">Logs</label>
-      <button class="btn btn-secondary" id="btnLogDir" onclick="openLogs()"></button>
-    </div>
-    <div class="msg" id="genMsg"></div>
   </section>
 
   <script type="module">
-    const invoke = window.__TAURI_INTERNALS__?.invoke;
+    const invokeRef = { fn: window.__TAURI_INTERNALS__?.invoke };
+    const invoke = (...args) => invokeRef.fn?.(...args);
+    function whenInvokeReady(timeoutMs = 5000) {
+      return new Promise(resolve => {
+        const start = Date.now();
+        const poll = () => {
+          if (invokeRef.fn) return resolve(true);
+          if (Date.now() - start > timeoutMs) return resolve(false);
+          setTimeout(poll, 50);
+        };
+        poll();
+      });
+    }
 
-    // i18n (language precedence: localStorage > navigator.language)
     const i18n = {
       en: {
-        title: 'Meshlet Settings',
-        tabConn: 'Connection', tabDiag: 'Diagnostics', tabCmd: 'Commands', tabGen: 'General',
-        connInfo: 'Connection', tunnelState: 'Tunnel state', overlayIp: 'Overlay IP',
-        hubCfg: 'Hub', server: 'Server URL', device: 'Device Name', hub: 'Hub Endpoint',
-        save: 'Save', close: 'Close',
-        saved: 'Saved. Restart agent to apply.',
-        saveFailed: 'Save failed: ',
-        peers: 'Direct peers', noPeers: 'No peers connected',
-        lastHandshake: 'Last handshake', never: 'never',
-        tabDirect: 'Direct', directTitle: 'Direct peers',
-        directColName: 'name', directColVip: 'VIP', directColEndpoint: 'endpoint',
-        directColMode: 'mode', directColRtt: 'RTT', directColHandshake: 'last handshake',
-        noDirect: 'No direct peers',
-        readFailed: 'Read failed: ',
-        statusUnknown: 'Unknown', statusError: 'Cannot read status',
-        ipcMissing: 'Tauri IPC unavailable',
-        diagLoading: 'Collecting diagnostics...', diagFailed: 'Diagnostics failed: ',
-        routes: 'Route table', ifaces: 'Interfaces', wg: 'WireGuard peers',
-        ifName: 'interface', ifAddr: 'address', ifState: 'state',
-        wgEndpoint: 'endpoint', wgHandshake: 'handshake', wgTraffic: 'traffic',
-        notCollected: '(not collected)', noPeersWg: '(no direct peers)',
-        cmdConnection: 'Connection management', cmdDiagnostics: 'Diagnostics',
-        cmdConfig: 'Configuration', cmdService: 'Service control',
-        copy: 'Copy', copied: 'Copied',
-        autostart: 'Start with Windows', anim: 'Animations', lang: 'Language',
-        logDir: 'Open log directory', logDirFailed: 'Open failed: ',
-        autostartFailed: 'Autostart change failed: ',
-        guardH2: 'Quit password', guard: 'Status',
-        guardOn: 'On — password required to quit', guardOff: 'Not set',
-        guardCurrent: 'Current password', guardNew: 'New password',
-        guardSetBtn: 'Set password', guardChangeBtn: 'Change password',
-        guardClearBtn: 'Remove password',
-        guardMinLen: 'Password must be at least 4 characters',
-        guardSetOk: 'Quit password set', guardChangeOk: 'Quit password changed',
-        guardClearOk: 'Quit password removed', guardFailed: 'Operation failed: ',
+        title: 'Meshlet Settings', tabConn: 'Connection', tabDirect: 'Direct', tabDiag: 'Diagnostics', tabCmd: 'Commands', tabGen: 'General',
+        connInfo: 'Connection', tunnelState: 'Tunnel state', overlayIp: 'Overlay IP', hubCfg: 'Hub', server: 'Server URL', device: 'Device Name', hub: 'Hub Endpoint',
+        save: 'Save', close: 'Close', saved: 'Saved. Restart agent to apply.', saveFailed: 'Save failed: ',
+        peers: 'WireGuard peers', noPeers: 'No peers connected', lastHandshake: 'Last handshake', never: 'never',
+        directTitle: 'Direct peers', directColName: 'name', directColVip: 'VIP', directColEndpoint: 'endpoint', directColMode: 'mode', directColRtt: 'RTT', directColHandshake: 'last handshake', noDirect: 'No direct peers',
+        readFailed: 'Read failed: ', statusUnknown: 'Unknown', statusError: 'Cannot read status', ipcMissing: 'Tauri IPC unavailable', sourceSocket: 'agent socket', sourceFiles: 'local files',
+        diagLoading: 'Collecting diagnostics...', diagFailed: 'Diagnostics failed: ', routes: 'Route table', ifaces: 'Interfaces', wg: 'WireGuard peers',
+        ifName: 'interface', ifAddr: 'address', ifState: 'state', wgEndpoint: 'endpoint', wgHandshake: 'handshake', wgTraffic: 'traffic',
+        notCollected: '(not collected)', noPeersWg: '(no direct peers)', copy: 'Copy', copied: 'Copied',
+        autostart: 'Start with Windows', anim: 'Animations', lang: 'Language', logDir: 'Open log directory', logDirFailed: 'Open failed: ', autostartFailed: 'Autostart change failed: ',
+        guardH2: 'Quit password', guard: 'Status', guardOn: 'On — password required to quit', guardOff: 'Not set',
+        guardCurrent: 'Current password', guardNew: 'New password', guardSetBtn: 'Set password', guardChangeBtn: 'Change password', guardClearBtn: 'Remove password',
+        guardMinLen: 'Password must be at least 4 characters', guardSetOk: 'Quit password set', guardChangeOk: 'Quit password changed', guardClearOk: 'Quit password removed', guardFailed: 'Operation failed: ',
         groupLabels: { connection: 'Connection management', diagnostics: 'Diagnostics', config: 'Configuration', service: 'Service control' },
       },
       zh: {
-        title: 'Meshlet 设置',
-        tabConn: '连接', tabDiag: '诊断', tabCmd: '命令', tabGen: '常规',
-        connInfo: '连接', tunnelState: '隧道状态', overlayIp: '本机 overlay IP',
-        hubCfg: 'Hub 配置', server: '服务器地址', device: '设备名称', hub: 'Hub 端点',
-        save: '保存', close: '关闭',
-        saved: '已保存，重启 agent 后生效',
-        saveFailed: '保存失败: ',
-        peers: '直连节点', noPeers: '暂无直连节点',
-        lastHandshake: '最近握手', never: '从未',
-        tabDirect: '直连', directTitle: '直连对端',
-        directColName: '名称', directColVip: '虚拟 IP', directColEndpoint: '端点',
-        directColMode: '模式', directColRtt: 'RTT', directColHandshake: '最近握手',
-        noDirect: '暂无直连对端',
-        readFailed: '读取失败: ',
-        statusUnknown: '未知', statusError: '无法读取状态',
-        ipcMissing: 'Tauri IPC 不可用',
-        diagLoading: '诊断采集中...', diagFailed: '诊断失败: ',
-        routes: '路由表', ifaces: '接口清单', wg: 'WireGuard 对端',
-        ifName: '接口', ifAddr: '地址', ifState: '状态',
-        wgEndpoint: '端点', wgHandshake: '握手', wgTraffic: '流量',
-        notCollected: '(未采集到)', noPeersWg: '(无直连对端)',
-        cmdConnection: '连接管理', cmdDiagnostics: '诊断',
-        cmdConfig: '配置', cmdService: '服务控制',
-        copy: '复制', copied: '已复制',
-        autostart: '开机自启', anim: '动效', lang: '语言',
-        logDir: '打开日志目录', logDirFailed: '打开失败: ',
-        autostartFailed: '自启设置失败: ',
-        guardH2: '退出密码', guard: '状态',
-        guardOn: '已开启（退出时需验证）', guardOff: '未设置',
-        guardCurrent: '当前密码', guardNew: '新密码',
-        guardSetBtn: '设置密码', guardChangeBtn: '修改密码',
-        guardClearBtn: '清除密码',
-        guardMinLen: '密码至少 4 位',
-        guardSetOk: '退出密码已设置', guardChangeOk: '退出密码已修改',
-        guardClearOk: '退出密码已清除', guardFailed: '操作失败: ',
+        title: 'Meshlet 设置', tabConn: '连接', tabDirect: '直连', tabDiag: '诊断', tabCmd: '命令', tabGen: '常规',
+        connInfo: '连接', tunnelState: '隧道状态', overlayIp: '本机 overlay IP', hubCfg: 'Hub 配置', server: '服务器地址', device: '设备名称', hub: 'Hub 端点',
+        save: '保存', close: '关闭', saved: '已保存，重启 agent 后生效', saveFailed: '保存失败: ',
+        peers: '直连节点', noPeers: '暂无直连节点', lastHandshake: '最近握手', never: '从未',
+        directTitle: '直连对端', directColName: '名称', directColVip: '虚拟 IP', directColEndpoint: '端点', directColMode: '模式', directColRtt: 'RTT', directColHandshake: '最近握手', noDirect: '暂无直连对端',
+        readFailed: '读取失败: ', statusUnknown: '未知', statusError: '无法读取状态', ipcMissing: 'Tauri IPC 不可用', sourceSocket: 'agent socket', sourceFiles: '本地文件',
+        diagLoading: '诊断采集中...', diagFailed: '诊断失败: ', routes: '路由表', ifaces: '接口清单', wg: 'WireGuard 对端',
+        ifName: '接口', ifAddr: '地址', ifState: '状态', wgEndpoint: '端点', wgHandshake: '握手', wgTraffic: '流量',
+        notCollected: '(未采集到)', noPeersWg: '(无直连对端)', copy: '复制', copied: '已复制',
+        autostart: '开机自启', anim: '动效', lang: '语言', logDir: '打开日志目录', logDirFailed: '打开失败: ', autostartFailed: '自启设置失败: ',
+        guardH2: '退出密码', guard: '状态', guardOn: '已开启（退出时需验证）', guardOff: '未设置',
+        guardCurrent: '当前密码', guardNew: '新密码', guardSetBtn: '设置密码', guardChangeBtn: '修改密码', guardClearBtn: '清除密码',
+        guardMinLen: '密码至少 4 位', guardSetOk: '退出密码已设置', guardChangeOk: '退出密码已修改', guardClearOk: '退出密码已清除', guardFailed: '操作失败: ',
         groupLabels: { connection: '连接管理', diagnostics: '诊断', config: '配置', service: '服务控制' },
       },
     };
-
-    const savedLang = localStorage.getItem('meshlet-lang');
-    const lang = savedLang || (navigator.language.startsWith('zh') ? 'zh' : 'en');
+    const lang = localStorage.getItem('meshlet-lang') || (navigator.language.startsWith('zh') ? 'zh' : 'en');
     const t = i18n[lang];
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
 
     function applyI18n() {
-      document.getElementById('title').textContent = t.title;
-      document.getElementById('tabConn').textContent = t.tabConn;
-      document.getElementById('tabDirect').textContent = t.tabDirect;
-      document.getElementById('tabDiag').textContent = t.tabDiag;
-      document.getElementById('tabCmd').textContent = t.tabCmd;
-      document.getElementById('tabGen').textContent = t.tabGen;
-      document.getElementById('lblConnInfo').textContent = t.connInfo;
-      document.getElementById('lblTunnelState').textContent = t.tunnelState;
-      document.getElementById('lblOverlayIp').textContent = t.overlayIp;
-      document.getElementById('lblHubCfg').textContent = t.hubCfg;
-      document.getElementById('lblServer').textContent = t.server;
-      document.getElementById('lblDevice').textContent = t.device;
-      document.getElementById('lblHub').textContent = t.hub;
-      document.getElementById('btnSave').textContent = t.save;
-      document.getElementById('btnClose').textContent = t.close;
-      document.getElementById('peersTitle').textContent = t.peers;
-      document.getElementById('lblDirectTitle').textContent = t.directTitle;
-      document.getElementById('lblRoutes').textContent = t.routes;
-      document.getElementById('lblIfaces').textContent = t.ifaces;
-      document.getElementById('lblWg').textContent = t.wg;
-      document.getElementById('thIfName').textContent = t.ifName;
-      document.getElementById('thIfAddr').textContent = t.ifAddr;
-      document.getElementById('thIfState').textContent = t.ifState;
-      document.getElementById('thWgEndpoint').textContent = t.wgEndpoint;
-      document.getElementById('thWgHandshake').textContent = t.wgHandshake;
-      document.getElementById('thWgTraffic').textContent = t.wgTraffic;
-      document.getElementById('lblAutostart').textContent = t.autostart;
-      document.getElementById('lblAnim').textContent = t.anim;
-      document.getElementById('lblLang').textContent = t.lang;
-      document.getElementById('lblGuardH2').textContent = t.guardH2;
-      document.getElementById('lblGuard').textContent = t.guard;
-      document.getElementById('lblGuardCurrent').textContent = t.guardCurrent;
-      document.getElementById('lblGuardNew').textContent = t.guardNew;
-      document.getElementById('btnGuardClear').textContent = t.guardClearBtn;
-      document.getElementById('btnLogDir').textContent = t.logDir;
+      const map = {
+        title: 'title', tabConn: 'tabConn', tabDirect: 'tabDirect', tabDiag: 'tabDiag', tabCmd: 'tabCmd', tabGen: 'tabGen',
+        lblTunnelState: 'tunnelState', lblOverlayIp: 'overlayIp', lblHubCfg: 'hubCfg', lblServer: 'server', lblDevice: 'device', lblHub: 'hub',
+        btnSave: 'save', btnClose: 'close', peersTitle: 'peers', lblDirectTitle: 'directTitle', lblRoutes: 'routes', lblIfaces: 'ifaces', lblWg: 'wg',
+        thIfName: 'ifName', thIfAddr: 'ifAddr', thIfState: 'ifState', thWgEndpoint: 'wgEndpoint', thWgHandshake: 'wgHandshake', thWgTraffic: 'wgTraffic',
+        lblAutostart: 'autostart', lblAnim: 'anim', lblLang: 'lang', btnLogDir: 'logDir', lblGuardH2: 'guardH2', lblGuard: 'guard', lblGuardCurrent: 'guardCurrent', lblGuardNew: 'guardNew', btnGuardClear: 'guardClearBtn',
+      };
+      for (const [id, key] of Object.entries(map)) document.getElementById(id).textContent = t[key];
       document.getElementById('statusText').textContent = t.statusUnknown;
+      document.getElementById('diagState').textContent = t.diagLoading;
     }
     applyI18n();
     document.getElementById('langSel').value = lang;
-    applyAnim(localStorage.getItem('meshlet-anim') !== 'off');
+    const animOn = localStorage.getItem('meshlet-anim') !== 'off';
+    document.body.classList.toggle('no-anim', !animOn);
+    document.getElementById('animToggle').checked = animOn;
 
-    // Tab switching
     function activateTab(zone) {
       document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
       document.querySelectorAll('.zone').forEach(z => z.classList.remove('active'));
@@ -417,144 +219,21 @@
       if (btn) btn.classList.add('active');
       const zoneEl = document.getElementById('zone-' + zone);
       if (zoneEl) zoneEl.classList.add('active');
-      // Refresh the direct-peer table on demand (only the agent reconcile loop rewrites direct-peers.json).
       if (zone === 'direct') loadDirectPeers();
+      if (zone === 'diag') loadDiag();
     }
-    for (const btn of document.querySelectorAll('.tab')) {
-      btn.addEventListener('click', () => activateTab(btn.dataset.zone));
-    }
+    for (const btn of document.querySelectorAll('.tab')) btn.addEventListener('click', () => activateTab(btn.dataset.zone));
 
-    // Deep-link navigation: tray menu "Diagnostics/Routes/Peers" entries and the status popup
-    // shortcuts land here via Rust eval (zone allow-listed by main.rs GOTO_ZONES).
-    // Anchors switch the tab first, then scroll to the matching section.
-    const ZONE_ANCHORS = {
-      routes: ['diag', 'lblRoutes'],
-      ifaces: ['diag', 'lblIfaces'],
-      wg: ['diag', 'lblWg'],
-      peers: ['conn', 'peersTitle'],
-    };
+    const ZONE_ANCHORS = { routes: ['diag', 'lblRoutes'], ifaces: ['diag', 'lblIfaces'], wg: ['diag', 'lblWg'], peers: ['conn', 'peersTitle'] };
     window.__gotoZone = function (zone) {
       if (ZONE_ANCHORS[zone]) {
         const [tab, anchorId] = ZONE_ANCHORS[zone];
         activateTab(tab);
         const anchor = document.getElementById(anchorId);
         if (anchor) anchor.scrollIntoView({ block: 'start' });
-      } else {
-        activateTab(zone);
-      }
+      } else activateTab(zone);
     };
 
-    if (!invoke) {
-      document.getElementById('statusText').textContent = t.ipcMissing;
-    }
-
-    function formatBytes(n) {
-      if (n < 1024) return n + ' B';
-      if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
-      if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
-      return (n / 1073741824).toFixed(2) + ' GB';
-    }
-
-    function fmtHandshake(secs) {
-      if (!secs || secs <= 0) return t.never;
-      return lang === 'zh' ? `${secs} 秒前` : `${secs}s ago`;
-    }
-
-    function showMsg(id, text, err) {
-      const el = document.getElementById(id);
-      el.textContent = text;
-      el.className = err ? 'msg err' : 'msg';
-      el.style.display = 'block';
-      setTimeout(() => { el.style.display = 'none'; }, 3000);
-    }
-
-    // ── Connection zone data ─────────────────────────────────────────────
-    let lastDiag = null; // Diag snapshot cache: connection zone reuses it for local IP / tunnel state
-
-    async function load() {
-      if (!invoke) return; // IPC unavailable: keep the placeholder, do not overwrite.
-      try {
-        const status = await invoke('get_status');
-        const text = document.getElementById('statusText');
-        text.textContent = status.tooltip || status.state || t.statusUnknown;
-        const s = (status.state || '').toLowerCase();
-        // Four-tier status dot, same semantics as the tray icon / status popup (main.rs state_tier):
-        // the real producer is the agent's accessible_name() full sentence ("Meshlet online" /
-        // "Meshlet tunnel only" / "Meshlet tunnel drift" / "Meshlet offline"),
-        // lowercased and matched by substring; order: degraded → error → online, rest gray/offline.
-        // snake_case (online/tunnel_only/error…) still tolerated to guard against regression.
-        const dot = document.getElementById('statusDot');
-        if (s.includes('tunnel only') || s.includes('tunnel_only') ||
-            s.includes('tunnel drift') || s.includes('tunnel_drift') ||
-            s.includes('degraded')) {
-          dot.className = 'status-dot degraded';
-        } else if (s.includes('error') || s.includes('failed')) {
-          dot.className = 'status-dot error';
-        } else if (s.includes('online') ||
-                   ['connected', 'ready', 'up', 'ok'].includes(s)) {
-          dot.className = 'status-dot online';
-        } else {
-          dot.className = 'status-dot offline';
-        }
-      } catch (e) {
-        document.getElementById('statusText').textContent = t.statusError;
-      }
-
-      try {
-        const cfg = await invoke('get_config');
-        document.getElementById('serverUrl').value = cfg.server_url || '';
-        document.getElementById('deviceName').value = cfg.device_name || '';
-        document.getElementById('hubEndpoint').value = cfg.hub_endpoint || '';
-      } catch (e) {
-        // ignore
-      }
-    }
-
-    async function save() {
-      if (!invoke) return; // IPC unavailable: skip the save.
-      try {
-        await invoke('save_config', {
-          serverUrl: document.getElementById('serverUrl').value,
-          deviceName: document.getElementById('deviceName').value,
-          hubEndpoint: document.getElementById('hubEndpoint').value,
-        });
-        showMsg('msg', t.saved, false);
-      } catch (e) {
-        showMsg('msg', t.saveFailed + e, true);
-      }
-    }
-
-    async function loadPeers() {
-      if (!invoke) return;
-      const el = document.getElementById('peers');
-      el.textContent = '...';
-      try {
-        const peers = await invoke('get_peers');
-        if (!peers || peers.length === 0) {
-          el.innerHTML = `<div class="muted">${t.noPeers}</div>`;
-          return;
-        }
-        // Mirrors the real get_peers fields: last_handshake (epoch seconds) / connected / rx_bytes / tx_bytes.
-        // R-UI-1: sort by most recent handshake, descending (newest on top); it used to render in raw
-        // backend JSON order, so the list drifted with device-name order and re-handshaked old devices never surfaced.
-        el.innerHTML = [...peers]
-          .sort((a, b) => (b.last_handshake || 0) - (a.last_handshake || 0))
-          .map(p => `
-          <div class="peer-card">
-            <div class="peer-header">
-              <span class="peer-dot ${p.connected ? 'on' : 'off'}"></span>
-              <span class="peer-endpoint">${p.endpoint}</span>
-            </div>
-            <div class="peer-detail">${p.allowed_ips}</div>
-            <div class="peer-detail">${t.lastHandshake}: ${p.last_handshake || t.never} · ↓${formatBytes(p.rx_bytes)} ↑${formatBytes(p.tx_bytes)}</div>
-          </div>
-        `).join('');
-      } catch (e) {
-        el.innerHTML = `<div style="color:#ef4444;">${t.readFailed}${e}</div>`;
-      }
-    }
-
-    // ── Direct-peer zone (get_direct_peers → `<state>/direct-peers.json`)───────
     function escapeHtml(s) {
       return String(s == null ? '' : s)
         .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -562,9 +241,8 @@
     }
     function fmtAbs(epoch, fallback) {
       if (!epoch || epoch <= 0) return t.never;
-      try {
-        return new Date(epoch * 1000).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US');
-      } catch (_) { return fallback; }
+      try { return new Date(epoch * 1000).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US'); }
+      catch (_) { return fallback; }
     }
     function fmtEpoch(epoch) {
       if (epoch == null || epoch <= 0) return t.never;
@@ -572,204 +250,199 @@
       if (secs < 60) return lang === 'zh' ? `${secs} 秒前` : `${secs}s ago`;
       if (secs < 3600) { const m = Math.floor(secs / 60); return lang === 'zh' ? `${m} 分钟前` : `${m}m ago`; }
       if (secs < 86400) { const h = Math.floor(secs / 3600); return lang === 'zh' ? `${h} 小时前` : `${h}h ago`; }
-      // R-UI-1: past one day, stop showing only "Nd ago" — the user cannot tell which day.
-      // Switch to an absolute date; seconds/minutes/hours stay relative (clearest for same-day events).
-      const d = Math.floor(secs / 86400);
-      return fmtAbs(epoch, lang === 'zh' ? `${d} 天前` : `${d}d ago`);
+      return fmtAbs(epoch, lang === 'zh' ? `${Math.floor(secs / 86400)} 天前` : `${Math.floor(secs / 86400)}d ago`);
     }
-    function fmtAbs(epoch, fallback) {
-      if (!epoch || epoch <= 0) return t.never;
+    function fmtBytes(n) {
+      n = Number(n) || 0;
+      if (n < 1024) return n + ' B';
+      if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+      if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
+      return (n / 1073741824).toFixed(2) + ' GB';
+    }
+    function fmtHandshake(epoch) {
+      return epoch > 0 ? fmtEpoch(epoch) : t.never;
+    }
+    function showMsg(id, text, err) {
+      const el = document.getElementById(id);
+      el.textContent = text;
+      el.className = 'msg' + (err ? ' err' : '');
+      el.style.display = 'block';
+      setTimeout(() => { el.style.display = 'none'; }, 3000);
+    }
+
+    let lastDiag = null;
+    async function load() {
+      if (!invokeRef.fn) return;
       try {
-        return new Date(epoch * 1000).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US');
-      } catch (_) { return fallback; }
+        const status = await invoke('get_status');
+        document.getElementById('statusText').textContent = status.tooltip || status.state || t.statusUnknown;
+        const tier = ['online', 'degraded', 'error', 'offline'].includes(status.tier) ? status.tier : 'offline';
+        document.getElementById('statusDot').className = 'status-dot ' + tier;
+        const source = document.getElementById('source');
+        const socket = status.source === 'socket';
+        source.textContent = socket ? t.sourceSocket : t.sourceFiles;
+        source.className = 'source' + (socket ? ' socket' : '');
+      } catch (e) { document.getElementById('statusText').textContent = t.statusError; }
+      try {
+        const cfg = await invoke('get_config');
+        document.getElementById('serverUrl').value = cfg.server_url || '';
+        document.getElementById('deviceName').value = cfg.device_name || '';
+        document.getElementById('hubEndpoint').value = cfg.hub_endpoint || '';
+      } catch (e) { /* keep placeholders */ }
+    }
+    async function save() {
+      if (!invokeRef.fn) return;
+      try {
+        await invoke('save_config', {
+          serverUrl: document.getElementById('serverUrl').value,
+          deviceName: document.getElementById('deviceName').value,
+          hubEndpoint: document.getElementById('hubEndpoint').value,
+        });
+        showMsg('msg', t.saved, false);
+      } catch (e) { showMsg('msg', t.saveFailed + e, true); }
+    }
+    async function loadPeers() {
+      if (!invokeRef.fn) return;
+      const el = document.getElementById('peers');
+      el.textContent = '...';
+      try {
+        const peers = await invoke('get_peers');
+        if (!peers || peers.length === 0) { el.innerHTML = `<div class="muted">${t.noPeers}</div>`; return; }
+        el.innerHTML = [...peers]
+          .sort((a, b) => (b.last_handshake || 0) - (a.last_handshake || 0))
+          .map(p => `
+            <div class="peer-card">
+              <div class="peer-header"><span class="peer-dot ${p.connected ? 'on' : 'off'}"></span><span>${escapeHtml(p.endpoint)}</span></div>
+              <div class="peer-detail">${escapeHtml(p.allowed_ips)} · ${escapeHtml(p.public_key)}</div>
+              <div class="peer-detail">${t.lastHandshake}: ${fmtHandshake(p.last_handshake)} · ↓${fmtBytes(p.rx_bytes)} ↑${fmtBytes(p.tx_bytes)}</div>
+            </div>`).join('');
+      } catch (e) { el.innerHTML = `<div style="color:#ef4444;">${t.readFailed}${escapeHtml(e)}</div>`; }
     }
     async function loadDirectPeers() {
-      if (!invoke) return;
+      if (!invokeRef.fn) return;
       const el = document.getElementById('directBody');
       el.textContent = '...';
       try {
         const peers = await invoke('get_direct_peers');
-        if (!peers || peers.length === 0) {
-          el.innerHTML = `<div class="muted">${t.noDirect}</div>`;
-          return;
-        }
-        // Fields mirror DirectPeerView: name/virtual_ipv4/public_key/endpoint/mode/
-        // rtt_ms/rtt_source/last_handshake_at (epoch seconds). Unknown RTT renders as —.
+        if (!peers || peers.length === 0) { el.innerHTML = `<div class="muted">${t.noDirect}</div>`; return; }
         el.innerHTML = `
-          <table class="diag">
-            <thead><tr>
-              <th>${t.directColName}</th><th>${t.directColVip}</th>
-              <th>${t.directColEndpoint}</th><th>${t.directColMode}</th>
-              <th>${t.directColRtt}</th><th>${t.directColHandshake}</th>
-            </tr></thead>
-            <tbody>${[...peers]
-              .sort((a, b) => (b.last_handshake_at || 0) - (a.last_handshake_at || 0))
-              .map(p => `
-              <tr>
-                <td>${escapeHtml(p.name)}${
-                  p.device_id
-                    ? ` <span class="muted" title="${escapeHtml(p.device_id)}">${escapeHtml(p.device_id.slice(0, 8))}</span>`
-                    : ''
-                }</td>
-                <td><code>${escapeHtml(p.virtual_ipv4)}</code></td>
-                <td>${escapeHtml(p.endpoint) || '—'}</td>
-                <td>${escapeHtml(p.mode)}</td>
-                <td>${p.rtt_ms == null ? '—' : escapeHtml(p.rtt_ms) + ' ms'}${
-                  p.rtt_source ? ` <span class="muted">(${escapeHtml(p.rtt_source)})</span>` : ''
-                }</td>
-                <td>${fmtEpoch(p.last_handshake_at)}</td>
-              </tr>`).join('')}
-            </tbody>
-          </table>`;
-      } catch (e) {
-        el.innerHTML = `<div style="color:#ef4444;">${t.readFailed}${e}</div>`;
-      }
+          <table><thead><tr>
+            <th>${t.directColName}</th><th>${t.directColVip}</th><th>${t.directColEndpoint}</th>
+            <th>${t.directColMode}</th><th>${t.directColRtt}</th><th>${t.directColHandshake}</th>
+          </tr></thead><tbody>${[...peers]
+            .sort((a, b) => (b.last_handshake_at || 0) - (a.last_handshake_at || 0))
+            .map(p => `<tr>
+              <td>${escapeHtml(p.name)}${p.device_id ? ` <span class="muted">${escapeHtml(String(p.device_id).slice(0, 8))}</span>` : ''}</td>
+              <td><code>${escapeHtml(p.virtual_ipv4)}</code></td>
+              <td>${escapeHtml(p.endpoint) || '—'}</td>
+              <td>${escapeHtml(p.mode)}</td>
+              <td>${p.rtt_ms == null ? '—' : escapeHtml(p.rtt_ms) + ' ms'}${p.rtt_source ? ` <span class="muted">(${escapeHtml(p.rtt_source)})</span>` : ''}</td>
+              <td>${fmtEpoch(p.last_handshake_at)}</td>
+            </tr>`).join('')}
+          </tbody></table>`;
+      } catch (e) { el.innerHTML = `<div style="color:#ef4444;">${t.readFailed}${escapeHtml(e)}</div>`; }
     }
-
-    // ── Diagnostics zone (tied to the R-DIAG three snapshots)────────────────────────────
     async function loadDiag() {
-      if (!invoke) return;
+      if (!invokeRef.fn) return;
       document.getElementById('diagState').textContent = t.diagLoading;
       try {
         const diag = await invoke('get_diag');
         lastDiag = diag;
         document.getElementById('diagState').style.display = 'none';
         document.getElementById('diagBody').style.display = 'block';
-
         document.getElementById('diagRoutes').textContent =
-          diag.route_table.length ? diag.route_table.join('\n') : t.notCollected;
-
+          diag.route_table && diag.route_table.length ? diag.route_table.join('\n') : t.notCollected;
         const ifBody = document.querySelector('#diagIfaces tbody');
         ifBody.innerHTML = diag.interfaces.length
-          ? diag.interfaces.map(i => `
-              <tr>
-                <td class="mono">${i.name}</td>
-                <td class="mono">${i.ipv4 ? i.ipv4 + (i.prefix != null ? '/' + i.prefix : '') : '—'}</td>
-                <td>${i.state}</td>
-                <td class="mono">${i.mtu != null ? i.mtu : '?'}</td>
-              </tr>`).join('')
+          ? diag.interfaces.map(i => `<tr>
+              <td class="mono">${escapeHtml(i.name)}</td>
+              <td class="mono">${i.ipv4 ? escapeHtml(i.ipv4 + (i.prefix != null ? '/' + i.prefix : '')) : '—'}</td>
+              <td>${escapeHtml(i.state)}</td><td>${i.mtu != null ? i.mtu : '?'}</td>
+            </tr>`).join('')
           : `<tr><td colspan="4" class="muted">${t.notCollected}</td></tr>`;
-
         const wgBody = document.querySelector('#diagWg tbody');
         wgBody.innerHTML = diag.wg.length
-          ? diag.wg.map(p => `
-              <tr>
-                <td class="mono">${p.endpoint || '—'}</td>
-                <td class="mono">${p.allowed_ips || '—'}</td>
-                <td>${fmtHandshake(p.last_handshake)}</td>
-                <td class="mono">↓${formatBytes(p.rx_bytes)} ↑${formatBytes(p.tx_bytes)}</td>
-              </tr>`).join('')
+          ? diag.wg.map(p => `<tr>
+              <td class="mono">${escapeHtml(p.endpoint) || '—'}</td>
+              <td class="mono">${escapeHtml(p.allowed_ips) || '—'}</td>
+              <td>${fmtHandshake(p.last_handshake)}</td>
+              <td class="mono">↓${fmtBytes(p.rx_bytes)} ↑${fmtBytes(p.tx_bytes)}</td>
+            </tr>`).join('')
           : `<tr><td colspan="4" class="muted">${t.noPeersWg}</td></tr>`;
-
         renderConnFromDiag(diag);
       } catch (e) {
         document.getElementById('diagState').textContent = t.diagFailed + e;
-        // Connection-zone fields shown as-is when unreadable; never guess.
         document.getElementById('tunnelState').textContent = '—';
         document.getElementById('overlayIp').textContent = '—';
       }
     }
-
-    /// Connection-zone tunnel state / local overlay IP reuse the diag snapshot (same source, no duplicate collection).
     function renderConnFromDiag(diag) {
       const wgIf = diag.interfaces.find(i => /meshlet|wg/i.test(i.name) && i.ipv4);
       document.getElementById('overlayIp').textContent =
-        wgIf ? (wgIf.ipv4 + (wgIf.prefix != null ? '/' + wgIf.prefix : '')) : '—';
+        wgIf ? wgIf.ipv4 + (wgIf.prefix != null ? '/' + wgIf.prefix : '') : '—';
       const wgUp = diag.interfaces.some(i => /meshlet|wg/i.test(i.name) && i.state === 'up');
       document.getElementById('tunnelState').textContent =
         wgUp ? (lang === 'zh' ? 'up（接口在位）' : 'up (interface present)')
              : (lang === 'zh' ? 'down（无接口）' : 'down (no interface)');
     }
-
-    // ── Commands zone (catalog is the single source of truth; new commands appear automatically)──────────────
     async function loadCommands() {
-      if (!invoke) return;
+      if (!invokeRef.fn) return;
       const el = document.getElementById('cmdList');
       el.textContent = '...';
       try {
         const cmds = await invoke('get_commands');
         const groups = {};
-        for (const c of cmds) {
-          (groups[c.group] = groups[c.group] || []).push(c);
-        }
+        for (const c of cmds) (groups[c.group] = groups[c.group] || []).push(c);
         const order = ['connection', 'diagnostics', 'config', 'service'];
         el.innerHTML = order.filter(g => groups[g]).map(g => `
-          <div class="cmd-group">
-            <h2>${t.groupLabels[g] || g}</h2>
+          <div class="cmd-group"><h2>${t.groupLabels[g] || g}</h2>
             ${groups[g].map(c => {
               const args = (c.args || []).join(' ');
               const line = 'meshlet ' + c.name + (args ? ' ' + args : '');
-              return `
-                <div class="cmd-row">
-                  <span class="cmd-name">${c.name}${args ? ' ' + args : ''}</span>
-                  <span class="cmd-summary">${c.summary}</span>
-                  <button class="btn-mini" data-cmd="${line.replace(/"/g, '&quot;')}" onclick="copyCmd(this)">${t.copy}</button>
-                </div>`;
+              return `<div class="cmd-row">
+                <span class="cmd-name">${escapeHtml(c.name)}${args ? ' ' + escapeHtml(args) : ''}</span>
+                <span class="cmd-summary">${escapeHtml(c.summary)}</span>
+                <button class="btn-mini" data-cmd="${escapeHtml(line)}" onclick="copyCmd(this)">${t.copy}</button>
+              </div>`;
             }).join('')}
           </div>`).join('');
-      } catch (e) {
-        el.innerHTML = `<div style="color:#ef4444;">${t.readFailed}${e}</div>`;
-      }
+      } catch (e) { el.innerHTML = `<div style="color:#ef4444;">${t.readFailed}${escapeHtml(e)}</div>`; }
     }
-
     function copyCmd(btn) {
-      const line = btn.dataset.cmd;
-      navigator.clipboard.writeText(line).then(() => {
+      navigator.clipboard.writeText(btn.dataset.cmd).then(() => {
         btn.textContent = t.copied;
         setTimeout(() => { btn.textContent = t.copy; }, 1500);
       });
     }
-
-    // ── General zone ─────────────────────────────────────────────────
     async function onAutostart(enabled) {
-      if (!invoke) return;
+      if (!invokeRef.fn) return;
       try {
         await invoke('set_autostart', { enabled });
-        showMsg('genMsg', enabled ? t.autostart + ': on' : t.autostart + ': off', false);
+        showMsg('genMsg', t.autostart + ': ' + (enabled ? 'on' : 'off'), false);
       } catch (e) {
         showMsg('genMsg', t.autostartFailed + e, true);
         document.getElementById('autostart').checked = !enabled;
       }
     }
-
-    function applyAnim(on) {
+    function onAnim(on) {
+      localStorage.setItem('meshlet-anim', on ? 'on' : 'off');
       document.body.classList.toggle('no-anim', !on);
       document.getElementById('animToggle').checked = on;
     }
-
-    function onAnim(on) {
-      localStorage.setItem('meshlet-anim', on ? 'on' : 'off');
-      applyAnim(on);
-    }
-
     function onLang(value) {
       localStorage.setItem('meshlet-lang', value);
-      // Tray menu labels follow: the tray cannot read localStorage (the real i18n store),
-      // so it goes through a command that writes a mirror file and rebuilds the menu immediately; failure does not block the language switch.
-      if (invoke) {
-        invoke('set_tray_lang', { lang: value }).catch(() => {});
-      }
+      if (invokeRef.fn) invoke('set_tray_lang', { lang: value }).catch(() => {});
       location.reload();
     }
-
     async function openLogs() {
-      if (!invoke) return;
-      try {
-        await invoke('open_log_dir');
-      } catch (e) {
-        showMsg('genMsg', t.logDirFailed + e, true);
-      }
+      if (!invokeRef.fn) return;
+      try { await invoke('open_log_dir'); }
+      catch (e) { showMsg('genMsg', t.logDirFailed + e, true); }
     }
-
-    // ── Exit password (General zone; tray-side separate file, not in agent.toml)────
     let guardIsSet = false;
     async function refreshGuardStatus() {
-      if (!invoke) return;
-      try {
-        guardIsSet = await invoke('exit_guard_status');
-      } catch (e) {
-        guardIsSet = false;
-      }
+      if (!invokeRef.fn) return;
+      try { guardIsSet = await invoke('exit_guard_status'); } catch (e) { guardIsSet = false; }
       renderGuardStatus();
     }
     function renderGuardStatus() {
@@ -778,40 +451,31 @@
       document.getElementById('guardCurrentRow').style.display = guardIsSet ? '' : 'none';
     }
     async function guardSet() {
-      if (!invoke) return;
+      if (!invokeRef.fn) return;
       const cur = document.getElementById('exitGuardCurrent').value;
       const next = document.getElementById('exitGuardNew').value;
-      if (next.length < 4) {
-        showMsg('genMsg', t.guardMinLen, true);
-        return;
-      }
+      if (next.length < 4) { showMsg('genMsg', t.guardMinLen, true); return; }
       try {
         await invoke('set_exit_guard', { current: guardIsSet ? cur : null, new: next });
         showMsg('genMsg', guardIsSet ? t.guardChangeOk : t.guardSetOk, false);
         document.getElementById('exitGuardCurrent').value = '';
         document.getElementById('exitGuardNew').value = '';
         await refreshGuardStatus();
-      } catch (e) {
-        showMsg('genMsg', t.guardFailed + e, true);
-      }
+      } catch (e) { showMsg('genMsg', t.guardFailed + e, true); }
     }
     async function guardClear() {
-      if (!invoke) return;
+      if (!invokeRef.fn) return;
       const cur = document.getElementById('exitGuardCurrent').value;
       try {
         await invoke('clear_exit_guard', { current: guardIsSet ? cur : null });
         showMsg('genMsg', t.guardClearOk, false);
         document.getElementById('exitGuardCurrent').value = '';
         await refreshGuardStatus();
-      } catch (e) {
-        showMsg('genMsg', t.guardFailed + e, true);
-      }
+      } catch (e) { showMsg('genMsg', t.guardFailed + e, true); }
     }
     document.getElementById('btnGuardSet').addEventListener('click', guardSet);
     document.getElementById('btnGuardClear').addEventListener('click', guardClear);
 
-    // Module-scoped function declarations are not global (same popup.html pitfall, fixed here): onclick/
-    // onchange inline attributes resolve identifiers in global scope, so buttons missing a window binding do nothing when clicked.
     window.save = save;
     window.onAutostart = onAutostart;
     window.onAnim = onAnim;
@@ -819,18 +483,17 @@
     window.openLogs = openLogs;
     window.copyCmd = copyCmd;
 
-    load();
-    loadPeers();
-    loadDirectPeers();
-    loadDiag();
-    loadCommands();
-    refreshGuardStatus();
-
-    // Startup pickup (second of the dual channels): while a fresh window is still loading, the Rust-eval'd navigation JS
-    // can land before __gotoZone is defined — the pending zone is picked up and applied at the end of script init.
-    if (invoke) {
+    whenInvokeReady().then(ready => {
+      if (!ready) {
+        document.getElementById('statusText').textContent = t.ipcMissing;
+        return;
+      }
+      load(); loadPeers(); loadDiag(); loadCommands(); refreshGuardStatus();
+      // Keep the settings board fresh; it used to be a one-shot snapshot while
+      // the tray and popup refreshed every 3 seconds.
+      setInterval(() => { load(); loadPeers(); if (document.getElementById('zone-diag').classList.contains('active')) loadDiag(); }, 5000);
       invoke('take_pending_goto').then(z => { if (z) window.__gotoZone(z); }).catch(() => {});
-    }
+    });
   </script>
 </body>
 </html>

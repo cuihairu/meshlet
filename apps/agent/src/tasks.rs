@@ -166,7 +166,9 @@ pub fn fetch_pending(server_url: &str, token: &str) -> Result<Vec<Task>, String>
         "{}/api/v1/agent/tasks/pending",
         server_url.trim_end_matches('/')
     );
-    let req = ureq::get(&url).set("authorization", &format!("Bearer {token}"));
+    let req = server::http_agent()
+        .get(&url)
+        .set("authorization", &format!("Bearer {token}"));
     let body = server::read_response(req.call())?;
     serde_json::from_str(&body).map_err(|e| format!("parse pending tasks: {e}"))
 }
@@ -178,7 +180,8 @@ pub fn ack_task(server_url: &str, token: &str, id: &str) -> Result<(), String> {
         server_url.trim_end_matches('/')
     );
     server::read_response(
-        ureq::post(&url)
+        server::http_agent()
+            .post(&url)
             .set("authorization", &format!("Bearer {token}"))
             .send_bytes(&[]),
     )
@@ -202,7 +205,8 @@ pub fn report_result(
     })
     .to_string();
     server::read_response(
-        ureq::post(&url)
+        server::http_agent()
+            .post(&url)
             .set("authorization", &format!("Bearer {token}"))
             .set("content-type", "application/json")
             .send(payload.as_bytes()),

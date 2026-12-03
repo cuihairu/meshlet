@@ -765,4 +765,145 @@ mod tests {
         let not_allowed = "Status: active\n\nTo                         Action      From\n--                         ------      ----\n22/tcp                     ALLOW IN    Anywhere\n";
         assert!(!not_allowed.to_lowercase().contains("51820/udp"));
     }
+
+    #[test]
+    fn h2_preflight_names_gateway_dns_and_lan_conflicts() {
+        let gateway = "192.168.1.1".parse::<Ipv4Addr>().unwrap();
+        let dns = "223.5.5.5".parse::<Ipv4Addr>().unwrap();
+        let egress = LocalEgress {
+            gateway: Some(gateway),
+            dns: vec![dns],
+            subnets: vec!["192.168.0.0/16".parse().unwrap()],
+        };
+        // A too-wide overlay containing the default gateway.
+        let wide: Ipv4Cidr = "192.168.0.0/16".parse().unwrap();
+        assert_eq!(
+            egress.conflict(&wide).as_deref(),
+            Some("default gateway 192.168.1.1")
+        );
+
+        // DNS alone is fatal even when the gateway is outside the overlay.
+        let dns_only = LocalEgress {
+            gateway: Some("10.0.0.1".parse().unwrap()),
+            dns: vec![dns],
+            subnets: vec!["10.0.0.0/8".parse().unwrap()],
+        };
+        let dns_overlay: Ipv4Cidr = "223.5.5.0/24".parse().unwrap();
+        assert_eq!(
+            dns_only.conflict(&dns_overlay).as_deref(),
+            Some("DNS server 223.5.5.5")
+        );
+
+        let lan_only = LocalEgress {
+            gateway: Some("10.0.0.1".parse().unwrap()),
+            dns: vec![],
+            subnets: vec!["192.168.0.0/16".parse().unwrap()],
+        };
+        // A wider overlay swallowing an entire physical LAN is rejected.
+        let swallow: Ipv4Cidr = "192.168.0.0/15".parse().unwrap();
+        assert_eq!(
+            lan_only.conflict(&swallow).as_deref(),
+            Some("local subnet 192.168.0.0/16")
+        );
+        // The reverse (a large corporate LAN containing a smaller overlay) is
+        // legitimate when gateway/DNS are outside it — overlaps() would have
+        // rejected this common layout.
+        let nested: Ipv4Cidr = "192.168.1.0/24".parse().unwrap();
+        assert_eq!(lan_only.conflict(&nested), None);
+
+        // A disjoint overlay is safe.
+        let safe: Ipv4Cidr = "10.240.0.0/16".parse().unwrap();
+        assert_eq!(egress.conflict(&safe), None);
+    }
+
+    #[test]
+    fn h2_parsers_read_default_gateway_and_dns_servers() {
+        let route = "default via 172.27.112.1 dev eth0 proto dhcp src 172.27.124.126 metric 1002\n";
+        assert_eq!(
+            parse_default_gateway(route),
+            Some("172.27.112.1".parse().unwrap())
+        );
+        assert_eq!(parse_default_gateway("10.0.0.0/24 dev eth0\n"), None);
+        assert_eq!(parse_default_gateway(""), None);
+
+        let resolv =
+            "# generated\nnameserver 223.5.5.5\nnameserver 114.114.114.114\noptions timeout:2\n";
+        assert_eq!(
+            parse_dns_servers(resolv),
+            vec![
+                "223.5.5.5".parse().unwrap(),
+                "114.114.114.114".parse().unwrap()
+            ]
+        );
+        assert!(parse_dns_servers("").is_empty());
+    }
+
+    #[test]
+    fn h3_route_conflict_checks_containment_not_only_exact_prefix() {
+        let planned: Ipv4Cidr = "192.168.1.0/24".parse().unwrap();
+        // Planned route is a subnet of a physical /16 — the original defect.
+        assert!(overlapping_route_conflict(
+            "192.168.0.0/16 dev eth0 proto kernel scope link src 192.168.0.50",
+            &planned,
+            "wg0"
+        )
+        .is_some());
+        // Planned route contains a foreign /25 — also a takeover.
+        assert!(overlapping_route_conflict(
+            "192.168.1.128/25 dev eth1 proto static",
+            &planned,
+            "wg0"
+        )
+        .is_some());
+        // Exact prefix still conflicts.
+        assert!(overlapping_route_conflict("192.168.1.0/24 dev eth0", &planned, "wg0").is_some());
+        // Disjoint prefix is fine.
+        assert!(overlapping_route_conflict("10.0.0.0/8 dev eth0", &planned, "wg0").is_none());
+        // Meshlet's own route on the managed interface stays rewritable.
+        assert!(
+            overlapping_route_conflict("192.168.1.0/24 dev wg0 proto 198", &planned, "wg0")
+                .is_none()
+        );
+        // A universal default route coexists with every specific plan.
+        assert!(
+            overlapping_route_conflict("default via 192.168.0.1 dev eth0", &planned, "wg0")
+                .is_none()
+        );
+        // A blackhole object without `dev` fails closed.
+        assert!(overlapping_route_conflict("blackhole 192.168.1.0/24", &planned, "wg0").is_some());
+    }
+
+    #[test]
+    fn h3_planned_default_conflicts_with_host_default() {
+        let any: Ipv4Cidr = "0.0.0.0/0".parse().unwrap();
+        assert!(overlapping_route_conflict("default via 10.0.0.1 dev eth0", &any, "wg0").is_some());
+        let specific: Ipv4Cidr = "10.240.0.0/16".parse().unwrap();
+        assert!(
+            overlapping_route_conflict("default via 10.0.0.1 dev eth0", &specific, "wg0").is_none()
+        );
+    }
+
+    #[test]
+    fn h3_parse_route_line_destination_handles_host_and_cidr_forms() {
+        assert_eq!(
+            parse_route_line_destination("192.168.1.0/24 dev eth0")
+                .unwrap()
+                .to_string(),
+            "192.168.1.0/24"
+        );
+        assert_eq!(
+            parse_route_line_destination("192.168.1.7 dev eth0")
+                .unwrap()
+                .to_string(),
+            "192.168.1.7/32"
+        );
+        assert_eq!(
+            parse_route_line_destination("blackhole 192.168.1.0/24")
+                .unwrap()
+                .to_string(),
+            "192.168.1.0/24"
+        );
+        assert!(parse_route_line_destination("default via 10.0.0.1 dev eth0").is_none());
+        assert!(parse_route_line_destination("broadcast 10.0.0.0 dev eth0").is_none());
+    }
 }

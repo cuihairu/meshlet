@@ -85,13 +85,14 @@ a { color: var(--info); }
   color: var(--text-strong);
 }
 
-.brand::before {
-  content: '';
-  width: 10px;
-  height: 10px;
-  border-radius: 3px;
-  background: var(--accent);
-  box-shadow: 0 0 12px rgb(var(--accent-rgb) / 0.25);
+/* Brand hex relay: shared by the console, the tray panel and the favicon. */
+.brand {
+  text-decoration: none;
+}
+
+.brand-mark {
+  flex: none;
+  color: var(--text-strong);
 }
 
 .user {
@@ -122,17 +123,43 @@ a { color: var(--info); }
   top: 76px;
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
-  min-width: 168px;
+  gap: var(--space-4);
+  min-width: 196px;
   flex: none;
 }
 
+.nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.nav-group-label {
+  padding: 0 var(--space-3);
+  color: var(--muted-c);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
 .sidenav a {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
   color: var(--muted-c);
   text-decoration: none;
   font-size: 0.875rem;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.nav-icon {
+  display: inline-flex;
+  width: 18px;
+  justify-content: center;
+  font-size: 0.95rem;
 }
 
 .sidenav a:hover {
@@ -144,6 +171,10 @@ a { color: var(--info); }
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
   color: var(--accent);
   font-weight: 600;
+}
+
+.sidenav a.active .nav-icon {
+  color: var(--accent);
 }
 
 .page {
@@ -164,10 +195,9 @@ a { color: var(--info); }
   font-size: 1.6rem;
 }
 
-.auth-wrap .auth-brand::before {
-  width: 14px;
-  height: 14px;
-  box-shadow: 0 0 18px rgb(var(--accent-rgb) / 0.35);
+.auth-wrap .auth-brand .brand-mark {
+  width: 34px;
+  height: 34px;
 }
 
 .auth {
@@ -195,8 +225,8 @@ a { color: var(--info); }
   gap: var(--space-5);
 }
 
-.panel > :is(section, div):not(.panel):not(.detail),
-.detail > :is(section, div):not(.panel):not(.detail) {
+.panel > :is(section, div):not(.panel):not(.detail):not(.page-head),
+.detail > :is(section, div):not(.panel):not(.detail):not(.page-head) {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -238,12 +268,39 @@ h3 {
   text-transform: none;
 }
 
-/* Page-level title (route heading) — the document's h1. */
-.panel > h1 {
+/* Page-level title (route heading) — the document's h1.
+   PageHeader renders h1 as a child of .page-head; both forms keep the same
+   type scale and bottom rule so the visual contract does not change. */
+.panel > h1,
+.panel > .page-head h1 {
   font-size: 1.35rem;
   margin: 0;
   padding-bottom: var(--space-3);
   border-bottom: 1px solid var(--border);
+}
+
+.panel > .page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.panel > .page-head h1 {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.page-head-text { min-width: 0; }
+.page-head-text .muted { margin-top: var(--space-1); }
+.page-head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
 }
 
 /* ------------------------------------------------------------- tables */
@@ -251,6 +308,18 @@ h3 {
 /* antd Table: let the console font/color drive density instead of antd's own.
    Row hover and dead-row dimming are the only load-bearing table rules. */
 .ant-table { font-size: 0.875rem; }
+
+/* New console language: quiet uppercase column labels and pill-like tags. */
+.ant-table-thead > tr > th {
+  color: var(--muted-c);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.panel .ant-tag {
+  border-radius: 999px;
+  padding-inline: 0.5rem;
+}
 
 /* Single-line cell: long identifiers (device names) truncate with ellipsis
    instead of wrapping into a tall stack; the full value stays on hover. */
@@ -530,8 +599,10 @@ td code, .token-box code { border: none; background: transparent; }
 @media (max-width: 720px) {
   .app { padding: 0 var(--space-3) var(--space-6); }
   .topbar { margin: 0 calc(-1 * var(--space-3)) var(--space-4); padding: var(--space-3); }
-  .panel > :is(section, div):not(.panel):not(.detail),
-  .detail > :is(section, div):not(.panel):not(.detail) { padding: var(--space-4); }
+  .panel > :is(section, div):not(.panel):not(.detail):not(.page-head),
+  .detail > :is(section, div):not(.panel):not(.detail):not(.page-head) { padding: var(--space-4); }
+  .panel > .page-head { align-items: flex-start; }
+  .page-head-actions { width: 100%; }
 
   /* Wide tables scroll, never squeeze: antd squeezes columns at ~390px and
      wraps cell text into tall unreadable stacks. `max-content` keeps each
@@ -541,7 +612,15 @@ td code, .token-box code { border: none; background: transparent; }
 
   /* side nav becomes a horizontal strip on narrow screens */
   .shell { flex-direction: column; gap: var(--space-4); }
-  .sidenav { position: static; flex-direction: row; flex-wrap: wrap; min-width: 0; }
+  .sidenav {
+    position: static;
+    flex-direction: row;
+    flex-wrap: wrap;
+    min-width: 0;
+    gap: var(--space-2);
+  }
+  .nav-group { flex-direction: row; align-items: center; flex-wrap: wrap; gap: var(--space-1); }
+  .nav-group-label { display: none; }
   .network-picker { min-width: 0; flex: 1; }
   .topbar { flex-wrap: wrap; }
   .user { font-size: 0.8125rem; }
@@ -705,4 +784,279 @@ td code, .token-box code { border: none; background: transparent; }
   border: 1px solid var(--border);
   border-radius: var(--radius);
   overflow-x: auto;
+}
+
+/* ------------------------------------------------------------- dashboard */
+
+/* The generic panel rule would wrap every top-level section in a card. The
+   overview composes its own cards, so unwrap the direct children here. */
+.dashboard > :is(section, div):not(.panel):not(.detail) {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+}
+
+.dash-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.dash-head h1 {
+  font-size: 1.5rem;
+  margin-bottom: var(--space-1);
+}
+
+.dash-head p {
+  margin: 0;
+}
+
+.dash-head-actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+/* Health banner: severity is encoded by both a colored dot and text. */
+.health-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.health-banner > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.health-banner strong {
+  font-size: 0.9375rem;
+}
+
+.health-mark {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.health-good { border-left-color: var(--accent); }
+.health-good .health-mark { background: var(--accent); box-shadow: 0 0 10px rgb(var(--accent-rgb) / 0.5); }
+.health-warning { border-left-color: var(--warn); }
+.health-warning .health-mark { background: var(--warn); }
+.health-critical { border-left-color: var(--danger-strong); }
+.health-critical .health-mark { background: var(--danger-strong); }
+
+.dash-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(178px, 1fr));
+  gap: var(--space-3);
+}
+
+.kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-1);
+  color: var(--text);
+  text-decoration: none;
+  transition: border-color 120ms ease, transform 120ms ease;
+}
+
+.kpi-card:hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+
+.kpi-label { font-size: 0.8125rem; color: var(--muted-c); }
+.kpi-value { font-size: 1.65rem; font-weight: 700; line-height: 1.2; color: var(--text-strong); }
+.kpi-hint { font-size: 0.75rem; color: var(--muted-c); }
+.kpi-good .kpi-value { color: var(--accent-strong, var(--accent)); }
+.kpi-warn .kpi-value { color: var(--warn); }
+.kpi-bad .kpi-value { color: var(--danger); }
+
+.dash-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr);
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.dash-attention,
+.dash-snapshot {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--space-5);
+  box-shadow: var(--shadow-1);
+}
+
+.dash-attention h2,
+.dash-snapshot h2 { margin-bottom: var(--space-4); }
+
+.dash-empty { color: var(--muted-c); font-size: 0.875rem; }
+
+.attention-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.attention-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  border-radius: var(--radius-sm);
+}
+
+.severity-critical { border-left-color: var(--danger-strong); }
+.severity-warning { border-left-color: var(--warn); }
+.severity-info { border-left-color: var(--info); }
+
+.attention-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.severity-critical .attention-dot { background: var(--danger-strong); }
+.severity-warning .attention-dot { background: var(--warn); }
+.severity-info .attention-dot { background: var(--info); }
+
+.attention-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.attention-body strong { font-size: 0.875rem; }
+.attention-body .muted { font-size: 0.78rem; overflow-wrap: anywhere; }
+
+.attention-link { font-size: 0.8125rem; white-space: nowrap; }
+
+.dash-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin: 0 0 var(--space-5);
+}
+
+.dash-facts > div { display: flex; flex-direction: column; gap: 2px; }
+.dash-facts dt { font-size: 0.75rem; color: var(--muted-c); }
+.dash-facts dd { margin: 0; font-size: 0.9375rem; color: var(--text-strong); }
+
+.distribution { margin-top: var(--space-4); }
+
+.distribution-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.8125rem;
+  margin-bottom: var(--space-2);
+}
+
+.distribution-track {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface-2);
+}
+
+.distribution-seg { display: block; height: 100%; }
+.seg-good { background: var(--accent); }
+.seg-warn { background: var(--warn); }
+.seg-bad { background: var(--danger); }
+.seg-muted { background: var(--border-strong); }
+
+.distribution-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+  font-size: 0.75rem;
+  color: var(--muted-c);
+}
+
+.legend-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin-right: 4px;
+}
+
+.dash-shortcuts h2 { margin-bottom: var(--space-3); }
+
+.shortcut-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--space-3);
+}
+
+.shortcut-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.shortcut-card:hover { border-color: var(--accent); }
+.shortcut-card strong { font-size: 0.875rem; }
+.shortcut-card span { font-size: 0.75rem; }
+
+/* ------------------------------------------------------- fallback + ops */
+
+.not-found {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-6);
+}
+
+.ops-notice {
+  margin-top: var(--space-3);
+  padding: var(--space-3);
+  background: var(--surface-2);
+  border-radius: var(--radius-sm);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.ops-token-create {
+  display: flex;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+@media (max-width: 1024px) {
+  .dash-columns { grid-template-columns: 1fr; }
 }

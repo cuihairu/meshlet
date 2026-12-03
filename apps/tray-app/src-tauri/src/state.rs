@@ -64,7 +64,7 @@ pub(crate) fn icon_for_state(state: &str) -> (&'static str, &'static str) {
 // ── Settings window navigation (deep links, pure testable functions) ───────────────────────────────
 /// Whitelist of navigation targets accepted by `__gotoZone`: 4 tabs + the diagnostics anchor + the connection tab's Peers.
 const GOTO_ZONES: &[&str] = &[
-    "conn", "diag", "cmd", "gen", "routes", "ifaces", "wg", "peers",
+    "conn", "direct", "diag", "cmd", "gen", "routes", "ifaces", "wg", "peers",
 ];
 
 /// Navigation JS (testable): whitelist-validated; `zone` comes from menu/popup callers and is
@@ -99,10 +99,10 @@ pub(crate) fn is_tunnel_interface(name: &str) -> bool {
 }
 
 pub(crate) fn get_status() -> serde_json::Value {
-    // Matches the tray-host (apps/tray-host/src/main.rs:40-42) and installer
-    // (scripts/install.ps1 state dir) conventions: status is written to
-    // `%LOCALAPPDATA%/meshlet/state/tray/status.json`. Never hardcode the user
-    // dir in the frontend — a baked-in username would break when the user changes.
+    // Matches the installer state-dir convention (scripts/install.ps1): status
+    // is written to `%LOCALAPPDATA%/meshlet/state/tray/status.json`. Never
+    // hardcode the user dir in the frontend — a baked-in username would break
+    // when the user changes.
     let path = std::path::Path::new(&meshlet_state_dir())
         .join("tray")
         .join("status.json");

@@ -1,0 +1,453 @@
+/* ============================================================================
+   Console ↔ static preview pixel parity layer.
+
+   This file ports the measurements of docs/design/dashboard-preview.html onto
+   the real React console. It deliberately keeps every antd component intact —
+   Table, Form, Select, Input, Button, Tag and Tabs are restyled, not replaced.
+   Load-bearing class names and focus-ring rules in App.css stay untouched.
+
+   Numbers here mirror the preview one-for-one (prefers exact px/rem values,
+   with theme tokens supplying the same colors in both dark and light themes).
+   ========================================================================== */
+
+/* ------------------------------------------------------------------ shell */
+
+.app {
+  max-width: 1500px;
+  margin: 0 auto;
+  padding: 0 24px 40px;
+}
+
+.topbar {
+  margin: 0 -24px 24px;
+  padding: 12px 24px;
+}
+
+.shell {
+  gap: 24px;
+}
+
+.sidenav {
+  top: 76px;
+  gap: 18px;
+  min-width: 196px;
+}
+
+.nav-group {
+  gap: 4px;
+}
+
+.sidenav a {
+  gap: 10px;
+  padding: 8px 12px;
+}
+
+.nav-icon {
+  width: 18px;
+}
+
+/* -------------------------------------------------------------- page head */
+
+.panel > .page-head,
+.dash-head {
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.panel > .page-head h1,
+.dash-head h1 {
+  font-size: 1.5rem;
+  margin: 0 0 12px;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.panel > .page-head .muted,
+.dash-head .muted {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.page-head-text {
+  min-width: 0;
+}
+
+.page-head-actions,
+.dash-head-actions {
+  gap: 8px;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ----------------------------------------------------------------- cards */
+
+.panel,
+.detail {
+  gap: 24px;
+}
+
+.panel > :is(section, div):not(.panel):not(.detail):not(.page-head):not(.dash-head):not(.cols):not(.split):not(.stack):not(.ant-tabs),
+.detail > :is(section, div):not(.panel):not(.detail):not(.page-head):not(.dash-head):not(.cols):not(.split):not(.stack):not(.ant-tabs),
+.card,
+.cols > :is(section, div):not(.stack):not(.cols):not(.split),
+.split > :is(section, div):not(.stack):not(.cols):not(.split),
+.stack > :is(section, div):not(.stack):not(.cols):not(.split),
+.ant-tabs-tabpane > :is(section, div):not(.stack):not(.cols):not(.split) {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px;
+  box-shadow: var(--shadow-1);
+}
+
+/* Layout wrappers are transparent grids, never cards. */
+.panel > :is(.cols, .split, .stack, .ant-tabs),
+.detail > :is(.cols, .split, .stack, .ant-tabs),
+.cols > :is(.cols, .split, .stack),
+.split > :is(.cols, .split, .stack),
+.stack > :is(.cols, .split, .stack) {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+}
+
+.card h2 {
+  margin-bottom: 16px;
+}
+
+/* Preview's two-column rhythms. */
+.cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr);
+  gap: 24px;
+  align-items: start;
+  margin-bottom: 24px;
+}
+
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(280px, 1fr);
+  gap: 16px;
+  align-items: start;
+  margin-bottom: 20px;
+}
+
+.stack {
+  display: grid;
+  gap: 16px;
+  align-items: start;
+}
+
+/* --------------------------------------------------------------- callouts */
+
+.callout,
+.diag-suggestion {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  border-left-color: var(--info);
+  background: var(--surface-2);
+  border-radius: var(--radius-sm);
+  font-size: 0.8125rem;
+}
+
+.callout.warn {
+  border-left-color: var(--warn);
+}
+
+.callout.bad,
+.callout .error {
+  border-left-color: var(--danger-strong);
+}
+
+/* ------------------------------------------------------- antd Button parity */
+
+.panel .ant-btn,
+.card .ant-btn,
+.topbar .ant-btn {
+  height: auto !important;
+  min-height: 0;
+  padding: 7px 14px !important;
+  border-radius: 6px !important;
+  font-size: 0.875rem !important;
+  font-family: var(--font);
+  line-height: 1.6 !important;
+  box-shadow: none !important;
+}
+
+.panel .ant-btn-sm,
+.card .ant-btn-sm {
+  padding: 5px 10px !important;
+  font-size: 0.8125rem !important;
+}
+
+.panel .ant-btn-primary,
+.card .ant-btn-primary {
+  background: var(--accent) !important;
+  border-color: var(--accent) !important;
+  color: var(--on-accent) !important;
+  font-weight: 600 !important;
+}
+
+.panel .ant-btn-dangerous,
+.card .ant-btn-dangerous {
+  color: var(--danger) !important;
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--border)) !important;
+}
+
+/* -------------------------------------------------------- antd Table parity */
+
+.panel .ant-table-wrapper,
+.panel .ant-table,
+.panel .ant-table-container {
+  background: var(--surface) !important;
+}
+
+.panel .ant-table {
+  font-size: 0.8125rem !important;
+}
+
+.panel .ant-table-thead > tr > th {
+  padding: 10px 12px !important;
+  color: var(--muted-c) !important;
+  background: var(--surface) !important;
+  border-bottom: 1px solid var(--border) !important;
+  font-size: 0.72rem !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.04em !important;
+  text-transform: uppercase !important;
+  white-space: nowrap !important;
+}
+
+.panel .ant-table-thead > tr > th::before {
+  display: none !important;
+}
+
+.panel .ant-table-tbody > tr > td {
+  padding: 10px 12px !important;
+  border-bottom: 1px solid var(--border) !important;
+  vertical-align: middle !important;
+}
+
+.panel .ant-table-tbody > tr:last-child > td {
+  border-bottom: 0 !important;
+}
+
+.panel .ant-table-tbody > tr:hover > td {
+  background: rgb(255 255 255 / 0.025) !important;
+}
+
+.panel .ant-table-cell code {
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
+/* ---------------------------------------------------------- antd Tag parity */
+
+.panel .ant-tag,
+.card .ant-tag,
+.dash-snapshot .ant-tag {
+  margin: 0 !important;
+  padding: 2px 8px !important;
+  border: 1px solid var(--border-strong) !important;
+  border-radius: 999px !important;
+  background: transparent !important;
+  color: var(--muted-c) !important;
+  font-size: 0.72rem !important;
+  line-height: 1.45 !important;
+  white-space: nowrap !important;
+}
+
+.panel .ant-tag-success,
+.card .ant-tag-success,
+.dash-snapshot .ant-tag-success,
+.panel .ant-tag-green,
+.card .ant-tag-green {
+  color: var(--accent-strong) !important;
+  border-color: rgb(var(--accent-rgb) / 0.45) !important;
+  background: rgb(var(--accent-rgb) / 0.1) !important;
+}
+
+.panel .ant-tag-warning,
+.card .ant-tag-warning,
+.panel .ant-tag-orange,
+.card .ant-tag-orange {
+  color: var(--warn) !important;
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent) !important;
+  background: color-mix(in srgb, var(--warn) 10%, transparent) !important;
+}
+
+.panel .ant-tag-error,
+.card .ant-tag-error,
+.panel .ant-tag-red,
+.card .ant-tag-red {
+  color: var(--danger) !important;
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent) !important;
+  background: color-mix(in srgb, var(--danger) 10%, transparent) !important;
+}
+
+.panel .ant-tag-processing,
+.card .ant-tag-processing,
+.panel .ant-tag-blue,
+.card .ant-tag-blue {
+  color: var(--info) !important;
+  border-color: color-mix(in srgb, var(--info) 45%, transparent) !important;
+  background: color-mix(in srgb, var(--info) 10%, transparent) !important;
+}
+
+/* -------------------------------------------------------- antd Field parity */
+
+.panel .ant-input,
+.panel .ant-input-affix-wrapper,
+.panel .ant-select-selector,
+.topbar .ant-select-selector {
+  border: 1px solid var(--border-strong) !important;
+  border-radius: var(--radius-sm) !important;
+  background: var(--surface) !important;
+  color: var(--text) !important;
+  font-size: 0.8125rem !important;
+  font-family: var(--font);
+}
+
+.panel .ant-input,
+.panel .ant-input-affix-wrapper {
+  padding: 7px 11px !important;
+}
+
+.panel .ant-select-selector {
+  padding: 3px 11px !important;
+}
+
+.panel .ant-input::placeholder {
+  color: var(--muted-c);
+}
+
+/* -------------------------------------------------------- antd Tabs parity */
+
+.panel .ant-tabs-nav {
+  margin-bottom: 16px !important;
+}
+
+.panel .ant-tabs-nav::before {
+  border-bottom-color: var(--border) !important;
+}
+
+.panel .ant-tabs-tab {
+  padding: 8px 14px !important;
+  color: var(--muted-c) !important;
+  font-size: 0.875rem !important;
+}
+
+.panel .ant-tabs-tab-active .ant-tabs-tab-btn {
+  color: var(--accent) !important;
+  font-weight: 600 !important;
+}
+
+.panel .ant-tabs-ink-bar {
+  background: var(--accent) !important;
+}
+
+/* ------------------------------------------------------------ diagnostics */
+
+/* The preview shows the same checks as a grid of compact cards. The antd Tag
+   inside each item still carries the authoritative status. */
+.diag-list {
+  display: grid !important;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px !important;
+}
+
+.diag-list > li {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  border-left-color: var(--border-strong);
+  border-radius: var(--radius-sm);
+}
+
+.diag-list > li:has(.ant-tag-success) {
+  border-left-color: var(--accent);
+}
+
+.diag-list > li:has(.ant-tag-warning) {
+  border-left-color: var(--warn);
+}
+
+.diag-list > li:has(.ant-tag-error) {
+  border-left-color: var(--danger-strong);
+}
+
+.diag-list > li > .ant-tag {
+  margin-bottom: 2px;
+}
+
+.diag-list > li > strong {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.diag-list > li > .muted {
+  font-size: 0.75rem;
+}
+
+/* --------------------------------------------------------------- topology */
+
+.topo-canvas {
+  background: radial-gradient(
+      circle at 50% 50%,
+      rgb(var(--accent-rgb) / 0.05),
+      transparent 62%
+    ),
+    var(--surface-2);
+  border-radius: var(--radius-sm);
+}
+
+/* ------------------------------------------------------------ responsive */
+
+@media (max-width: 1000px) {
+  .cols,
+  .split {
+    grid-template-columns: 1fr;
+  }
+
+  .sidenav {
+    position: static;
+  }
+}
+
+@media (max-width: 720px) {
+  .app {
+    padding: 0 var(--space-3) var(--space-6);
+  }
+
+  .topbar {
+    margin: 0 calc(-1 * var(--space-3)) var(--space-4);
+    padding: var(--space-3);
+  }
+
+  /* Restore WCAG touch targets after the compact desktop button sizing. */
+  .panel .ant-btn,
+  .card .ant-btn,
+  .topbar .ant-btn,
+  .panel .ant-btn-sm,
+  .card .ant-btn-sm {
+    min-height: 44px;
+    padding-inline: var(--space-4) !important;
+  }
+}

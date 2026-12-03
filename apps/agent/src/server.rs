@@ -17,6 +17,31 @@
 
 use meshlet_domain::{DataplaneEvidence, PeerEndpoints};
 use meshlet_network::DevicePlan;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+/// Shared control-plane HTTP client.
+///
+/// The global `ureq::get` / `ureq::post` helpers create a fresh agent per call
+/// with a 30s default timeout, and may inherit proxy settings from the
+/// environment. Every control-plane request here (plan / heartbeat / tasks /
+/// publish health) talks to the same hub, so route them through one explicitly
+/// configured agent:
+/// - `try_proxy_from_env(false)`: never let a stray HTTP(S)_PROXY in a service
+///   environment silently reroute agent → hub traffic (defensive: a proxy stall
+///   would surface as the same connect-timeout symptom as `os error 10060`);
+/// - bounded connect / total timeouts: a dead endpoint fails in seconds and
+///   the caller's retry/backoff actually gets a chance, instead of hanging.
+pub(crate) fn http_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .try_proxy_from_env(false)
+            .timeout_connect(Duration::from_secs(5))
+            .timeout(Duration::from_secs(15))
+            .build()
+    })
+}
 
 /// Fetch this device's desired dataplane plan.
 pub fn fetch_plan(server_url: &str, token: &str) -> Result<DevicePlan, String> {
@@ -24,7 +49,9 @@ pub fn fetch_plan(server_url: &str, token: &str) -> Result<DevicePlan, String> {
         "{}/api/v1/agent/device/desired",
         server_url.trim_end_matches('/')
     );
-    let req = ureq::get(&url).set("authorization", &format!("Bearer {token}"));
+    let req = http_agent()
+        .get(&url)
+        .set("authorization", &format!("Bearer {token}"));
     let body = read(req.call())?;
     // The server contract is a structured configuration object. A parse failure must be reported
     // explicitly - never swallowed, and never substituted with an "empty plan" (an empty plan would wipe the existing tunnel configuration).
@@ -42,7 +69,9 @@ pub fn fetch_peer_endpoints(server_url: &str, token: &str) -> Result<Vec<PeerEnd
         "{}/api/v1/agent/device/peers/endpoints",
         server_url.trim_end_matches('/')
     );
-    let req = ureq::get(&url).set("authorization", &format!("Bearer {token}"));
+    let req = http_agent()
+        .get(&url)
+        .set("authorization", &format!("Bearer {token}"));
     let body = read(req.call())?;
     serde_json::from_str(&body).map_err(|e| format!("parse the peer endpoints: {e}"))
 }
@@ -95,7 +124,8 @@ pub fn register_device(
         "platform": platform,
     })
     .to_string();
-    let req = ureq::post(&url)
+    let req = http_agent()
+        .post(&url)
         .set("content-type", "application/json")
         .send(payload.as_bytes());
     let body = read(req)?;
@@ -111,13 +141,14 @@ pub fn report_apply(
 ) -> Result<(), String> {
     let payload = serde_json::json!({"desired_revision": plan.desired_revision, "plan_hash": plan.desired_config_hash, "error": error}).to_string();
     read(
-        ureq::post(&format!(
-            "{}/api/v1/agent/device/applied",
-            server_url.trim_end_matches('/')
-        ))
-        .set("authorization", &format!("Bearer {token}"))
-        .set("content-type", "application/json")
-        .send(payload.as_bytes()),
+        http_agent()
+            .post(&format!(
+                "{}/api/v1/agent/device/applied",
+                server_url.trim_end_matches('/')
+            ))
+            .set("authorization", &format!("Bearer {token}"))
+            .set("content-type", "application/json")
+            .send(payload.as_bytes()),
     )
     .map(|_| ())
 }
@@ -149,7 +180,8 @@ pub fn heartbeat(
         "hostname": hostname,
     })
     .to_string();
-    let req = ureq::post(&url)
+    let req = http_agent()
+        .post(&url)
         .set("authorization", &format!("Bearer {token}"))
         .set("content-type", "application/json")
         .send(payload.as_bytes());
@@ -169,7 +201,8 @@ pub fn report_publish_health(
     );
     let payload = serde_json::json!({ "reports": reports }).to_string();
     read(
-        ureq::post(&url)
+        http_agent()
+            .post(&url)
             .set("authorization", &format!("Bearer {token}"))
             .set("content-type", "application/json")
             .send(payload.as_bytes()),
@@ -244,6 +277,16 @@ mod tests {
         assert_eq!(truncate("short", 10), "short");
         let long = "x".repeat(30);
         assert_eq!(truncate(&long, 10).chars().count(), 11); // 10 + ellipsis
+    }
+
+    #[test]
+    fn http_agent_is_a_single_reused_instance() {
+        let a = http_agent();
+        let b = http_agent();
+        assert!(
+            std::ptr::eq(a, b),
+            "all control-plane requests must share one configured agent"
+        );
     }
 
     #[test]

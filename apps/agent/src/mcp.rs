@@ -394,7 +394,7 @@ impl McpHandler {
 }
 
 /// Read a single **top-level** key from `{state_dir}/../<file>` (`agent.toml` / legacy `config.toml`),
-/// same logic as tray-host `config_value`: keys inside sections are always skipped — section
+/// only top-level keys are read: keys inside sections are always skipped — section
 /// config is never mistaken for node info.
 fn read_config_top(state_dir: &Path) -> serde_json::Value {
     let parent = state_dir.parent().unwrap_or(Path::new("."));

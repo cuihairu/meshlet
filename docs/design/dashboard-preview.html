@@ -1,0 +1,783 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>meshlet · 控制台完整设计预览</title>
+<style>
+  :root {
+    --bg: #0f172a; --surface: #1e293b; --surface-2: #272f42;
+    --border: #334155; --border-strong: #475569;
+    --text: #e2e8f0; --text-strong: #f8fafc; --muted: #94a3b8;
+    --accent: #22c55e; --accent-rgb: 34 197 94; --accent-strong: #4ade80;
+    --info: #60a5fa; --warn: #f59e0b; --danger: #f87171; --danger-strong: #ef4444;
+    --radius: 8px; --radius-sm: 6px;
+    --shadow: 0 1px 2px rgb(0 0 0 / .4);
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; background: radial-gradient(1200px 400px at 80% -10%, rgb(var(--accent-rgb) / .04), transparent 60%), var(--bg);
+    color: var(--text); font-family: "Fira Sans", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 16px; line-height: 1.6; -webkit-font-smoothing: antialiased;
+  }
+  h1,h2,h3 { color: var(--text-strong); margin: 0 0 12px; line-height: 1.25; }
+  h1 { font-size: 1.5rem; }
+  h2 { font-size: 1.05rem; display: flex; align-items: center; gap: 8px; }
+  h2::before { content:''; width:3px; height:1em; border-radius:2px; background:var(--accent); flex:none; }
+  h3 { font-size:.9375rem; }
+  code { font-family: ui-monospace, Consolas, monospace; font-size:.82em; padding:.1em .45em; border-radius:4px; background:var(--bg); border:1px solid var(--border); }
+  .muted { color: var(--muted); font-size:.875rem; }
+
+  /* top bar */
+  .topbar { position: sticky; top:0; z-index:10; display:flex; align-items:center; gap:16px;
+    margin:0 -24px 24px; padding:12px 24px; background: color-mix(in srgb, var(--surface) 82%, transparent);
+    backdrop-filter: blur(10px); border-bottom:1px solid var(--border); }
+  .brand { display:inline-flex; align-items:center; gap:8px; font-weight:700; color:var(--text-strong); text-decoration:none; }
+  .brand svg { color:var(--text-strong); }
+  .picker { min-width:200px; padding:7px 12px; border:1px solid var(--border-strong); border-radius:var(--radius-sm);
+    background:var(--surface); color:var(--text); font-size:.875rem; }
+  .top-right { margin-left:auto; display:flex; align-items:center; gap:12px; color:var(--muted); font-size:.875rem; }
+  .icon-btn { width:30px; height:30px; display:grid; place-items:center; border:1px solid var(--border);
+    border-radius:6px; color:var(--muted); }
+
+  /* shell + nav */
+  .shell { display:flex; gap:24px; align-items:flex-start; max-width:1500px; margin:0 auto; padding:0 24px 40px; }
+  .sidenav { position:sticky; top:76px; display:flex; flex-direction:column; gap:18px; min-width:196px; flex:none; }
+  .nav-group { display:flex; flex-direction:column; gap:4px; }
+  .nav-label { padding:0 12px; color:var(--muted); font-size:.6875rem; font-weight:600; letter-spacing:.08em; text-transform:uppercase; }
+  .nav-link { display:flex; align-items:center; gap:10px; padding:8px 12px; border-radius:var(--radius-sm);
+    color:var(--muted); text-decoration:none; font-size:.875rem; cursor:pointer; }
+  .nav-link:hover { background:var(--surface); color:var(--text); }
+  .nav-link.active { background:rgb(var(--accent-rgb) / .12); color:var(--accent); font-weight:600; }
+  .nav-link .ico { width:18px; height:18px; flex:none; }
+  .page { flex:1; min-width:0; }
+  .page-head { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; flex-wrap:wrap; margin-bottom:18px; }
+  .page-head p { margin:0; }
+  .actions { display:flex; gap:8px; flex-wrap:wrap; }
+  .btn { padding:7px 14px; border-radius:6px; border:1px solid var(--border-strong); background:var(--surface);
+    color:var(--text); font-size:.875rem; cursor:pointer; font-family:inherit; }
+  .btn:hover { border-color:var(--accent); }
+  .btn.primary { background:var(--accent); border-color:var(--accent); color:#0f172a; font-weight:600; }
+  .btn.danger { color:var(--danger); border-color: color-mix(in srgb, var(--danger) 50%, var(--border)); }
+
+  /* shared surfaces */
+  .card { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:20px; box-shadow:var(--shadow); }
+  .card h2 { margin-bottom:16px; }
+  .cols { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(280px,1fr); gap:24px; align-items:start; margin-bottom:24px; }
+  .split { display:grid; grid-template-columns:minmax(0,1.5fr) minmax(280px,1fr); gap:16px; align-items:start; margin-bottom:20px; }
+  .stack { display:flex; flex-direction:column; gap:16px; }
+  .callout { padding:12px 14px; border:1px solid var(--border); border-left-width:3px; border-left-color:var(--info);
+    background:var(--surface-2); border-radius:var(--radius-sm); font-size:.8125rem; }
+  .callout.warn { border-left-color:var(--warn); }
+  .callout.bad { border-left-color:var(--danger-strong); }
+
+  /* overview */
+  .health { display:flex; align-items:center; gap:14px; padding:16px; border:1px solid var(--border);
+    border-left-width:3px; border-left-color:var(--warn); border-radius:var(--radius); background:var(--surface); margin-bottom:18px; }
+  .health-dot { width:10px; height:10px; border-radius:50%; background:var(--warn); flex:none; }
+  .health div { display:flex; flex-direction:column; gap:2px; }
+  .health strong { font-size:.9375rem; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(178px,1fr)); gap:12px; margin-bottom:24px; }
+  .kpi { display:flex; flex-direction:column; gap:4px; padding:16px; background:var(--surface);
+    border:1px solid var(--border); border-radius:var(--radius); box-shadow:var(--shadow); text-decoration:none; color:var(--text); cursor:pointer; }
+  .kpi:hover { border-color:var(--accent); }
+  .kpi-label { font-size:.8125rem; color:var(--muted); }
+  .kpi-value { font-size:1.65rem; font-weight:700; line-height:1.2; color:var(--text-strong); }
+  .kpi.good .kpi-value { color:var(--accent-strong); }
+  .kpi.warn .kpi-value { color:var(--warn); }
+  .kpi.bad .kpi-value { color:var(--danger); }
+  .kpi-hint { font-size:.75rem; color:var(--muted); }
+  .todo { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:8px; }
+  .todo li { display:flex; align-items:center; gap:12px; padding:12px; background:var(--surface-2);
+    border:1px solid var(--border); border-left-width:3px; border-radius:var(--radius-sm); }
+  .todo li.crit { border-left-color:var(--danger-strong); }
+  .todo li.warn { border-left-color:var(--warn); }
+  .todo li.info { border-left-color:var(--info); }
+  .todo .dot { width:8px; height:8px; border-radius:50%; flex:none; }
+  .todo .crit .dot { background:var(--danger-strong); }
+  .todo .warn .dot { background:var(--warn); }
+  .todo .info .dot { background:var(--info); }
+  .todo .body { display:flex; flex-direction:column; gap:2px; flex:1; min-width:0; }
+  .todo .body strong { font-size:.875rem; }
+  .todo .body span { font-size:.78rem; color:var(--muted); }
+  .todo a { font-size:.8125rem; color:var(--info); white-space:nowrap; cursor:pointer; }
+  .facts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:0 0 20px; }
+  .facts div { display:flex; flex-direction:column; gap:2px; }
+  .facts dt { font-size:.75rem; color:var(--muted); }
+  .facts dd { margin:0; font-size:.9375rem; color:var(--text-strong); }
+  .tag { display:inline-block; font-size:.75rem; padding:0 8px; border-radius:999px; border:1px solid var(--warn); color:var(--warn); }
+  .dist { margin-top:16px; }
+  .dist-head { display:flex; justify-content:space-between; font-size:.8125rem; margin-bottom:8px; }
+  .track { display:flex; gap:2px; height:8px; border-radius:999px; overflow:hidden; background:var(--surface-2); }
+  .seg { height:100%; }
+  .seg.good { background:var(--accent); } .seg.warn { background:var(--warn); }
+  .seg.bad { background:var(--danger); } .seg.muted { background:var(--border-strong); }
+  .legend { display:flex; flex-wrap:wrap; gap:12px; margin-top:8px; font-size:.75rem; color:var(--muted); }
+  .legend i { display:inline-block; width:8px; height:8px; border-radius:2px; margin-right:4px; }
+  .shortcut-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; }
+  .shortcut { display:flex; flex-direction:column; gap:2px; padding:12px 16px; background:var(--surface);
+    border:1px solid var(--border); border-radius:var(--radius-sm); text-decoration:none; color:var(--text); cursor:pointer; }
+  .shortcut:hover { border-color:var(--accent); }
+  .shortcut strong { font-size:.875rem; }
+  .shortcut span { font-size:.75rem; color:var(--muted); }
+
+  /* tables, tabs, badges, forms */
+  .table-wrap { overflow-x:auto; }
+  table.grid { width:100%; border-collapse:collapse; font-size:.8125rem; }
+  table.grid th, table.grid td { padding:10px 12px; border-bottom:1px solid var(--border); text-align:left; vertical-align:middle; }
+  table.grid th { color:var(--muted); font-weight:600; font-size:.72rem; letter-spacing:.04em; text-transform:uppercase; white-space:nowrap; }
+  table.grid tr:last-child td { border-bottom:0; }
+  table.grid tbody tr:hover td { background:rgb(255 255 255 / .025); }
+  .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:.72rem; border:1px solid var(--border-strong);
+    color:var(--muted); white-space:nowrap; }
+  .badge.ok { color:var(--accent-strong); border-color:rgb(var(--accent-rgb) / .45); background:rgb(var(--accent-rgb) / .1); }
+  .badge.warn { color:var(--warn); border-color:rgb(245 158 11 / .45); background:rgb(245 158 11 / .1); }
+  .badge.bad { color:var(--danger); border-color:rgb(248 113 113 / .45); background:rgb(248 113 113 / .1); }
+  .badge.info { color:var(--info); border-color:rgb(96 165 250 / .45); background:rgb(96 165 250 / .1); }
+  .toolbar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:14px; }
+  .field, input.search { padding:7px 11px; border:1px solid var(--border-strong); border-radius:var(--radius-sm);
+    background:var(--surface); color:var(--text); font-size:.8125rem; font-family:inherit; }
+  input.search { min-width:200px; }
+  .tabs { display:flex; gap:4px; border-bottom:1px solid var(--border); margin-bottom:16px; flex-wrap:wrap; }
+  .tab { padding:8px 14px; border:0; background:transparent; color:var(--muted); font-size:.875rem;
+    cursor:pointer; font-family:inherit; border-bottom:2px solid transparent; }
+  .tab.active { color:var(--accent); border-bottom-color:var(--accent); font-weight:600; }
+  .code-block { padding:12px; background:var(--bg); border:1px solid var(--border); border-radius:var(--radius-sm);
+    font-family:ui-monospace,Consolas,monospace; font-size:.8125rem; word-break:break-all; }
+  .list { display:flex; flex-direction:column; gap:6px; }
+  .list-item { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 12px;
+    border:1px solid var(--border); border-radius:var(--radius-sm); background:var(--surface-2); cursor:pointer; }
+  .list-item.active { border-color:var(--accent); background:rgb(var(--accent-rgb) / .08); }
+  .list-item strong { font-size:.875rem; }
+  .list-item span { font-size:.75rem; color:var(--muted); }
+  .timeline { display:flex; flex-direction:column; gap:0; margin:0; padding:0; list-style:none; }
+  .timeline li { display:grid; grid-template-columns:12px 1fr; gap:10px; padding-bottom:14px; }
+  .timeline li::before { content:''; width:8px; height:8px; margin-top:6px; border-radius:50%; background:var(--border-strong); }
+  .timeline li.current::before { background:var(--accent); box-shadow:0 0 0 3px rgb(var(--accent-rgb) / .15); }
+  .timeline li.failed::before { background:var(--danger); }
+  .timeline .rev { font-size:.875rem; font-weight:600; }
+  .timeline .rev small { font-weight:400; color:var(--muted); margin-left:8px; }
+
+  /* topology */
+  .topo { position:relative; height:360px; background:radial-gradient(circle at 50% 50%, rgb(var(--accent-rgb) / .05), transparent 62%), var(--surface-2);
+    border:1px solid var(--border); border-radius:var(--radius-sm); overflow:hidden; }
+  .topo svg { width:100%; height:100%; display:block; }
+  .link-direct { stroke:var(--accent); stroke-width:1.8; opacity:.75; }
+  .link-relay { stroke:var(--warn); stroke-width:1.8; stroke-dasharray:5 4; opacity:.8; }
+  .link-off { stroke:var(--border-strong); stroke-width:1.5; stroke-dasharray:3 4; }
+  .node-hub { fill:var(--accent); stroke:#0f172a; stroke-width:3; }
+  .node-peer { fill:var(--surface); stroke:var(--accent); stroke-width:2.5; }
+  .node-warn { fill:var(--surface); stroke:var(--warn); stroke-width:2.5; }
+  .node-off { fill:var(--surface); stroke:var(--border-strong); stroke-width:2.5; }
+  .topo text { fill:var(--text); font-size:12px; font-family:inherit; }
+  .topo .sub { fill:var(--muted); font-size:10px; }
+
+  /* diagnostics */
+  .check-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:10px; }
+  .check { display:flex; gap:10px; align-items:flex-start; padding:12px; background:var(--surface-2);
+    border:1px solid var(--border); border-left-width:3px; border-radius:var(--radius-sm); }
+  .check.ok { border-left-color:var(--accent); }
+  .check.warn { border-left-color:var(--warn); }
+  .check.bad { border-left-color:var(--danger-strong); }
+  .check .mark { width:18px; height:18px; flex:none; display:grid; place-items:center; border-radius:50%;
+    font-size:.7rem; font-weight:700; color:#0f172a; background:var(--accent); }
+  .check.warn .mark { background:var(--warn); } .check.bad .mark { background:var(--danger); }
+  .check .name { font-size:.82rem; font-weight:600; color:var(--text-strong); }
+  .check .desc { font-size:.75rem; color:var(--muted); }
+  .summary-strip { display:flex; flex-wrap:wrap; gap:18px; align-items:center; margin-bottom:16px; }
+  .summary-strip .stat { display:flex; flex-direction:column; }
+  .summary-strip .stat b { font-size:1.25rem; color:var(--text-strong); }
+  .summary-strip .stat span { font-size:.75rem; color:var(--muted); }
+
+  .preview-note { max-width:1500px; margin:0 auto; padding:0 24px 32px; color:var(--muted); font-size:.75rem; }
+  @media (max-width: 1000px) { .cols, .split { grid-template-columns:1fr; } .sidenav { position:static; } }
+</style>
+</head>
+<body>
+
+<svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0" aria-hidden="true">
+  <symbol id="i-overview" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+  <symbol id="i-topology" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><circle cx="4" cy="5" r="2"/><circle cx="20" cy="6" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M9.5 10 5.5 6.5M14.5 10 18.5 7M10 14.5 6.5 17.5M14 14.5 17.5 17.5"/></symbol>
+  <symbol id="i-diagnostics" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2-6 4 12 2-6h6"/></symbol>
+  <symbol id="i-devices" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
+  <symbol id="i-access" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M16 5a3 3 0 0 1 0 6M18 14c1.8.9 3 2.7 3 5"/></symbol>
+  <symbol id="i-networks" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="4" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="M12 6v6M12 12 6 16M12 12l6 4"/></symbol>
+  <symbol id="i-forwards" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h14l-3-3M20 16H6l3 3"/></symbol>
+  <symbol id="i-publish" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3c3 2 5 5.5 5 9l-5 4-5-4c0-3.5 2-7 5-9Z"/><path d="M9 16v3l3 2 3-2v-3"/></symbol>
+  <symbol id="i-audit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="14" height="16" rx="2"/><path d="M7 9h6M7 13h6M7 17h3"/><circle cx="18" cy="16" r="3"/><path d="m20.2 18.2 1.8 1.8"/></symbol>
+  <symbol id="i-operations" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1-2.2 2.2-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21h-3.1v-.2a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1L4.5 17l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3v-3.1h.2a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8L4.5 7.9 6.7 5.7l.1.1a1.6 1.6 0 0 0 1.8.3 1.6 1.6 0 0 0 1-1.5V4h3.1v.2a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1 2.2 2.2-.1.1a1.6 1.6 0 0 0-.3 1.8 1.6 1.6 0 0 0 1.5 1H21v3.1h-.2a1.6 1.6 0 0 0-1.4 1Z"/></symbol>
+</svg>
+
+<header class="topbar">
+  <a class="brand" href="#" data-goto="overview">
+    <svg width="26" height="26" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+      <path d="M16 3 L27 9.5 V22.5 L16 29 L5 22.5 V9.5 Z" stroke="#C97B2E" stroke-width="2.6" stroke-linejoin="round"/>
+      <path d="M16 16 L16 8 M16 16 L9 20 M16 16 L23 20" stroke="#C97B2E" stroke-width="1.6" stroke-linecap="round" opacity="0.85"/>
+      <circle cx="16" cy="16" r="3" fill="#0F6E56"/>
+    </svg>
+    <span>meshlet</span>
+  </a>
+  <div class="picker">生产网络 (10.240.0.0/16) ▾</div>
+  <div class="top-right"><span class="icon-btn">中</span><span class="icon-btn">☾</span><span>admin@example.com</span><span>退出登录</span></div>
+</header>
+
+<div class="shell">
+  <nav class="sidenav" aria-label="控制台导航">
+    <div class="nav-group">
+      <span class="nav-label">总览</span>
+      <a class="nav-link active" data-view="overview"><svg class="ico"><use href="#i-overview"/></svg>总览</a>
+    </div>
+    <div class="nav-group">
+      <span class="nav-label">监控</span>
+      <a class="nav-link" data-view="topology"><svg class="ico"><use href="#i-topology"/></svg>拓扑</a>
+      <a class="nav-link" data-view="diagnostics"><svg class="ico"><use href="#i-diagnostics"/></svg>诊断</a>
+    </div>
+    <div class="nav-group">
+      <span class="nav-label">设备与接入</span>
+      <a class="nav-link" data-view="devices"><svg class="ico"><use href="#i-devices"/></svg>设备</a>
+      <a class="nav-link" data-view="access"><svg class="ico"><use href="#i-access"/></svg>准入</a>
+    </div>
+    <div class="nav-group">
+      <span class="nav-label">网络与服务</span>
+      <a class="nav-link" data-view="networks"><svg class="ico"><use href="#i-networks"/></svg>网络</a>
+      <a class="nav-link" data-view="forwards"><svg class="ico"><use href="#i-forwards"/></svg>转发</a>
+      <a class="nav-link" data-view="publish"><svg class="ico"><use href="#i-publish"/></svg>服务发布</a>
+    </div>
+    <div class="nav-group">
+      <span class="nav-label">运维</span>
+      <a class="nav-link" data-view="audit"><svg class="ico"><use href="#i-audit"/></svg>审计日志</a>
+      <a class="nav-link" data-view="operations"><svg class="ico"><use href="#i-operations"/></svg>运维</a>
+    </div>
+  </nav>
+
+  <main class="page">
+
+  <!-- ============ 总览 ============ -->
+  <section class="view" data-view="overview">
+    <div class="page-head">
+      <div><h1>总览</h1><p class="muted">生产网络 · <code>10.240.0.0/16</code></p></div>
+      <div class="actions"><button class="btn" data-refresh>刷新</button><button class="btn primary" data-check>运行检查</button></div>
+    </div>
+    <div class="health" role="status">
+      <span class="health-dot"></span>
+      <div><strong>需要关注</strong><span class="muted">6/8 台设备在线 · 2 台待审批 · 5 项待处理</span></div>
+    </div>
+    <section class="kpis" aria-label="网络概览">
+      <a class="kpi good" data-goto="devices"><span class="kpi-label">在线设备</span><span class="kpi-value">6 / 8</span><span class="kpi-hint">1 离线 · 1 仅隧道</span></a>
+      <a class="kpi warn" data-goto="access"><span class="kpi-label">待审批</span><span class="kpi-value">2</span><span class="kpi-hint">排队等待批准的设备</span></a>
+      <a class="kpi warn" data-goto="networks"><span class="kpi-label">配置修订</span><span class="kpi-value">#17</span><span class="kpi-hint">中枢：applying</span></a>
+      <a class="kpi" data-goto="topology"><span class="kpi-label">直连设备</span><span class="kpi-value">5 / 8</span><span class="kpi-hint">已上报建立直连链路</span></a>
+      <a class="kpi good" data-goto="diagnostics"><span class="kpi-label">检查通过</span><span class="kpi-value">11/13</span><span class="kpi-hint">有效检查覆盖率 92%</span></a>
+      <a class="kpi bad" data-goto="publish"><span class="kpi-label">健康探针</span><span class="kpi-value">3</span><span class="kpi-hint">1 不可达 · 共 4 项</span></a>
+    </section>
+    <div class="cols">
+      <section class="card">
+        <h2>待处理事项</h2>
+        <ul class="todo">
+          <li class="crit"><span class="dot"></span><div class="body"><strong>最近修订应用失败</strong><span>hub plan: kernel drift — 请回滚或记录一条修正后的变更。</span></div><a data-goto="networks">打开</a></li>
+          <li class="warn"><span class="dot"></span><div class="body"><strong>2 台设备待审批</strong><span>批准后将分配 overlay 地址。</span></div><a data-goto="access">打开</a></li>
+          <li class="warn"><span class="dot"></span><div class="body"><strong>1 台设备回执未到</strong><span>设备尚未确认期望计划。</span></div><a data-goto="devices">打开</a></li>
+          <li class="crit"><span class="dot"></span><div class="body"><strong>1 项健康检查失败</strong><span>nat_rules_effective · alias_prefix_conflict</span></div><a data-goto="diagnostics">打开</a></li>
+          <li class="crit"><span class="dot"></span><div class="body"><strong>1 个健康探针不可达</strong><span>设备上报了失败的探针结果。</span></div><a data-goto="publish">打开</a></li>
+        </ul>
+      </section>
+      <section class="card">
+        <h2>当前网络</h2>
+        <dl class="facts">
+          <div><dt>网络数</dt><dd>3</dd></div><div><dt>修订</dt><dd>#17</dd></div>
+          <div><dt>中枢应用</dt><dd><span class="tag">applying</span></dd></div><div><dt>上次检查</dt><dd>12/3 11:32:08</dd></div>
+        </dl>
+        <div class="dist">
+          <div class="dist-head"><span>设备状态</span><span class="muted">8</span></div>
+          <div class="track"><span class="seg good" style="width:75%"></span><span class="seg warn" style="width:12.5%"></span><span class="seg bad" style="width:12.5%"></span></div>
+          <div class="legend"><span><i style="background:var(--accent)"></i>在线 6</span><span><i style="background:var(--warn)"></i>仅隧道 1</span><span><i style="background:var(--danger)"></i>离线 1</span></div>
+        </div>
+        <div class="dist">
+          <div class="dist-head"><span>检查结果</span><span class="muted">13</span></div>
+          <div class="track"><span class="seg good" style="width:84.6%"></span><span class="seg bad" style="width:7.7%"></span><span class="seg warn" style="width:7.7%"></span></div>
+          <div class="legend"><span><i style="background:var(--accent)"></i>通过 11</span><span><i style="background:var(--danger)"></i>失败 1</span><span><i style="background:var(--warn)"></i>警告 1</span></div>
+        </div>
+      </section>
+    </div>
+    <section class="card shortcuts">
+      <h2>快捷入口</h2>
+      <div class="shortcut-grid">
+        <a class="shortcut" data-goto="networks"><strong>网络</strong><span>路由与修订</span></a>
+        <a class="shortcut" data-goto="access"><strong>准入</strong><span>审批与邀请设备</span></a>
+        <a class="shortcut" data-goto="devices"><strong>设备</strong><span>在线状态、别名与任务</span></a>
+        <a class="shortcut" data-goto="publish"><strong>服务发布</strong><span>端口、HTTP、DNS、探针</span></a>
+        <a class="shortcut" data-goto="topology"><strong>拓扑</strong><span>P2P 直连与中继路径</span></a>
+        <a class="shortcut" data-goto="diagnostics"><strong>诊断</strong><span>13 项检查与快照</span></a>
+      </div>
+    </section>
+  </section>
+
+  <!-- ============ 拓扑 ============ -->
+  <section class="view" data-view="topology" hidden>
+    <div class="page-head">
+      <div><h1>拓扑</h1><p class="muted">直连链路与中继路径 · <code>10.240.0.0/16</code></p></div>
+      <div class="actions"><button class="btn" data-refresh>刷新</button><button class="btn" data-demo="已重新布局（示意）">重新布局</button><button class="btn primary" data-goto="diagnostics">运行诊断</button></div>
+    </div>
+    <div class="split">
+      <section class="card">
+        <div class="toolbar"><h2 style="margin:0">网络路径</h2><span class="muted">实线=P2P 直连 · 虚线=中继 · 灰色=离线</span></div>
+        <div class="topo">
+          <svg viewBox="0 0 600 360" role="img" aria-label="网络拓扑图">
+            <line class="link-direct" x1="300" y1="180" x2="120" y2="80"/>
+            <line class="link-direct" x1="300" y1="180" x2="480" y2="95"/>
+            <line class="link-direct" x1="300" y1="180" x2="135" y2="285"/>
+            <line class="link-relay" x1="300" y1="180" x2="470" y2="280"/>
+            <line class="link-off" x1="300" y1="180" x2="300" y2="45"/>
+            <circle class="node-hub" cx="300" cy="180" r="22"/>
+            <text x="300" y="184" text-anchor="middle" fill="#0f172a" font-size="11" font-weight="700">HUB</text>
+            <circle class="node-peer" cx="120" cy="80" r="13"/><text x="120" y="60" text-anchor="middle">node-a</text><text class="sub" x="120" y="105" text-anchor="middle">10.240.1.2 · 12ms</text>
+            <circle class="node-peer" cx="480" cy="95" r="13"/><text x="480" y="75" text-anchor="middle">node-b</text><text class="sub" x="480" y="120" text-anchor="middle">10.240.1.3 · 18ms</text>
+            <circle class="node-peer" cx="135" cy="285" r="13"/><text x="135" y="265" text-anchor="middle">node-c</text><text class="sub" x="135" y="310" text-anchor="middle">10.240.2.4 · 24ms</text>
+            <circle class="node-warn" cx="470" cy="280" r="13"/><text x="470" y="260" text-anchor="middle">node-d</text><text class="sub" x="470" y="305" text-anchor="middle">10.240.2.5 · 中继</text>
+            <circle class="node-off" cx="300" cy="45" r="13"/><text x="300" y="25" text-anchor="middle">node-e</text><text class="sub" x="300" y="70" text-anchor="middle">离线</text>
+          </svg>
+        </div>
+      </section>
+      <div class="stack">
+        <section class="card">
+          <h2>直连链路</h2>
+          <table class="grid">
+            <tbody>
+              <tr><td><strong>node-a</strong><br><span class="muted">10.240.1.2</span></td><td><span class="badge ok">12 ms</span></td></tr>
+              <tr><td><strong>node-b</strong><br><span class="muted">10.240.1.3</span></td><td><span class="badge ok">18 ms</span></td></tr>
+              <tr><td><strong>node-c</strong><br><span class="muted">10.240.2.4</span></td><td><span class="badge ok">24 ms</span></td></tr>
+              <tr><td><strong>node-d</strong><br><span class="muted">10.240.2.5</span></td><td><span class="badge warn">仅中继</span></td></tr>
+            </tbody>
+          </table>
+        </section>
+        <section class="card">
+          <h2>路径详情</h2>
+          <dl class="facts" style="margin-bottom:8px">
+            <div><dt>选中链路</dt><dd>node-a ↔ node-c</dd></div>
+            <div><dt>类型</dt><dd>P2P 直连</dd></div>
+            <div><dt>RTT</dt><dd>31 ms</dd></div>
+            <div><dt>最近握手</dt><dd>42 秒前</dd></div>
+          </dl>
+          <div class="callout">端点已收敛，未经过中心中继。若 RTT 持续升高，可在诊断页重跑链路检查。</div>
+        </section>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 诊断 ============ -->
+  <section class="view" data-view="diagnostics" hidden>
+    <div class="page-head">
+      <div><h1>诊断</h1><p class="muted">上次检查 12/3 11:32:08 · 13 项检查</p></div>
+      <div class="actions"><button class="btn" data-goto="networks">查看快照</button><button class="btn primary" data-check>运行检查</button></div>
+    </div>
+    <section class="card">
+      <div class="summary-strip">
+        <div class="stat"><b style="color:var(--accent-strong)">11</b><span>通过</span></div>
+        <div class="stat"><b style="color:var(--warn)">1</b><span>警告</span></div>
+        <div class="stat"><b style="color:var(--danger)">1</b><span>失败</span></div>
+        <div class="stat"><b>92%</b><span>覆盖率</span></div>
+        <div class="track" style="flex:1;min-width:180px"><span class="seg good" style="width:84.6%"></span><span class="seg warn" style="width:7.7%"></span><span class="seg bad" style="width:7.7%"></span></div>
+      </div>
+      <div class="check-grid">
+        <div class="check ok"><span class="mark">✓</span><div><div class="name">hub_reachable</div><div class="desc">中枢 API 可达</div></div></div>
+        <div class="check ok"><span class="mark">✓</span><div><div class="name">wireguard_running</div><div class="desc">WireGuard 接口已启动</div></div></div>
+        <div class="check bad"><span class="mark">!</span><div><div class="name">nat_rules_effective</div><div class="desc">alias_prefix_conflict</div></div></div>
+        <div class="check warn"><span class="mark">!</span><div><div class="name">revision_ack_pending</div><div class="desc">1 台设备未回执</div></div></div>
+        <div class="check ok"><span class="mark">✓</span><div><div class="name">overlay_cidr_unique</div><div class="desc">网段无冲突</div></div></div>
+        <div class="check ok"><span class="mark">✓</span><div><div class="name">direct_peers_established</div><div class="desc">5 条直连已建立</div></div></div>
+        <div class="check ok"><span class="mark">✓</span><div><div class="name">dns_resolution</div><div class="desc">域名解析正常</div></div></div>
+        <div class="check ok"><span class="mark">✓</span><div><div class="name">http_publish_health</div><div class="desc">HTTP 发布可达</div></div></div>
+        <div class="check ok"><span class="mark">✓</span><div><div class="name">l4_publish_health</div><div class="desc">L4 发布可达</div></div></div>
+        <div class="check ok"><span class="mark">✓</span><div><div class="name">probe_reachability</div><div class="desc">3/4 探针可达</div></div></div>
+        <div class="check ok"><span class="mark">✓</span><div><div class="name">backup_freshness</div><div class="desc">备份在 24 小时内</div></div></div>
+        <div class="check ok"><span class="mark">✓</span><div><div class="name">token_scope_valid</div><div class="desc">Token 作用域有效</div></div></div>
+        <div class="check ok"><span class="mark">✓</span><div><div class="name">audit_trail_writing</div><div class="desc">审计写入正常</div></div></div>
+      </div>
+    </section>
+    <div class="cols" style="margin-top:20px">
+      <section class="card">
+        <h2>失败项详情</h2>
+        <div class="callout bad"><strong>nat_rules_effective</strong><br>别名前缀 <code>10.241.0.0/16</code> 与现有路由冲突，规则未生效。<br><span class="muted">建议：到「网络」修订中调整别名网段后重新应用。</span></div>
+        <div class="actions" style="margin-top:14px"><button class="btn" data-goto="networks">去修正</button><button class="btn" data-demo="已复制诊断摘要（示意）">复制摘要</button></div>
+      </section>
+      <section class="card">
+        <h2>快照</h2>
+        <dl class="facts">
+          <div><dt>设备</dt><dd>8</dd></div><div><dt>直连</dt><dd>5</dd></div>
+          <div><dt>修订</dt><dd>#17</dd></div><div><dt>路由</dt><dd>12</dd></div>
+          <div><dt>发布</dt><dd>7</dd></div><div><dt>探针</dt><dd>4</dd></div>
+        </dl>
+        <div class="muted">快照由最近一次检查落盘，用于对比配置变更前后状态。</div>
+      </section>
+    </div>
+  </section>
+
+  <!-- ============ 设备 ============ -->
+  <section class="view" data-view="devices" hidden>
+    <div class="page-head">
+      <div><h1>设备</h1><p class="muted">8 台设备 · 6 在线 · 1 仅隧道 · 1 离线</p></div>
+      <div class="actions"><button class="btn" data-demo="已导出 CSV（示意）">导出</button><button class="btn primary" data-goto="access">添加设备</button></div>
+    </div>
+    <section class="card">
+      <div class="toolbar">
+        <input class="search" type="search" placeholder="搜索设备 / IP" data-filter="deviceTable" />
+        <select class="field" data-demo="已按状态筛选（示意）"><option>全部状态</option><option>在线</option><option>仅隧道</option><option>离线</option></select>
+        <span class="muted">共 8 条</span>
+      </div>
+      <div class="table-wrap">
+        <table class="grid" id="deviceTable">
+          <thead><tr><th>设备</th><th>Overlay IP</th><th>状态</th><th>版本</th><th>最后握手</th><th>直连</th><th>操作</th></tr></thead>
+          <tbody>
+            <tr><td><strong>laptop-a</strong></td><td><code>10.240.1.2</code></td><td><span class="badge ok">在线</span></td><td>v0.9.4</td><td>12 秒前</td><td><span class="badge ok">5 条</span></td><td><a class="muted" data-demo="打开 laptop-a 详情（示意）" style="cursor:pointer">详情</a></td></tr>
+            <tr><td><strong>laptop-b</strong></td><td><code>10.240.1.3</code></td><td><span class="badge ok">在线</span></td><td>v0.9.4</td><td>38 秒前</td><td><span class="badge ok">4 条</span></td><td><a class="muted" data-demo="打开 laptop-b 详情（示意）" style="cursor:pointer">详情</a></td></tr>
+            <tr><td><strong>server-c</strong></td><td><code>10.240.2.4</code></td><td><span class="badge ok">在线</span></td><td>v0.9.3</td><td>1 分钟前</td><td><span class="badge ok">3 条</span></td><td><a class="muted" data-demo="打开 server-c 详情（示意）" style="cursor:pointer">详情</a></td></tr>
+            <tr><td><strong>router-d</strong></td><td><code>10.240.2.5</code></td><td><span class="badge warn">仅隧道</span></td><td>v0.9.4</td><td>2 分钟前</td><td><span class="badge warn">0 条</span></td><td><a class="muted" data-demo="打开 router-d 详情（示意）" style="cursor:pointer">详情</a></td></tr>
+            <tr><td><strong>imac-e</strong></td><td><code>10.240.1.6</code></td><td><span class="badge ok">在线</span></td><td>v0.9.4</td><td>9 秒前</td><td><span class="badge ok">6 条</span></td><td><a class="muted" data-demo="打开 imac-e 详情（示意）" style="cursor:pointer">详情</a></td></tr>
+            <tr><td><strong>openwrt-f</strong></td><td><code>10.241.1.5</code></td><td><span class="badge ok">在线</span></td><td>v0.9.2</td><td>1 分钟前</td><td><span class="badge ok">2 条</span></td><td><a class="muted" data-demo="打开 openwrt-f 详情（示意）" style="cursor:pointer">详情</a></td></tr>
+            <tr><td><strong>vps-g</strong></td><td><code>10.240.1.8</code></td><td><span class="badge ok">在线</span></td><td>v0.9.4</td><td>17 秒前</td><td><span class="badge ok">1 条</span></td><td><a class="muted" data-demo="打开 vps-g 详情（示意）" style="cursor:pointer">详情</a></td></tr>
+            <tr><td><strong>old-h</strong></td><td><code>10.240.1.9</code></td><td><span class="badge">离线</span></td><td>v0.8.7</td><td>3 天前</td><td><span class="badge">0 条</span></td><td><a class="muted" data-demo="打开 old-h 详情（示意）" style="cursor:pointer">详情</a></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </section>
+
+  <!-- ============ 准入 ============ -->
+  <section class="view" data-view="access" hidden>
+    <div class="page-head">
+      <div><h1>准入</h1><p class="muted">设备注册审批、邀请码与网段授权</p></div>
+      <div class="actions"><button class="btn primary" data-demo="已生成新邀请码（示意）">生成邀请码</button></div>
+    </div>
+    <div class="tabbed">
+      <div class="tabs">
+        <button class="tab active" data-panel="pend">待审批 <span class="badge warn">2</span></button>
+        <button class="tab" data-panel="invite">邀请码</button>
+        <button class="tab" data-panel="reg">注册记录</button>
+        <button class="tab" data-panel="grant">网段授权</button>
+      </div>
+      <div class="tab-panel" data-panel="pend">
+        <section class="card">
+          <table class="grid">
+            <thead><tr><th>设备</th><th>公钥指纹</th><th>申请时间</th><th>请求 IP</th><th>操作</th></tr></thead>
+            <tbody>
+              <tr><td><strong>new-tablet</strong></td><td><code>7f:3a:…:c1</code></td><td>12/3 11:28</td><td>10.240.9.41</td><td><div class="actions"><button class="btn primary" data-demo="已批准 new-tablet（示意）">批准</button><button class="btn danger" data-demo="已拒绝 new-tablet（示意）">拒绝</button></div></td></tr>
+              <tr><td><strong>raspi-lab</strong></td><td><code>91:0d:…:48</code></td><td>12/3 10:52</td><td>10.240.9.42</td><td><div class="actions"><button class="btn primary" data-demo="已批准 raspi-lab（示意）">批准</button><button class="btn danger" data-demo="已拒绝 raspi-lab（示意）">拒绝</button></div></td></tr>
+            </tbody>
+          </table>
+        </section>
+      </div>
+      <div class="tab-panel" data-panel="invite" hidden>
+        <section class="card">
+          <h2>有效邀请码</h2>
+          <div class="code-block">MESHLET-JOIN-7K3P-QW9E-2M4X</div>
+          <div class="toolbar" style="margin-top:12px"><button class="btn" data-demo="已复制邀请码（示意）">复制</button><span class="muted">剩余 3 次 · 12/5 过期</span></div>
+        </section>
+      </div>
+      <div class="tab-panel" data-panel="reg" hidden>
+        <section class="card">
+          <table class="grid">
+            <thead><tr><th>设备</th><th>Overlay IP</th><th>批准人</th><th>时间</th><th>状态</th></tr></thead>
+            <tbody>
+              <tr><td>laptop-a</td><td><code>10.240.1.2</code></td><td>admin</td><td>11/12 09:14</td><td><span class="badge ok">已注册</span></td></tr>
+              <tr><td>router-d</td><td><code>10.240.2.5</code></td><td>admin</td><td>11/15 16:30</td><td><span class="badge ok">已注册</span></td></tr>
+              <tr><td>old-h</td><td><code>10.240.1.9</code></td><td>admin</td><td>10/28 11:02</td><td><span class="badge">已停用</span></td></tr>
+            </tbody>
+          </table>
+        </section>
+      </div>
+      <div class="tab-panel" data-panel="grant" hidden>
+        <section class="card">
+          <table class="grid">
+            <thead><tr><th>网段</th><th>用途</th><th>授权设备</th><th>操作</th></tr></thead>
+            <tbody>
+              <tr><td><code>10.240.0.0/16</code></td><td>生产 overlay</td><td>全部</td><td><span class="muted">系统内置</span></td></tr>
+              <tr><td><code>10.241.0.0/16</code></td><td>别名 NAT</td><td>openwrt-f</td><td><button class="btn danger" data-demo="已撤销授权（示意）">撤销</button></td></tr>
+            </tbody>
+          </table>
+        </section>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 网络 ============ -->
+  <section class="view" data-view="networks" hidden>
+    <div class="page-head">
+      <div><h1>网络</h1><p class="muted">3 个网络 · 当前修订 <code>#17</code></p></div>
+      <div class="actions"><button class="btn" data-demo="已复制当前配置（示意）">复制配置</button><button class="btn primary" data-demo="新建网络向导（示意）">新建网络</button></div>
+    </div>
+    <div class="split">
+      <section class="card">
+        <h2>网络列表</h2>
+        <div class="list">
+          <div class="list-item active"><div><strong>生产网络</strong><br><span>10.240.0.0/16 · 8 台设备</span></div><span class="badge ok">当前</span></div>
+          <div class="list-item" data-demo="已切换到测试网络（示意）"><div><strong>测试网络</strong><br><span>10.242.0.0/16 · 3 台设备</span></div><span class="badge info">就绪</span></div>
+          <div class="list-item" data-demo="已切换到实验室网络（示意）"><div><strong>实验室</strong><br><span>10.243.0.0/16 · 2 台设备</span></div><span class="badge">停用</span></div>
+        </div>
+        <h2 style="margin-top:22px">路由</h2>
+        <div class="table-wrap">
+          <table class="grid">
+            <thead><tr><th>目标网段</th><th>下一跳</th><th>类型</th><th>状态</th></tr></thead>
+            <tbody>
+              <tr><td><code>10.240.1.0/24</code></td><td>hub</td><td>静态</td><td><span class="badge ok">生效</span></td></tr>
+              <tr><td><code>10.240.2.0/24</code></td><td>hub</td><td>静态</td><td><span class="badge ok">生效</span></td></tr>
+              <tr><td><code>10.241.0.0/16</code></td><td>openwrt-f</td><td>别名 NAT</td><td><span class="badge bad">冲突</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <div class="stack">
+        <section class="card">
+          <h2>当前修订 #17</h2>
+          <dl class="facts">
+            <div><dt>中枢应用</dt><dd><span class="tag">applying</span></dd></div><div><dt>创建时间</dt><dd>12/3 11:20</dd></div>
+            <div><dt>设备回执</dt><dd>7/8</dd></div><div><dt>路由数</dt><dd>12</dd></div>
+          </dl>
+          <div class="callout warn">hub plan: kernel drift — 建议回滚到 #16 或提交修正后的变更。</div>
+          <div class="actions" style="margin-top:14px"><button class="btn" data-demo="已回滚到 #16（示意）">回滚到 #16</button><button class="btn primary" data-demo="已应用 #18（示意）">应用修正</button></div>
+        </section>
+        <section class="card">
+          <h2>修订历史</h2>
+          <ul class="timeline">
+            <li class="current"><div><div class="rev">#17 <small>applying · 11:20</small></div><div class="muted">新增别名 NAT 网段</div></div></li>
+            <li><div><div class="rev">#16 <small>applied · 11/2</small></div><div class="muted">调整 10.240.2.0/24 路由</div></div></li>
+            <li class="failed"><div><div class="rev">#15 <small>failed · 10/29</small></div><div class="muted">WG 端口变更未生效</div></div></li>
+          </ul>
+        </section>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 转发 ============ -->
+  <section class="view" data-view="forwards" hidden>
+    <div class="page-head">
+      <div><h1>转发</h1><p class="muted">主机端口到 overlay 地址的映射</p></div>
+      <div class="actions"><button class="btn" data-refresh>刷新</button><button class="btn primary" data-demo="新增转发表单（示意）">新增转发</button></div>
+    </div>
+    <section class="card">
+      <div class="table-wrap">
+        <table class="grid">
+          <thead><tr><th>名称</th><th>监听地址</th><th>目标地址</th><th>协议</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody>
+            <tr><td><strong>ssh-hub</strong></td><td><code>0.0.0.0:2222</code></td><td><code>10.240.1.2:22</code></td><td>TCP</td><td><span class="badge ok">运行中</span></td><td><button class="btn danger" data-demo="已停用 ssh-hub（示意）">停用</button></td></tr>
+            <tr><td><strong>web-lab</strong></td><td><code>0.0.0.0:8081</code></td><td><code>10.240.2.4:80</code></td><td>TCP</td><td><span class="badge ok">运行中</span></td><td><button class="btn danger" data-demo="已停用 web-lab（示意）">停用</button></td></tr>
+            <tr><td><strong>dns-relay</strong></td><td><code>0.0.0.0:5353</code></td><td><code>10.240.1.8:53</code></td><td>UDP</td><td><span class="badge ok">运行中</span></td><td><button class="btn danger" data-demo="已停用 dns-relay（示意）">停用</button></td></tr>
+            <tr><td><strong>old-metrics</strong></td><td><code>0.0.0.0:9091</code></td><td><code>10.240.1.9:9090</code></td><td>TCP</td><td><span class="badge">已停用</span></td><td><button class="btn" data-demo="已启用 old-metrics（示意）">启用</button></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </section>
+
+  <!-- ============ 服务发布 ============ -->
+  <section class="view" data-view="publish" hidden>
+    <div class="page-head">
+      <div><h1>服务发布</h1><p class="muted">L4 / HTTP / DNS / 健康探针</p></div>
+      <div class="actions"><button class="btn" data-goto="diagnostics">检查健康</button><button class="btn primary" data-demo="新建发布向导（示意）">新建发布</button></div>
+    </div>
+    <div class="tabbed">
+      <div class="tabs">
+        <button class="tab active" data-panel="pl4">L4 <span class="badge">2</span></button>
+        <button class="tab" data-panel="phttp">HTTP <span class="badge">3</span></button>
+        <button class="tab" data-panel="pdns">DNS <span class="badge">1</span></button>
+        <button class="tab" data-panel="pprobe">探针 <span class="badge bad">1 不可达</span></button>
+      </div>
+      <div class="tab-panel" data-panel="pl4">
+        <section class="card">
+          <table class="grid"><thead><tr><th>名称</th><th>入口</th><th>后端</th><th>健康</th><th>操作</th></tr></thead><tbody>
+            <tr><td>ssh-gateway</td><td><code>:2222</code></td><td><code>10.240.1.2:22</code></td><td><span class="badge ok">健康</span></td><td><button class="btn danger" data-demo="已删除（示意）">删除</button></td></tr>
+            <tr><td>pg-router</td><td><code>:5432</code></td><td><code>10.240.2.4:5432</code></td><td><span class="badge ok">健康</span></td><td><button class="btn danger" data-demo="已删除（示意）">删除</button></td></tr>
+          </tbody></table>
+        </section>
+      </div>
+      <div class="tab-panel" data-panel="phttp" hidden>
+        <section class="card">
+          <table class="grid"><thead><tr><th>域名</th><th>路径</th><th>后端</th><th>状态</th><th>操作</th></tr></thead><tbody>
+            <tr><td>console.meshlet.local</td><td><code>/</code></td><td><code>10.240.1.8:3000</code></td><td><span class="badge ok">200</span></td><td><button class="btn danger" data-demo="已删除（示意）">删除</button></td></tr>
+            <tr><td>api.meshlet.local</td><td><code>/v1</code></td><td><code>10.240.1.8:8080</code></td><td><span class="badge ok">200</span></td><td><button class="btn danger" data-demo="已删除（示意）">删除</button></td></tr>
+            <tr><td>lab.meshlet.local</td><td><code>/</code></td><td><code>10.240.2.4:8080</code></td><td><span class="badge warn">302</span></td><td><button class="btn danger" data-demo="已删除（示意）">删除</button></td></tr>
+          </tbody></table>
+        </section>
+      </div>
+      <div class="tab-panel" data-panel="pdns" hidden>
+        <section class="card">
+          <table class="grid"><thead><tr><th>记录</th><th>类型</th><th>值</th><th>状态</th><th>操作</th></tr></thead><tbody>
+            <tr><td>meshlet.local</td><td>A</td><td><code>10.240.1.8</code></td><td><span class="badge ok">生效</span></td><td><button class="btn danger" data-demo="已删除（示意）">删除</button></td></tr>
+          </tbody></table>
+        </section>
+      </div>
+      <div class="tab-panel" data-panel="pprobe" hidden>
+        <section class="card">
+          <div class="callout bad" style="margin-bottom:14px">1 个探针不可达：<code>lab-tcp</code> 从 node-d 上报失败。</div>
+          <table class="grid"><thead><tr><th>探针</th><th>目标</th><th>类型</th><th>结果</th><th>操作</th></tr></thead><tbody>
+            <tr><td>hub-http</td><td><code>10.240.1.8:8080</code></td><td>HTTP</td><td><span class="badge ok">可达</span></td><td><button class="btn" data-demo="已重跑探针（示意）">重跑</button></td></tr>
+            <tr><td>lab-tcp</td><td><code>10.240.2.4:8080</code></td><td>TCP</td><td><span class="badge bad">不可达</span></td><td><button class="btn" data-demo="已重跑探针（示意）">重跑</button></td></tr>
+            <tr><td>dns-check</td><td><code>10.240.1.8:53</code></td><td>DNS</td><td><span class="badge ok">可达</span></td><td><button class="btn" data-demo="已重跑探针（示意）">重跑</button></td></tr>
+            <tr><td>icmp-gw</td><td><code>10.240.1.1</code></td><td>ICMP</td><td><span class="badge ok">可达</span></td><td><button class="btn" data-demo="已重跑探针（示意）">重跑</button></td></tr>
+          </tbody></table>
+        </section>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 审计日志 ============ -->
+  <section class="view" data-view="audit" hidden>
+    <div class="page-head">
+      <div><h1>审计日志</h1><p class="muted">受控字段变更记录 · 只读</p></div>
+      <div class="actions"><button class="btn" data-demo="已导出审计日志（示意）">导出</button></div>
+    </div>
+    <section class="card">
+      <div class="toolbar">
+        <select class="field" data-demo="已按动作筛选（示意）"><option>全部动作</option><option>approval.grant</option><option>revision.apply</option><option>token.create</option></select>
+        <input class="search" type="search" placeholder="搜索操作者 / 目标" data-filter="auditTable" />
+        <select class="field" data-demo="已按时间筛选（示意）"><option>最近 7 天</option><option>最近 30 天</option><option>全部</option></select>
+      </div>
+      <div class="table-wrap">
+        <table class="grid" id="auditTable">
+          <thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>目标</th><th>详情</th></tr></thead>
+          <tbody>
+            <tr><td>12/3 11:28:41</td><td><code>admin@…</code></td><td><span class="badge info">approval.grant</span></td><td>device:new-tablet</td><td><code>overlay=10.240.1.10</code></td></tr>
+            <tr><td>12/3 11:20:06</td><td><code>admin@…</code></td><td><span class="badge warn">revision.apply</span></td><td>revision:#17</td><td><code>hub_plan=alias_nat</code></td></tr>
+            <tr><td>12/3 09:12:33</td><td><code>system</code></td><td><span class="badge bad">diagnostic.fail</span></td><td>check:nat_rules_effective</td><td><code>prefix_conflict</code></td></tr>
+            <tr><td>12/2 18:40:19</td><td><code>admin@…</code></td><td><span class="badge info">token.create</span></td><td>token:tk_8f2a</td><td><code>scope=read</code></td></tr>
+            <tr><td>12/2 14:07:52</td><td><code>admin@…</code></td><td><span class="badge info">device.rename</span></td><td>device:imac-e</td><td><code>from=imac-1</code></td></tr>
+            <tr><td>12/1 22:31:10</td><td><code>system</code></td><td><span class="badge info">backup.create</span></td><td>backup:12-01</td><td><code>bytes=48213</code></td></tr>
+            <tr><td>11/30 10:05:44</td><td><code>admin@…</code></td><td><span class="badge warn">revision.apply</span></td><td>revision:#16</td><td><code>routes=12</code></td></tr>
+            <tr><td>11/29 16:22:03</td><td><code>admin@…</code></td><td><span class="badge bad">approval.reject</span></td><td>device:unknown-7</td><td><code>reason=no_key_match</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="muted" style="margin-top:12px">显示 1–8 / 共 128 条 · 分页控件由真实 API 提供</div>
+    </section>
+  </section>
+
+  <!-- ============ 运维 ============ -->
+  <section class="view" data-view="operations" hidden>
+    <div class="page-head">
+      <div><h1>运维</h1><p class="muted">备份与 API Token 管理</p></div>
+      <div class="actions"><button class="btn" data-goto="audit">查看审计</button></div>
+    </div>
+    <div class="split">
+      <section class="card">
+        <h2>备份</h2>
+        <p class="muted">导出当前服务端配置与修订历史。</p>
+        <dl class="facts">
+          <div><dt>上次备份</dt><dd>12/1 22:31</dd></div><div><dt>文件大小</dt><dd>48.2 KB</dd></div>
+          <div><dt>保留策略</dt><dd>最近 7 份</dd></div><div><dt>状态</dt><dd><span class="badge ok">正常</span></dd></div>
+        </dl>
+        <button class="btn primary" data-demo="已创建备份 backup-12-03（示意）">立即备份</button>
+        <div class="callout" style="margin-top:14px">恢复需下载备份文件并通过 CLI 执行，控制台不提供一键覆盖。</div>
+      </section>
+      <section class="card">
+        <h2>API Token</h2>
+        <div class="toolbar">
+          <select class="field" data-demo="已切换作用域（示意）"><option value="read">只读 read</option><option value="write">可写 write</option></select>
+          <button class="btn primary" data-demo="已创建 Token（示意）">创建 Token</button>
+        </div>
+        <div class="callout warn" style="margin-bottom:12px">Token 明文仅显示一次，请立即复制保存。</div>
+        <table class="grid">
+          <thead><tr><th>作用域</th><th>创建时间</th><th>最近使用</th><th>操作</th></tr></thead>
+          <tbody>
+            <tr><td><span class="badge info">read</span></td><td>12/2 18:40</td><td>12/3 11:10</td><td><button class="btn danger" data-demo="已撤销 Token（示意）">撤销</button></td></tr>
+            <tr><td><span class="badge warn">write</span></td><td>11/28 09:15</td><td>11/30 14:22</td><td><button class="btn danger" data-demo="已撤销 Token（示意）">撤销</button></td></tr>
+          </tbody>
+        </table>
+      </section>
+    </div>
+  </section>
+
+  </main>
+</div>
+
+<p class="preview-note">静态设计预览 · 示意数据，覆盖全部 10 个导航界面；生产页面已落在 <code>console/src/pages/</code>，数据来自现有 API。</p>
+<div id="toast" style="position:fixed;right:24px;bottom:24px;padding:10px 14px;border-radius:8px;background:#22304a;color:#e6edf3;font-size:13px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:99"></div>
+<script>
+(function () {
+  var toast = document.getElementById('toast');
+  var toastTimer = null;
+  function notify(msg) {
+    toast.textContent = msg; toast.style.opacity = '1';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toast.style.opacity = '0'; }, 1800);
+  }
+  function showView(name) {
+    var views = document.querySelectorAll('.view');
+    var found = false;
+    for (var i = 0; i < views.length; i++) {
+      if (views[i].getAttribute('data-view') === name) { views[i].hidden = false; found = true; }
+      else { views[i].hidden = true; }
+    }
+    if (!found) return;
+    var links = document.querySelectorAll('.nav-link');
+    for (var j = 0; j < links.length; j++) {
+      links[j].classList.toggle('active', links[j].getAttribute('data-view') === name);
+    }
+    window.scrollTo(0, 0);
+  }
+  var navLinks = document.querySelectorAll('.nav-link');
+  for (var n = 0; n < navLinks.length; n++) {
+    navLinks[n].addEventListener('click', function (e) {
+      e.preventDefault();
+      showView(this.getAttribute('data-view'));
+    });
+  }
+  var gotoEls = document.querySelectorAll('[data-goto]');
+  for (var g = 0; g < gotoEls.length; g++) {
+    gotoEls[g].addEventListener('click', function (e) {
+      e.preventDefault();
+      showView(this.getAttribute('data-goto'));
+    });
+  }
+  var tabbed = document.querySelectorAll('.tabbed');
+  for (var b = 0; b < tabbed.length; b++) {
+    (function (box) {
+      var tabs = box.querySelectorAll('.tab');
+      var panels = box.querySelectorAll('.tab-panel');
+      for (var k = 0; k < tabs.length; k++) {
+        tabs[k].addEventListener('click', function () {
+          var target = this.getAttribute('data-panel');
+          for (var a = 0; a < tabs.length; a++) tabs[a].classList.toggle('active', tabs[a] === this);
+          for (var p = 0; p < panels.length; p++) panels[p].hidden = panels[p].getAttribute('data-panel') !== target;
+        });
+      }
+    })(tabbed[b]);
+  }
+  var refreshBtns = document.querySelectorAll('[data-refresh]');
+  for (var r = 0; r < refreshBtns.length; r++) {
+    refreshBtns[r].addEventListener('click', function () {
+      var view = this.closest('.view');
+      var stamp = view && view.querySelector('.page-head .muted');
+      if (stamp) stamp.textContent = '刚刚刷新 · 示意数据';
+      notify('预览：已刷新（示意数据）');
+    });
+  }
+  var checkBtns = document.querySelectorAll('[data-check]');
+  for (var c = 0; c < checkBtns.length; c++) {
+    checkBtns[c].addEventListener('click', function () {
+      var btn = this;
+      if (btn.disabled) return;
+      var old = btn.textContent;
+      btn.textContent = '检查中…'; btn.disabled = true;
+      setTimeout(function () { btn.textContent = old; btn.disabled = false; notify('预览：13 项检查完成（示意）'); }, 900);
+    });
+  }
+  var demos = document.querySelectorAll('[data-demo]');
+  for (var d = 0; d < demos.length; d++) {
+    demos[d].addEventListener('click', function () { notify('预览：' + this.getAttribute('data-demo')); });
+  }
+  var filters = document.querySelectorAll('[data-filter]');
+  for (var f = 0; f < filters.length; f++) {
+    filters[f].addEventListener('input', function () {
+      var table = document.getElementById(this.getAttribute('data-filter'));
+      if (!table) return;
+      var q = this.value.trim().toLowerCase();
+      var rows = table.querySelectorAll('tbody tr');
+      for (var i = 0; i < rows.length; i++) {
+        rows[i].hidden = q ? rows[i].textContent.toLowerCase().indexOf(q) < 0 : false;
+      }
+    });
+  }
+})();
+</script>
+</body>
+</html>

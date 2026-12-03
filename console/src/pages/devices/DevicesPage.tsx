@@ -1,4 +1,6 @@
+import { Button } from 'antd';
 import { NoNetworkSelected } from '../../components/NoNetworkSelected';
+import { PageHeader } from '../../components/PageHeader';
 import { useLanguage } from '../../i18n/language-context';
 import { useNetwork } from '../../network-context';
 import { AliasesSection } from './AliasesSection';
@@ -14,10 +16,19 @@ export function DevicesPage() {
   const id = selectedNetwork.id;
   return (
     <div className="panel">
-      <h1>{t('page.devices')}</h1>
-      <DevicesSection networkId={id} onChanged={refresh} />
-      <AliasesSection networkId={id} onChanged={refresh} />
-      <TasksSection networkId={id} onChanged={refresh} />
+      <PageHeader
+        title={t('page.devices')}
+        subtitle={t('page.subtitle.devices')}
+        code={selectedNetwork.overlay_cidr}
+        actions={
+          <Button onClick={refresh}>{t('dashboard.refresh')}</Button>
+        }
+      />
+      <div className="stack">
+        <DevicesSection networkId={id} onChanged={refresh} />
+        <AliasesSection networkId={id} onChanged={refresh} />
+        <TasksSection networkId={id} onChanged={refresh} />
+      </div>
     </div>
   );
 }

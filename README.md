@@ -18,7 +18,7 @@ Self-hosted private networking on your own VPS — Rust + WireGuard.
 > Covered: routes, firewall, service control and uninstall cleanup.
 > A Windows agent+CLI+tray-app zip and `install.ps1` now ship in the nightly release.
 > The Windows data-plane backend is wired (ADR-008 tunnel-only v1) and R-05 real-machine acceptance passed on 2026-11-12.
-> The end-to-end apply walkthrough and real-machine installer/tray-host acceptance passed on 2026-11-13 on a real machine (AGENT-WIN-3, NIGHTLY-MSI-1; #52 data-plane apply walkthrough included). `tray-host` was retired on 2026-11-20 and replaced by the `meshlet-tray.exe` settings panel, whose real-machine acceptance is still pending.
+> The end-to-end apply walkthrough and real-machine installer/tray acceptance passed on 2026-11-13 on a real machine (AGENT-WIN-3, NIGHTLY-MSI-1; #52 data-plane apply walkthrough included). The retired `tray-host` source has been removed; `meshlet-tray.exe` is the only tray application, whose real-machine acceptance is still pending.
 > Long-run soak acceptance remains pending. See [TODO](todo.md).
 
 ## Nightly builds and one-command installation

@@ -1,0 +1,342 @@
+//! Local IPC between `meshlet-agent` and same-machine clients (the Tauri tray,
+//! the CLI, future tooling). The request/response protocol is transport-neutral;
+//! UDS is used on Unix and a named-pipe-backed UDS shim is used on Windows.
+//!
+//! Security boundary: local-only, read-only methods. No tokens are accepted or
+//! emitted, and the socket file is created with owner-only permissions on Unix.
+//! The handoff file is published atomically (`.tmp` + rename) so a stale socket
+//! path can never be mistaken for a live endpoint.
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Handoff file published by the agent (`{state_dir}/local-agent.json`).
+pub const HANDOFF_FILE: &str = "local-agent.json";
+/// Socket file name inside `state_dir` (mapped to a named pipe on Windows).
+pub const SOCKET_FILE: &str = "local-agent.sock";
+/// Maximum encoded request/response body (4 MiB).
+pub const MAX_FRAME: usize = 4 * 1024 * 1024;
+/// Protocol version; a client mismatch is an explicit error, never a silent fallback.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Read-only operations exposed by the agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "method", rename_all = "snake_case")]
+pub enum Request {
+    /// Liveness/version probe.
+    Ping,
+    /// `{state_dir}/tray/status.json` plus tier information.
+    Status,
+    /// WireGuard peer readings (shape compatible with the old tray `get_peers`).
+    Peers,
+    /// `{state_dir}/direct-peers.json`.
+    DirectPeers,
+    /// Structured network diagnostics snapshot.
+    Diagnostics,
+    /// Top-level `agent.toml` keys, with secret fields removed.
+    Config,
+}
+
+impl Request {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Request::Ping => "ping",
+            Request::Status => "status",
+            Request::Peers => "peers",
+            Request::DirectPeers => "direct_peers",
+            Request::Diagnostics => "diagnostics",
+            Request::Config => "config",
+        }
+    }
+}
+
+/// A single response frame. `ok=false` always carries a human-readable error.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Response {
+    pub ok: bool,
+    #[serde(default)]
+    pub data: Value,
+    #[serde(default)]
+    pub error: Option<String>,
+    pub version: u32,
+}
+
+impl Response {
+    pub fn success(data: Value) -> Self {
+        Self {
+            ok: true,
+            data,
+            error: None,
+            version: PROTOCOL_VERSION,
+        }
+    }
+
+    pub fn failure(error: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            data: Value::Null,
+            error: Some(error.into()),
+            version: PROTOCOL_VERSION,
+        }
+    }
+}
+
+/// Contents of the atomically published handoff file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Handoff {
+    pub socket_path: String,
+    pub pid: u32,
+    pub version: u32,
+}
+
+pub fn handoff_path(state_dir: &Path) -> PathBuf {
+    state_dir.join(HANDOFF_FILE)
+}
+
+pub fn socket_path(state_dir: &Path) -> PathBuf {
+    state_dir.join(SOCKET_FILE)
+}
+
+pub fn write_handoff(state_dir: &Path, handoff: &Handoff) -> std::io::Result<()> {
+    let body = serde_json::to_vec(handoff).map_err(std::io::Error::other)?;
+    let target = handoff_path(state_dir);
+    let tmp = target.with_extension("json.tmp");
+    std::fs::write(&tmp, body)?;
+    std::fs::rename(&tmp, target)
+}
+
+fn read_handoff(state_dir: &Path) -> Result<Handoff, String> {
+    let text = std::fs::read_to_string(handoff_path(state_dir))
+        .map_err(|e| format!("cannot read local agent handoff: {e}"))?;
+    let handoff: Handoff = serde_json::from_str(&text)
+        .map_err(|e| format!("invalid local agent handoff: {e}"))?;
+    if handoff.version != PROTOCOL_VERSION {
+        return Err(format!(
+            "local agent protocol {} (client expects {})",
+            handoff.version, PROTOCOL_VERSION
+        ));
+    }
+    Ok(handoff)
+}
+
+// ── framing ────────────────────────────────────────────────────────────────────
+
+fn write_frame<S: Write>(stream: &mut S, body: &[u8]) -> std::io::Result<()> {
+    if body.len() > MAX_FRAME {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "IPC frame too large",
+        ));
+    }
+    let len = (body.len() as u32).to_be_bytes();
+    stream.write_all(&len)?;
+    stream.write_all(body)?;
+    stream.flush()
+}
+
+fn read_frame<S: Read>(stream: &mut S) -> std::io::Result<Vec<u8>> {
+    let mut len_bytes = [0u8; 4];
+    stream.read_exact(&mut len_bytes)?;
+    let len = u32::from_be_bytes(len_bytes) as usize;
+    if len > MAX_FRAME {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "IPC frame too large",
+        ));
+    }
+    let mut body = vec![0u8; len];
+    stream.read_exact(&mut body)?;
+    Ok(body)
+}
+
+// ── transport ──────────────────────────────────────────────────────────────────
+
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(windows)]
+use uds_windows::{UnixListener, UnixStream};
+
+#[cfg(unix)]
+fn configure_stream(stream: &UnixStream) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))
+}
+
+#[cfg(windows)]
+fn configure_stream(_stream: &UnixStream) -> std::io::Result<()> {
+    // uds_windows exposes the same API surface for the framing code; its
+    // named-pipe transport is already local-only and blocking.
+    Ok(())
+}
+
+/// Running IPC listener. Dropping it stops the accept loop and clears both the
+/// handoff file and the socket file, so a stale endpoint is never advertised.
+pub struct Server {
+    path: PathBuf,
+    state_dir: PathBuf,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Server {
+    pub fn socket_path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(handoff_path(&self.state_dir));
+    }
+}
+
+/// Start the local IPC server. `handler` must be read-only and must never
+/// expose secrets; the agent supplies that boundary.
+pub fn start_server<F>(state_dir: &Path, handler: F) -> Result<Server, String>
+where
+    F: Fn(Request) -> Response + Send + Sync + 'static,
+{
+    std::fs::create_dir_all(state_dir).map_err(|e| format!("create state dir: {e}"))?;
+    let path = socket_path(state_dir);
+
+    // A leftover file from a crash is safe to remove only if nothing is
+    // listening on it. A successful connect means another live agent owns it.
+    if path.exists() && UnixStream::connect(&path).is_err() {
+        let _ = std::fs::remove_file(&path);
+    }
+
+    let listener = UnixListener::bind(&path).map_err(|e| format!("bind local socket: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("set nonblocking: {e}"))?;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let handler = Arc::new(handler);
+    let loop_stop = Arc::clone(&stop);
+    let thread = std::thread::Builder::new()
+        .name("meshlet-local-ipc".into())
+        .spawn(move || {
+            while !loop_stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let handler = Arc::clone(&handler);
+                        let _ = std::thread::Builder::new()
+                            .name("meshlet-local-ipc-peer".into())
+                            .spawn(move || {
+                                if configure_stream(&stream).is_ok() {
+                                    let _ = serve_peer(&mut stream, handler.as_ref());
+                                }
+                            });
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    Err(_) => break,
+                }
+            }
+        })
+        .map_err(|e| format!("spawn IPC thread: {e}"))?;
+
+    write_handoff(
+        state_dir,
+        &Handoff {
+            socket_path: path.to_string_lossy().into_owned(),
+            pid: std::process::id(),
+            version: PROTOCOL_VERSION,
+        },
+    )
+    .map_err(|e| format!("publish IPC handoff: {e}"))?;
+
+    Ok(Server {
+        path,
+        state_dir: state_dir.to_path_buf(),
+        stop,
+        thread: Some(thread),
+    })
+}
+
+fn serve_peer<S: Read + Write, F: Fn(Request) -> Response>(stream: &mut S, handler: &F) -> std::io::Result<()> {
+    let body = read_frame(stream)?;
+    let request: Request = serde_json::from_slice(&body).map_err(std::io::Error::other)?;
+    let response = handler(request);
+    let encoded = serde_json::to_vec(&response).map_err(std::io::Error::other)?;
+    write_frame(stream, &encoded)
+}
+
+/// Call the agent over local IPC. Any failure is returned as an error so the
+/// caller can report it or degrade honestly — never silently invent data.
+pub fn call(state_dir: &Path, request: Request) -> Result<Value, String> {
+    let handoff = read_handoff(state_dir)?;
+    let path = PathBuf::from(&handoff.socket_path);
+    let mut stream = UnixStream::connect(&path).map_err(|e| format!("connect local agent: {e}"))?;
+    configure_stream(&stream).map_err(|e| format!("configure IPC stream: {e}"))?;
+    let body = serde_json::to_vec(&request).map_err(|e| format!("encode request: {e}"))?;
+    write_frame(&mut stream, &body).map_err(|e| format!("send request: {e}"))?;
+    let response_body = read_frame(&mut stream).map_err(|e| format!("read response: {e}"))?;
+    let response: Response =
+        serde_json::from_slice(&response_body).map_err(|e| format!("decode response: {e}"))?;
+    if response.version != PROTOCOL_VERSION {
+        return Err(format!(
+            "agent protocol {} (client expects {})",
+            response.version, PROTOCOL_VERSION
+        ));
+    }
+    if response.ok {
+        Ok(response.data)
+    } else {
+        Err(response.error.unwrap_or_else(|| "agent returned an error".into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_method_names_are_stable() {
+        assert_eq!(Request::Ping.as_str(), "ping");
+        assert_eq!(Request::DirectPeers.as_str(), "direct_peers");
+    }
+
+    #[test]
+    fn response_success_and_failure_are_well_formed() {
+        let ok = Response::success(serde_json::json!({"state": "online"}));
+        assert!(ok.ok);
+        assert_eq!(ok.data["state"], "online");
+        assert_eq!(ok.version, PROTOCOL_VERSION);
+        let err = Response::failure("nope");
+        assert!(!err.ok);
+        assert_eq!(err.error.as_deref(), Some("nope"));
+    }
+
+    #[test]
+    fn frames_round_trip() {
+        let mut buffer = Vec::new();
+        write_frame(&mut buffer, br#"{"method":"ping"}"#).unwrap();
+        assert_eq!(read_frame(&mut buffer.as_slice()).unwrap(), br#"{"method":"ping"}"#);
+    }
+
+    #[test]
+    fn oversized_frames_are_rejected() {
+        let mut buffer = Vec::new();
+        write_frame(&mut buffer, b"x").unwrap();
+        buffer[0..4].copy_from_slice(&((MAX_FRAME as u32) + 1).to_be_bytes());
+        assert!(read_frame(&mut buffer.as_slice()).is_err());
+    }
+}

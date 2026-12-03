@@ -1,4 +1,6 @@
+import { Button } from 'antd';
 import { NoNetworkSelected } from '../../components/NoNetworkSelected';
+import { PageHeader } from '../../components/PageHeader';
 import { useLanguage } from '../../i18n/language-context';
 import { useNetwork } from '../../network-context';
 import { HostForwardsSection } from '../devices/HostForwardsSection';
@@ -10,7 +12,14 @@ export function ForwardsPage() {
   if (!selectedNetwork) return <NoNetworkSelected />;
   return (
     <div className="panel">
-      <h1>{t('page.forwards')}</h1>
+      <PageHeader
+        title={t('page.forwards')}
+        subtitle={t('page.subtitle.forwards')}
+        code={selectedNetwork.overlay_cidr}
+        actions={
+          <Button onClick={refresh}>{t('dashboard.refresh')}</Button>
+        }
+      />
       <HostForwardsSection networkId={selectedNetwork.id} onChanged={refresh} />
     </div>
   );

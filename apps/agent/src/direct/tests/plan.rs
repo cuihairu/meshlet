@@ -22,7 +22,7 @@ fn relay_promotes_a_lan_reachable_peer_with_a_32() {
     );
     assert_eq!(updates.len(), 1);
     assert!(
-        matches!(&updates[0], DirectUpdate::Promote { allowed_ips, .. }
+        matches!(&updates[0], DirectUpdate::Promote { allowed_ips, verified: false, .. }
         if allowed_ips == &vec![cidr("10.240.0.3/32")])
     );
     assert_eq!(
@@ -439,8 +439,8 @@ fn pending_with_fresh_handshake_promotes_via_plan_updates() {
         &BTreeMap::new(),
     );
     assert!(
-        updates.is_empty(),
-        "promotion is a keep, no churn: {updates:?}"
+        matches!(&updates[..], [DirectUpdate::Promote { verified: true, .. }]),
+        "verified pending must install the /32: {updates:?}"
     );
     assert_eq!(
         current.get("dev-b").map(|p| p.state),
@@ -959,7 +959,10 @@ fn pending_verified_promotion_records_the_flip_transition() {
         &BTreeSet::new(),
         &BTreeMap::new(),
     );
-    assert!(updates.is_empty(), "promotion is a keep, no churn");
+    assert!(
+        matches!(&updates[..], [DirectUpdate::Promote { verified: true, .. }]),
+        "verified pending must install the /32: {updates:?}"
+    );
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].action, "promote");
     assert_eq!(records[0].from_mode, "direct_pending");
@@ -1385,6 +1388,7 @@ fn flip_sequence_promotes_healthy_roaming_face_without_ring() {
             public_key: "dev-b".into(),
             allowed_ips: vec![cidr("10.240.0.3/32")],
             endpoint: face_b.socket(),
+            verified: false,
         }],
         "promote lands on the healthy roaming face, not the degraded config face"
     );

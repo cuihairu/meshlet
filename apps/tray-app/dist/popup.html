@@ -5,169 +5,147 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Meshlet</title>
   <style>
-    /* Tokens match the settings window (index.html): bases #16213e/#1a1a2e/#2a2a4a,
-       text #80868c/#e0e0e0, accent #4e8fa6; the four status colors share the tray icon source
-       (icon-online #326072 / degraded #c97b2e / error #ef4444 / offline #676d72). */
+    :root { color-scheme: dark; }
     * { margin: 0; padding: 0; box-sizing: border-box; }
-    html, body { border-radius: 10px; overflow: hidden; }
+    html, body { border-radius: 12px; overflow: hidden; }
     body {
       font-family: "Segoe UI", "PingFang SC", system-ui, sans-serif;
-      background: #1a1a2e;
-      color: #e0e0e0;
-      font-size: 13px;
-      border: 1px solid #2a2a4a;
+      background: #101821; color: #e6edf3; font-size: 13px;
+      border: 1px solid #273446;
     }
-    /* ── Header: four-tier status color band + short status name + last update ── */
-    .hd { border-top: 4px solid #676d72; padding: 12px 14px 10px; background: #16213e; }
-    .hd.online { border-top-color: #326072; }
-    .hd.degraded { border-top-color: #c97b2e; }
-    .hd.error { border-top-color: #ef4444; }
-    .hd.offline { border-top-color: #676d72; }
-    .hd .row { display: flex; align-items: baseline; gap: 8px; }
-    .hd .st { font-size: 15px; font-weight: 700; color: #676d72; }
-    .hd.online .st { color: #4e8fa6; }
-    .hd.degraded .st { color: #c97b2e; }
-    .hd.error .st { color: #ef4444; }
-    .hd.offline .st { color: #80868c; }
-    .hd .sten { font-size: 12px; color: #80868c; }
-    .hd .upd { margin-left: auto; font-size: 11.5px; color: #80868c; text-align: right; }
-    .hd .tip { margin-top: 6px; font-size: 12px; color: #80868c; line-height: 1.5; }
-    .bd { padding: 4px 14px 12px; }
-    .sec { font-size: 11.5px; color: #80868c; font-weight: 700; margin: 12px 0 5px; letter-spacing: .04em; text-transform: uppercase; }
-    .kv { display: flex; justify-content: space-between; gap: 12px; font-size: 12.5px; padding: 3px 0; }
-    .kv .k { color: #80868c; flex: none; }
-    .kv .v { color: #e0e0e0; font-family: Consolas, monospace; font-size: 12px; text-align: right; word-break: break-all; }
-    .peerbar { height: 7px; background: #2a2a4a; border-radius: 4px; overflow: hidden; display: flex; margin: 6px 0 4px; }
+    .brandline { display: flex; align-items: center; gap: 8px; padding: 12px 14px 8px; background: #16212e; }
+    .brandline strong { font-size: 14px; font-weight: 600; letter-spacing: .01em; }
+    .source { margin-left: auto; font-size: 11px; color: #9fb0bf; border: 1px solid #33445a; border-radius: 10px; padding: 2px 8px; }
+    .source.socket { color: #5dcaa5; border-color: #236b57; }
+    .hero { padding: 10px 14px 12px; background: #16212e; border-top: 3px solid #676d72; }
+    .hero.online { border-top-color: #3b9a86; }
+    .hero.degraded { border-top-color: #c97b2e; }
+    .hero.error { border-top-color: #ef4444; }
+    .hero.offline { border-top-color: #676d72; }
+    .hero .row { display: flex; align-items: baseline; gap: 8px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: #676d72; flex: none; }
+    .hero.online .dot { background: #5dcaa5; }
+    .hero.degraded .dot { background: #c97b2e; }
+    .hero.error .dot { background: #ef4444; }
+    .st { font-size: 16px; font-weight: 600; }
+    .sten { font-size: 11px; color: #9fb0bf; }
+    .upd { margin-left: auto; font-size: 11px; color: #9fb0bf; }
+    .tip { margin: 6px 0 0 17px; font-size: 11.5px; line-height: 1.5; color: #9fb0bf; }
+    .bd { padding: 10px 14px 12px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .card { background: #151f2b; border: 1px solid #273446; border-radius: 9px; padding: 8px 10px; min-width: 0; }
+    .card .k { font-size: 10.5px; color: #8fa1b3; letter-spacing: .02em; }
+    .card .v { font-size: 12.5px; margin-top: 3px; font-family: Consolas, "SFMono-Regular", monospace; overflow-wrap: anywhere; }
+    .card .v.muted { color: #8fa1b3; font-family: inherit; }
+    .peerbar { display: flex; height: 6px; border-radius: 3px; overflow: hidden; background: #273446; margin: 8px 0 4px; }
     .peerbar i { display: block; height: 100%; }
-    .chips { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 4px; }
-    .chip {
-      padding: 5px 11px; background: #16213e; border: 1px solid #2a2a4a;
-      border-radius: 6px; font-size: 12.5px; color: #e0e0e0; cursor: pointer;
-    }
-    .chip:hover { border-color: #4e8fa6; color: #4e8fa6; }
-    .chip .ce { color: #80868c; font-size: 11.5px; margin-left: 4px; }
-    .ft { padding: 9px 14px 12px; display: flex; gap: 8px; border-top: 1px solid #2a2a4a; background: #16213e; }
-    .btn {
-      flex: 1; padding: 7px 0; border: none; border-radius: 6px;
-      font-size: 12.5px; cursor: pointer; text-align: center;
-    }
-    .btn-primary { background: #4e8fa6; color: #fff; }
-    .btn-primary:hover { background: #5a9fb8; }
-    .btn-secondary { background: #2a2a4a; color: #e0e0e0; }
-    .btn-secondary:hover { background: #3a3a5a; }
-    .muted { color: #80868c; }
+    .sec { font-size: 10.5px; color: #8fa1b3; font-weight: 600; margin: 13px 0 7px; letter-spacing: .06em; }
+    .chips { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+    .chip { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 9px 3px; background: #16212e; border: 1px solid #273446; border-radius: 9px; color: #e6edf3; cursor: pointer; font-size: 11px; }
+    .chip:hover { border-color: #c97b2e; color: #f0b877; }
+    .chip svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+    .ft { display: flex; gap: 8px; padding: 10px 14px 13px; border-top: 1px solid #273446; background: #16212e; }
+    .btn { flex: 1; padding: 8px 0; border: 1px solid transparent; border-radius: 8px; font-size: 12px; cursor: pointer; }
+    .btn-primary { background: #c97b2e; color: #1b1206; font-weight: 600; }
+    .btn-primary:hover { background: #df8f3f; }
+    .btn-secondary { background: #223043; color: #e6edf3; }
+    .btn-secondary:hover { background: #2b3d54; }
   </style>
 </head>
 <body>
-  <div class="hd" id="hd">
-    <div class="row">
-      <span class="st" id="stLabel">—</span>
-      <span class="sten" id="stLabelEn"></span>
-      <span class="upd" id="upd">—</span>
-    </div>
+  <div class="brandline">
+    <svg width="20" height="20" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+      <path d="M16 3 L27 9.5 V22.5 L16 29 L5 22.5 V9.5 Z" stroke="#C97B2E" stroke-width="2.6" stroke-linejoin="round"/>
+      <path d="M16 16 L16 8 M16 16 L9 20 M16 16 L23 20" stroke="#C97B2E" stroke-width="1.6" stroke-linecap="round" opacity="0.85"/>
+      <circle cx="16" cy="16" r="3" fill="#0F6E56"/>
+    </svg>
+    <strong>meshlet</strong>
+    <span class="source" id="source">—</span>
+  </div>
+
+  <div class="hero" id="hd">
+    <div class="row"><span class="dot"></span><span class="st" id="stLabel">—</span><span class="sten" id="stLabelEn"></span><span class="upd" id="upd">—</span></div>
     <div class="tip" id="tip"></div>
   </div>
+
   <div class="bd">
-    <div class="sec" id="secConn">Connection</div>
-    <div class="kv"><span class="k" id="kServer">Server URL</span><span class="v" id="vServer">—</span></div>
-    <div class="kv"><span class="k" id="kDevice">Device</span><span class="v" id="vDevice">—</span></div>
-    <div class="kv"><span class="k" id="kHub">Hub endpoint</span><span class="v" id="vHub">—</span></div>
-    <div class="kv"><span class="k" id="kTunnel">Tunnel</span><span class="v" id="vTunnel">—</span></div>
-    <div class="kv"><span class="k">Overlay IP</span><span class="v" id="vOverlayIp">—</span></div>
-
-    <div class="sec" id="secPeers">Peers</div>
-    <div class="kv"><span class="k" id="kOnline">Online</span><span class="v" id="vPeers">—</span></div>
-    <div class="peerbar"><i id="barOn" style="background:#4e8fa6;width:0%"></i><i id="barOff" style="background:#676d72;width:0%"></i></div>
-    <div class="kv"><span class="k" id="kHandshake">Last handshake</span><span class="v" id="vHandshake">—</span></div>
-    <div class="kv"><span class="k" id="kTraffic">Traffic</span><span class="v" id="vTraffic">—</span></div>
-
+    <div class="grid">
+      <div class="card"><div class="k" id="kDevice">Device</div><div class="v" id="vDevice">—</div></div>
+      <div class="card"><div class="k" id="kOverlay">Overlay IP</div><div class="v" id="vOverlayIp">—</div></div>
+      <div class="card"><div class="k" id="kPeers">Peers online</div><div class="v" id="vPeers">—</div><div class="peerbar"><i id="barOn" style="background:#5dcaa5;width:0%"></i><i id="barOff" style="background:#676d72;width:0%"></i></div></div>
+      <div class="card"><div class="k" id="kTunnel">Tunnel</div><div class="v" id="vTunnel">—</div></div>
+      <div class="card"><div class="k" id="kTraffic">Traffic</div><div class="v" id="vTraffic">—</div></div>
+      <div class="card"><div class="k" id="kHandshake">Last handshake</div><div class="v" id="vHandshake">—</div></div>
+    </div>
     <div class="sec" id="secLinks">Quick links</div>
     <div class="chips">
-      <span class="chip" onclick="goto('diag')"><span id="cDiag">诊断</span><span class="ce" id="ceDiag">Diagnostics</span></span>
-      <span class="chip" onclick="goto('routes')"><span id="cRoutes">路由表</span><span class="ce" id="ceRoutes">Routes</span></span>
-      <span class="chip" onclick="goto('ifaces')"><span id="cIfaces">接口</span><span class="ce" id="ceIfaces">Interfaces</span></span>
-      <span class="chip" onclick="goto('wg')"><span id="cWg">WG 对端</span><span class="ce" id="ceWg">WG peers</span></span>
-      <span class="chip" onclick="goto('peers')"><span id="cPeers">对等节点</span><span class="ce" id="cePeers">Peers</span></span>
+      <div class="chip" onclick="goto('diag')"><svg viewBox="0 0 20 20"><path d="M3 10h3l2-5 4 10 2-5h3"/></svg><span id="cDiag">诊断</span></div>
+      <div class="chip" onclick="goto('routes')"><svg viewBox="0 0 20 20"><path d="M3 5h14M3 10h9M3 15h11"/><circle cx="16" cy="10" r="1.5"/></svg><span id="cRoutes">路由表</span></div>
+      <div class="chip" onclick="goto('ifaces')"><svg viewBox="0 0 20 20"><rect x="2.5" y="4" width="15" height="5" rx="1.5"/><rect x="2.5" y="11" width="15" height="5" rx="1.5"/><path d="M5 6.5h.01M5 13.5h.01"/></svg><span id="cIfaces">接口</span></div>
+      <div class="chip" onclick="goto('wg')"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="6"/><path d="M4 10h12M10 4c2 2 2 10 0 12"/></svg><span id="cWg">WG 对端</span></div>
+      <div class="chip" onclick="goto('peers')"><svg viewBox="0 0 20 20"><circle cx="6" cy="10" r="2"/><circle cx="14" cy="6" r="2"/><circle cx="14" cy="14" r="2"/><path d="M7.7 9 12.3 6.8M7.7 11l4.6 2.2"/></svg><span id="cPeers">对等节点</span></div>
+      <div class="chip" onclick="goto('direct')"><svg viewBox="0 0 20 20"><path d="M3 14 8 9l3 3 6-6"/><path d="M13 6h4v4"/></svg><span id="cDirect">直连</span></div>
     </div>
   </div>
-  <div class="ft">
-    <button class="btn btn-primary" id="btnSettings" onclick="goto('conn')">打开设置</button>
-    <button class="btn btn-secondary" id="btnLogs" onclick="openLogs()">日志目录</button>
-  </div>
+  <div class="ft"><button class="btn btn-primary" id="btnSettings">打开设置</button><button class="btn btn-secondary" id="btnLogs">日志目录</button></div>
 
   <script type="module">
-    const invoke = window.__TAURI_INTERNALS__?.invoke;
+    // Tauri injects `invoke` after the module starts on some cold opens. Keep a
+    // live reference and wait for it instead of capturing undefined once.
+    const invokeRef = { fn: window.__TAURI_INTERNALS__?.invoke };
+    const invoke = (...args) => invokeRef.fn?.(...args);
+    function whenInvokeReady(timeoutMs = 5000) {
+      return new Promise(resolve => {
+        const start = Date.now();
+        const poll = () => {
+          if (invokeRef.fn) return resolve(true);
+          if (Date.now() - start > timeoutMs) return resolve(false);
+          setTimeout(poll, 50);
+        };
+        poll();
+      });
+    }
 
-    // i18n: same localStorage key as the settings window (meshlet-lang), shared across same-origin windows;
-    // falls back to navigator.language by default.
     const i18n = {
       en: {
-        secsAgo: s => `${s}s ago`, minsAgo: m => `${m}min ago`, never: 'never',
-        lastUpdate: 'Updated', noPeers: 'no peers',
         tiers: { online: 'Online', degraded: 'Degraded', error: 'Error', offline: 'Offline' },
-        unknownState: 'Unknown',
-        secConn: 'Connection', secPeers: 'Peers', secLinks: 'Quick links',
-        server: 'Server URL', device: 'Device', hub: 'Hub endpoint', tunnel: 'Tunnel',
-        online: 'Online', handshake: 'Last handshake', traffic: 'Traffic',
+        secsAgo: s => `${s}s ago`, minsAgo: m => `${m}m ago`, never: 'never',
+        lastUpdate: 'Updated', noPeers: 'no peers', sourceSocket: 'agent socket', sourceFiles: 'local files',
+        device: 'Device', overlay: 'Overlay IP', peers: 'Peers online', tunnel: 'Tunnel',
+        traffic: 'Traffic', handshake: 'Last handshake',
+        links: 'Quick links', diag: 'Diagnostics', routes: 'Routes', ifaces: 'Interfaces',
+        wg: 'WG peers', peersLink: 'Peers', direct: 'Direct', settings: 'Open Settings', logs: 'Logs',
         tunnelUp: 'up (interface present)', tunnelDown: 'down (no interface)',
-        diag: 'Diagnostics', routes: 'Routes', ifaces: 'Interfaces',
-        wg: 'WG peers', peers: 'Peers', settings: 'Open Settings', logs: 'Logs',
       },
       zh: {
-        secsAgo: s => `${s} 秒前`, minsAgo: m => `${m} 分钟前`, never: '从未',
-        lastUpdate: '最后更新', noPeers: '暂无直连节点',
         tiers: { online: '在线', degraded: '降级', error: '异常', offline: '离线' },
-        unknownState: '未知',
-        secConn: '连接', secPeers: '对等节点', secLinks: '快捷入口',
-        server: '服务器地址', device: '设备名称', hub: 'Hub 端点', tunnel: '隧道状态',
-        online: '在线', handshake: '最近握手', traffic: '累计收发',
+        secsAgo: s => `${s} 秒前`, minsAgo: m => `${m} 分钟前`, never: '从未',
+        lastUpdate: '更新于', noPeers: '暂无对等节点', sourceSocket: 'agent socket', sourceFiles: '本地文件',
+        device: '设备名称', overlay: 'Overlay IP', peers: '在线节点', tunnel: '隧道状态',
+        traffic: '累计收发', handshake: '最近握手',
+        links: '快捷入口', diag: '诊断', routes: '路由表', ifaces: '接口',
+        wg: 'WG 对端', peersLink: '对等节点', direct: '直连', settings: '打开设置', logs: '日志目录',
         tunnelUp: 'up（接口在位）', tunnelDown: 'down（无接口）',
-        diag: '诊断', routes: '路由表', ifaces: '接口', wg: 'WG 对端',
-        peers: '对等节点', settings: '打开设置', logs: '日志目录',
       },
     };
-    const savedLang = localStorage.getItem('meshlet-lang');
-    const lang = savedLang || (navigator.language.startsWith('zh') ? 'zh' : 'en');
+    const lang = localStorage.getItem('meshlet-lang') || (navigator.language.startsWith('zh') ? 'zh' : 'en');
     const t = i18n[lang];
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
-
-    // Static labels
-    document.getElementById('secConn').textContent = t.secConn;
-    document.getElementById('secPeers').textContent = t.secPeers;
-    document.getElementById('secLinks').textContent = t.secLinks;
-    document.getElementById('kServer').textContent = t.server;
-    document.getElementById('kDevice').textContent = t.device;
-    document.getElementById('kHub').textContent = t.hub;
-    document.getElementById('kTunnel').textContent = t.tunnel;
-    document.getElementById('kOnline').textContent = t.online;
-    document.getElementById('kHandshake').textContent = t.handshake;
-    document.getElementById('kTraffic').textContent = t.traffic;
-    for (const [id, key] of [['cDiag','diag'],['cRoutes','routes'],['cIfaces','ifaces'],
-        ['cWg','wg'],['cPeers','peers']]) {
+    for (const [id, key] of [['kDevice','device'],['kOverlay','overlay'],['kPeers','peers'],['kTunnel','tunnel'],
+        ['kTraffic','traffic'],['kHandshake','handshake'],['secLinks','links'],['cDiag','diag'],['cRoutes','routes'],
+        ['cIfaces','ifaces'],['cWg','wg'],['cPeers','peersLink'],['cDirect','direct'],
+        ['btnSettings','settings'],['btnLogs','logs']]) {
       document.getElementById(id).textContent = t[key];
     }
-    // English sub-labels (.ce) stay English, forming a zh/en pair with the primary label
-    for (const [id, key] of [['ceDiag','diag'],['ceRoutes','routes'],['ceIfaces','ifaces'],
-        ['ceWg','wg'],['cePeers','peers']]) {
-      document.getElementById(id).textContent = i18n.en[key];
-    }
-    document.getElementById('btnSettings').textContent = t.settings;
-    document.getElementById('btnLogs').textContent = t.logs;
 
-    // ── Status tiers (criteria exactly match main.rs state_tier)──────────────────
-    // The real producer is the agent's accessible_name() full sentence ("Meshlet online" etc.),
-    // lowercased and matched by substring; fixed tier order: degraded → error → online → offline.
-    // snake_case (online/tunnel_only/error…) still tolerated to guard against regression.
     function tierOf(state) {
       const s = String(state || '').toLowerCase();
-      if (s.includes('tunnel only') || s.includes('tunnel_only') ||
-          s.includes('tunnel drift') || s.includes('tunnel_drift') ||
-          s.includes('degraded')) return 'degraded';
+      if (s.includes('tunnel only') || s.includes('tunnel_only') || s.includes('tunnel drift') ||
+          s.includes('tunnel_drift') || s.includes('degraded')) return 'degraded';
       if (s.includes('error') || s.includes('failed')) return 'error';
       if (s.includes('online') || ['connected', 'ready', 'up', 'ok'].includes(s)) return 'online';
       return 'offline';
     }
-
     function fmtBytes(n) {
       if (n == null) return '—';
       if (n < 1024) return n + ' B';
@@ -175,27 +153,35 @@
       if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
       return (n / 1073741824).toFixed(2) + ' GB';
     }
-
-    // status.updated_at (RFC3339, written by the agent) → relative time
     function fmtUpdated(rfc3339) {
       if (!rfc3339) return '—';
       const secs = Math.max(0, Math.round((Date.now() - new Date(rfc3339).getTime()) / 1000));
       if (secs < 3600) return `${t.lastUpdate} ${t.secsAgo(secs)}`;
       return `${t.lastUpdate} ${t.minsAgo(Math.round(secs / 60))}`;
     }
+    function fmtHandshake(value) {
+      if (!value) return t.never;
+      const epoch = typeof value === 'number' ? value : Number(value);
+      if (Number.isFinite(epoch) && epoch > 0) {
+        const secs = Math.max(0, Math.round(Date.now() / 1000 - epoch));
+        return secs < 60 ? t.secsAgo(secs) : t.minsAgo(Math.round(secs / 60));
+      }
+      return String(value);
+    }
 
     function renderHeader(status) {
-      const tier = tierOf(status.state);
-      const hd = document.getElementById('hd');
-      hd.className = 'hd ' + tier;
+      const tier = ['online','degraded','error','offline'].includes(status.tier)
+        ? status.tier : tierOf(status.state);
+      document.getElementById('hd').className = 'hero ' + tier;
       document.getElementById('stLabel').textContent = t.tiers[tier];
       document.getElementById('stLabelEn').textContent = i18n.en.tiers[tier];
       document.getElementById('tip').textContent = status.tooltip || '';
       document.getElementById('upd').textContent = fmtUpdated(status.updated_at);
+      const source = document.getElementById('source');
+      const socket = status.source === 'socket';
+      source.textContent = socket ? t.sourceSocket : t.sourceFiles;
+      source.className = 'source' + (socket ? ' socket' : '');
     }
-
-    // Tunnel state / Overlay IP: same criteria as the settings window's renderConnFromDiag
-    // (get_diag interfaces' real fields name/ipv4/prefix/state); never guess fields.
     function renderDiag(diag) {
       const wgIf = (diag.interfaces || []).find(i => /meshlet|wg/i.test(i.name) && i.ipv4);
       document.getElementById('vOverlayIp').textContent =
@@ -203,41 +189,30 @@
       const wgUp = (diag.interfaces || []).some(i => /meshlet|wg/i.test(i.name) && i.state === 'up');
       document.getElementById('vTunnel').textContent = wgUp ? t.tunnelUp : t.tunnelDown;
     }
-
-    // Peers: get_peers' real fields connected/last_handshake/rx_bytes/tx_bytes
     function renderPeers(peers) {
       const total = peers.length;
       const online = peers.filter(p => p.connected).length;
-      if (total === 0) {
-        document.getElementById('vPeers').innerHTML = `<span class="muted">${t.noPeers}</span>`;
-      } else {
-        document.getElementById('vPeers').textContent = `${online} / ${total}`;
-      }
-      const onPct = total ? Math.round((online / total) * 100) : 0;
-      document.getElementById('barOn').style.width = onPct + '%';
-      document.getElementById('barOff').style.width = (100 - onPct) + '%';
+      const vPeers = document.getElementById('vPeers');
+      if (total === 0) vPeers.innerHTML = `<span class="muted">${t.noPeers}</span>`;
+      else vPeers.textContent = `${online} / ${total}`;
+      const pct = total ? Math.round((online / total) * 100) : 0;
+      document.getElementById('barOn').style.width = pct + '%';
+      document.getElementById('barOff').style.width = (100 - pct) + '%';
       const rx = peers.reduce((a, p) => a + (p.rx_bytes || 0), 0);
       const tx = peers.reduce((a, p) => a + (p.tx_bytes || 0), 0);
-      document.getElementById('vTraffic').textContent = `↓${fmtBytes(rx)} ↑${fmtBytes(tx)}`;
-      // Most recent handshake: a peer's last_handshake is an "N seconds ago" string (generated in main.rs),
-      // so take the numerically smallest (newest) one; if unparsable, honestly show the first entry.
-      let best = null;
+      let newest = 0;
       for (const p of peers) {
-        const m = /(\d+)/.exec(p.last_handshake || '');
-        if (m && (best === null || Number(m[1]) < best)) best = Number(m[1]);
+        const epoch = typeof p.last_handshake === 'number' ? p.last_handshake : Number(p.last_handshake);
+        if (Number.isFinite(epoch) && epoch > newest) newest = epoch;
       }
-      document.getElementById('vHandshake').textContent =
-        best !== null ? t.secsAgo(best) : (peers[0]?.last_handshake || t.never);
+      document.getElementById('vTraffic').textContent = `↓${fmtBytes(rx)} ↑${fmtBytes(tx)}`;
+      document.getElementById('vHandshake').textContent = fmtHandshake(newest);
     }
-
     async function refresh(status) {
-      if (!invoke) return;
       renderHeader(status);
-      // Config (read-only display) and data-plane readings are fetched in parallel; leave '—' honestly when unreadable.
+      if (!invokeRef.fn) return;
       invoke('get_config').then(cfg => {
-        document.getElementById('vServer').textContent = cfg.server_url || '—';
         document.getElementById('vDevice').textContent = cfg.device_name || '—';
-        document.getElementById('vHub').textContent = cfg.hub_endpoint || '—';
       }).catch(() => {});
       invoke('get_diag').then(renderDiag).catch(() => {
         document.getElementById('vOverlayIp').textContent = '—';
@@ -245,33 +220,16 @@
       });
       invoke('get_peers').then(renderPeers).catch(() => {
         document.getElementById('vPeers').innerHTML = `<span class="muted">${t.noPeers}</span>`;
-        document.getElementById('vTraffic').textContent = '—';
-        document.getElementById('vHandshake').textContent = '—';
       });
     }
+    window.__meshletRefresh = status => refresh(status);
+    window.goto = zone => invoke('open_settings_at', { zone }).catch(() => {});
+    window.openLogs = () => invoke('open_log_dir').catch(() => {});
 
-    // Push entry point from the main loop: the Rust polling thread evals it every 3s (while the popup is visible),
-    // sharing one clock with the tray tooltip/icon/menu summary; the popup runs no polling of its own.
-    window.__meshletRefresh = function (status) {
-      refresh(status);
-    };
-
-    // On first open, fetch once by itself (the push clock's next tick arrives later).
-    if (invoke) {
+    whenInvokeReady().then(ready => {
+      if (!ready) { document.getElementById('tip').textContent = 'Tauri IPC unavailable'; return; }
       invoke('get_status').then(refresh).catch(() => {});
-    } else {
-      document.getElementById('tip').textContent = 'Tauri IPC unavailable';
-    }
-
-    // Shortcut entry → open the settings window and navigate there (Rust open_settings_at allow-lists zone)
-    window.goto = function (zone) {
-      if (!invoke) return;
-      invoke('open_settings_at', { zone }).catch(() => {});
-    };
-    window.openLogs = function () {
-      if (!invoke) return;
-      invoke('open_log_dir').catch(() => {});
-    };
+    });
   </script>
 </body>
 </html>

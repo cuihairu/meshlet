@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Button } from 'antd';
 import { api, type Device } from '../../api';
 import { NoNetworkSelected } from '../../components/NoNetworkSelected';
+import { PageHeader } from '../../components/PageHeader';
 import { useLanguage } from '../../i18n/language-context';
 import { formatTime } from '../../lib/format';
 import { useNetwork } from '../../network-context';
@@ -47,10 +49,20 @@ export function TopologyPage() {
 
   return (
     <div className="panel">
-      <h1>{t('page.topology')}</h1>
-      {refreshedAt && (
-        <p className="muted">{t('topology.updated', { time: formatTime(refreshedAt) })}</p>
-      )}
+      <PageHeader
+        title={t('page.topology')}
+        subtitle={
+          refreshedAt
+            ? t('topology.updated', { time: formatTime(refreshedAt) })
+            : t('page.subtitle.topology')
+        }
+        code={selectedNetwork.overlay_cidr}
+        actions={
+          <Button onClick={() => void load()} loading={devices === null}>
+            {t('dashboard.refresh')}
+          </Button>
+        }
+      />
       {devices === null ? (
         <p className="muted">{t('app.loading')}</p>
       ) : (

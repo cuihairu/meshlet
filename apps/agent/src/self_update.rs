@@ -44,6 +44,7 @@ pub fn fetch_manifest(server_url: &str) -> Result<UpdateManifest, String> {
         server_url.trim_end_matches('/')
     );
     let agent = ureq::AgentBuilder::new()
+        .try_proxy_from_env(false)
         .timeout_connect(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .build();
@@ -58,6 +59,7 @@ pub fn download_binary(
 ) -> Result<Vec<u8>, String> {
     let expected = normalize_sha256(expected_sha256)?;
     let agent = ureq::AgentBuilder::new()
+        .try_proxy_from_env(false)
         .timeout_connect(Duration::from_secs(10))
         .timeout(Duration::from_secs(300))
         .build();

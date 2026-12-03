@@ -1,0 +1,15 @@
+[package]
+name = "meshlet-local-ipc"
+description = "Transport-neutral local IPC between meshlet-agent and local clients"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+# Windows has no native AF_UNIX. uds_windows maps the same UnixStream/UnixListener
+# API onto a local named pipe, so the protocol and callers stay identical.
+uds_windows = "1.2.1"

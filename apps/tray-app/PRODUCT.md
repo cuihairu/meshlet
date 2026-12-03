@@ -32,7 +32,7 @@ meshlet agent 的托盘常驻面，让用户**不必打开设置窗**就能完�
 - 托盘现状：菜单**只有 2 项** —— `打开设置` / `退出`（`apps/tray-app/src-tauri/src/main.rs:307-309`）。
 - 图标机制现状：`main.rs:365` 已有 `tray.set_icon(...)` 运行时换图标能力；2026-11-03 图标方案已替换为四态（用户批准）：`icons/icon-online.png`（青实心六边形+中心孔）、`icon-degraded.png`（铜削角）、`icon-offline.png`（灰空心环）、`icon-error.png`（红挖空感叹号）、`icon.png`/`icon.ico`（默认铜色实心）。
 - 设置窗现状：`index.html` 591 行，4 个分区 —— Connection（连接信息 / Hub 配置 / Peers）、诊断（Route table / Interfaces / WireGuard peers）、命令、常规（autostart）。
-- 发布：nightly 每日构建产出 Windows agent+CLI+tray-app zip 与 `install.ps1`（legacy `tray-host` 已于 2026-11-20 退役、由本应用 `meshlet-tray.exe` 接替，`install.ps1` 升级时清退其进程与自启项）；README 明示 **托盘应用 `meshlet-tray.exe` 真机验收仍待完成**（MSI/侧载 imac 亲验，见 `todo.md`）。
+- 发布：nightly 每日构建产出 Windows agent+CLI+tray-app zip 与 `install.ps1`（旧 `tray-host` 已退役并移除源码，`meshlet-tray.exe` 是唯一托盘应用；安装器仍清退历史版本的进程与自启项）；README 明示 **托盘应用 `meshlet-tray.exe` 真机验收仍待完成**（MSI/侧载 imac 亲验，见 `todo.md`）。
 - 平台可得性：本机为 Linux headless，**无法截取真实 Windows 托盘与 macOS 菜单栏的现状图**；Windows 实机 `openclaw` 当前离线（No route to host）；macOS 无可用实机。
 
 ## Capabilities and Constraints
@@ -56,8 +56,8 @@ Open decisions（不代为决定）：
 
 ## Brand Commitments
 
-- Logo 资产归用户所有，**不得自行替换或生成代餐**（`logo.svg`、`logo-copper.svg`、`logo-teal.svg`）。
-- 已知品牌配色线索：README 徽章载明 `logo-B amber copper #C97B2E`；图标资源现存 copper / teal / gray 三色。配色决策留给 new-work，此处仅记录既有资产事实。
+- Logo 资产归用户所有；现行标识为「六边形汇聚」，三色 SVG 源文件均保留（`logo.svg`、`logo-copper.svg`、`logo-teal.svg`），未在替换中删除。
+- 品牌配色：README 徽章沿用 `logo-B amber copper #C97B2E`；中心节点用深青 `#0F6E56` 强调。copper / teal / gray 三色资产继续并存。
 
 ## Evidence on Hand
 

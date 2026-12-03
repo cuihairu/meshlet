@@ -27,6 +27,7 @@ pub mod desktop_unsupported;
 pub mod direct;
 pub mod direct_rtt;
 pub mod instance_lock;
+pub mod local_ipc;
 pub mod mcp;
 pub mod net_event;
 pub mod probe;

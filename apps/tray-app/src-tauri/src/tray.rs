@@ -1,15 +1,15 @@
 //! Tray summary/menu construction and popup geometry.
 
-use crate::commands::get_status;
+use crate::commands::{get_peers_blocking, get_status};
 use crate::i18n;
-use crate::state::{get_peers, state_tier};
+use crate::state::state_tier;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 
 /// Current text of the menu's first-row summary (state + direct-peer count; language follows the tray language).
 pub(crate) fn tray_summary_text() -> String {
     let status = get_status();
     let state = status["state"].as_str().unwrap_or("unknown");
-    let peers = get_peers();
+    let peers = get_peers_blocking();
     let (online, total) = i18n::peers_summary(&peers);
     i18n::summary_line(state_tier(state), online, total, &i18n::read_tray_lang())
 }

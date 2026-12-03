@@ -277,8 +277,9 @@ pub fn parse_ss_udp_listen_ports(output: &str, needle: &str) -> Vec<u16> {
 
 pub(crate) use parser::{
     chrono_now_iso, enforced_tunnel_mtu, foreign_route_line, is_lan_interface, mtu_matches_planned,
-    parse_default_route_interface, parse_ip_octet_addrs, parse_ip_octet_subnets, parse_link_mtu,
-    parse_wg_dump_diag_line, route_source,
+    overlapping_route_conflict, parse_default_gateway, parse_default_route_interface,
+    parse_dns_servers, parse_ip_octet_addrs, parse_ip_octet_subnets, parse_link_mtu,
+    parse_route_line_destination, parse_wg_dump_diag_line, route_source, LocalEgress,
 };
 
 pub use backend::LinuxNetworkBackend;

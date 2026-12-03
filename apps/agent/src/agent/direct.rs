@@ -645,10 +645,17 @@ impl super::Agent {
                 public_key,
                 allowed_ips,
                 endpoint,
+                verified,
             } => {
+                // An unverified peer must not own AllowedIPs: the hub's
+                // whole-range route stays authoritative until a fresh
+                // handshake proves the direct path (2026-12-03 work-runner
+                // incident: DirectPending with a /32 blackholed return traffic).
+                let effective: &[meshlet_domain::Ipv4Cidr] =
+                    if *verified { allowed_ips } else { &[] };
                 if let Err(e) = self.backend.set_direct_peer_sync(
                     public_key,
-                    allowed_ips,
+                    effective,
                     *endpoint,
                     keepalive_secs(),
                 ) {

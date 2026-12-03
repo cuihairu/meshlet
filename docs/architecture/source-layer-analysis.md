@@ -50,7 +50,7 @@ The task layer deliberately extends the no-server-shell-command rule with an exp
 
 The Axum router exposes public, management, and agent API surfaces under one process. Management requests authenticate as users, and mutating requests require `WriteUser` plus CSRF (`apps/server/src/auth.rs:504` and `:521`); agent requests use a separate Bearer extractor (`apps/server/src/agent.rs:223`). The router composition and static console fallback are explicit (`apps/server/src/lib.rs:979` and `:1113`). There is no standalone generic schema file beyond the API contracts in `crates/meshlet-api-types/src/lib.rs:8`, `docs/architecture/api-contract.md`, and `docs/public/api/openapi.yaml`.
 
-The CLI and local UIs are separate consumers of state. The CLI reads agent-produced files and calls only the task API (`apps/cli/src/main.rs:78` and `:896`); the Tauri tray reads and writes local config and status JSON (`apps/tray-app/src-tauri/src/main.rs:57`); the Windows tray host (retired from the shipping surface on 2026-11-20, replaced by the Tauri tray; source retained in the workspace) listens to no agent channel and polls status files while rebuilding menus (`apps/tray-host/src/main.rs:106` and `:430`).
+The CLI and local UI are separate consumers of state. The CLI reads agent-produced files and calls only the task API (`apps/cli/src/main.rs:78` and `:896`); the Tauri tray reads and writes local config and status JSON (`apps/tray-app/src-tauri/src/main.rs:57`). The retired Win32 tray host was removed from the workspace in 2026-12; `meshlet-tray.exe` is the only tray application.
 
 ### Observability and Diagnostics Layer
 
@@ -69,7 +69,7 @@ Systemd units define two server modes: control-plane-only and dataplane-enabled.
 5. **OS backends are isolated behind one boundary** because all callers use the platform `SystemBackend` alias (`crates/meshlet-network/src/lib.rs:89`) and the trait owns inspect/apply/rollback semantics (`crates/meshlet-network/src/lib.rs:707`).
 6. **Publishing remains its own bounded subsystem** because it has typed validation and an independent local task runtime (`crates/meshlet-publish/src/plan.rs:43` and `crates/meshlet-publish/src/runtime.rs:128`).
 7. **Tasks are explicit exception traffic** because the task module itself documents the operator-issued command exception to the normal structured-plan discipline (`apps/server/src/task.rs:13`).
-8. **API and local-interface channels are separated** because management auth, agent auth, and file-based local UI inputs use distinct boundaries (`apps/server/src/auth.rs:504`, `apps/server/src/agent.rs:223`, and `apps/tray-host/src/main.rs:106`).
+8. **API and local-interface channels are separated** because management auth, agent auth, and local UI inputs use distinct boundaries (`apps/server/src/auth.rs:504`, `apps/server/src/agent.rs:223`).
 9. **Evidence is append-only and runtime-derived** because metrics, diagnostics, heartbeats, receipts, and probe reports update separately from desired state (`apps/server/src/metrics.rs:31`, `apps/server/src/diagnostics.rs:60`, and `apps/server/src/publish.rs:1320`).
 10. **Lifecycle security is deployment-scoped** because the base server unit intentionally has no capabilities while the dataplane drop-in and agent unit add only the required network capabilities (`deploy/systemd/meshlet-server.service:28`, `deploy/systemd/meshlet-server.service.d/dataplane.conf:2`, and `deploy/systemd/meshlet-agent.service:35`).
 

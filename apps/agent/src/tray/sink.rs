@@ -104,7 +104,7 @@ impl TraySink {
             "icon_16": "icon-16.png",
             "icon_24": "icon-24.png",
             "updated_at": chrono::Utc::now().to_rfc3339(),
-            // Display fields for the local panel (tray-host `panel` module): version + desktop session probe.
+            // Display fields for local consumers: version + desktop session probe.
             // Both are readings this process already has, so no new collection is added; `status_unchanged` compares
             // them together - a legacy file is backfilled at the first publish after an upgrade, and then is not rewritten every tick.
             "version": env!("CARGO_PKG_VERSION"),

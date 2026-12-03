@@ -1,4 +1,9 @@
-//! Tauri IPC handlers for local state, settings, peers, diagnostics, and navigation.
+//! Tauri IPC handlers, backed by the local agent socket.
+//!
+//! All read commands first ask the agent over local IPC. If the agent is not
+//! running (or an older build has no socket), they fall back to the original
+//! state files and report the source honestly so the UI never claims freshness
+//! it cannot prove.
 
 use crate::config_io::{meshlet_config_path, rebuild_config};
 // Used only by the windows branch (open_log_dir's explorer call); compiled out on non-windows
@@ -6,18 +11,60 @@ use crate::config_io::{meshlet_config_path, rebuild_config};
 #[cfg(windows)]
 use crate::config_io::meshlet_state_dir;
 use crate::state::goto_zone_js;
+use meshlet_local_ipc::Request;
+use serde_json::Value;
+use std::path::PathBuf;
 use tauri::Manager;
 
+fn state_dir() -> PathBuf {
+    PathBuf::from(crate::config_io::meshlet_state_dir())
+}
+
+/// Ask the agent; `None` means IPC is unavailable and the caller should fall back.
+fn ask_agent(request: Request) -> Option<Value> {
+    meshlet_local_ipc::call(&state_dir(), request).ok()
+}
+
+/// Exposed to both windows so the header can label the data source truthfully.
 #[tauri::command]
-pub(crate) fn get_status() -> serde_json::Value {
-    crate::state::get_status()
+pub(crate) fn get_data_source() -> &'static str {
+    if ask_agent(Request::Ping).is_some() {
+        "socket"
+    } else {
+        "files"
+    }
 }
 
 #[tauri::command]
-pub(crate) fn get_config() -> serde_json::Value {
-    let config_path = meshlet_config_path();
-    let text = std::fs::read_to_string(config_path).unwrap_or_default();
-    // Parse TOML into JSON naively (avoids an extra dependency)
+pub(crate) fn get_status() -> Value {
+    let (mut value, source) = match ask_agent(Request::Status) {
+        Some(value) => (value, "socket"),
+        None => (crate::state::get_status(), "files"),
+    };
+    let state = value
+        .get("state")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let tier = format!("{:?}", crate::state::state_tier(state)).to_lowercase();
+    if let Value::Object(ref mut map) = value {
+        map.insert("tier".into(), Value::String(tier));
+        map.insert("source".into(), Value::String(source.into()));
+    }
+    value
+}
+
+#[tauri::command]
+pub(crate) async fn get_config() -> Value {
+    tauri::async_runtime::spawn_blocking(|| match ask_agent(Request::Config) {
+        Some(value) => value,
+        None => read_config_from_file(),
+    })
+    .await
+    .unwrap_or_default()
+}
+
+fn read_config_from_file() -> Value {
+    let text = std::fs::read_to_string(meshlet_config_path()).unwrap_or_default();
     let mut result = serde_json::Map::new();
     for line in text.lines() {
         let line = line.trim();
@@ -27,11 +74,11 @@ pub(crate) fn get_config() -> serde_json::Value {
         if let Some((key, value)) = line.split_once('=') {
             result.insert(
                 key.trim().to_string(),
-                serde_json::Value::String(value.trim().trim_matches('"').to_string()),
+                Value::String(value.trim().trim_matches('"').to_string()),
             );
         }
     }
-    serde_json::Value::Object(result)
+    Value::Object(result)
 }
 
 #[tauri::command]
@@ -46,21 +93,36 @@ pub(crate) fn save_config(
     std::fs::write(config_path, content).map_err(|error| error.to_string())
 }
 
+/// Blocking peer snapshot shared by the tray menu summary and the async command.
+pub(crate) fn get_peers_blocking() -> Vec<Value> {
+    ask_agent(Request::Peers)
+        .and_then(|value| serde_json::from_value::<Vec<Value>>(value).ok())
+        .unwrap_or_else(crate::state::get_peers)
+}
+
 #[tauri::command]
-pub(crate) async fn get_peers() -> Vec<serde_json::Value> {
-    // A synchronous wg subprocess once blocked the main thread (frozen settings window, 2026-11-20
-    // imac report); moved to the blocking thread pool so the main thread only awaits.
-    tauri::async_runtime::spawn_blocking(crate::state::get_peers)
+pub(crate) async fn get_peers() -> Vec<Value> {
+    // Both the socket call and the old wg.exe fallback run off the main thread:
+    // a synchronous probe once froze the settings window (2026-11-20 imac report).
+    tauri::async_runtime::spawn_blocking(get_peers_blocking)
         .await
         .unwrap_or_default()
 }
 
-/// Direct-peer table (`<state_dir>/direct-peers.json`, maintained by the agent's reconciliation loop).
-/// Data source for the settings window's Direct tab: name/virtual_ipv4/endpoint/rtt_ms/last_handshake_at.
+/// Direct-peer table from the agent's reconciliation loop.
 #[tauri::command]
-pub(crate) fn get_direct_peers() -> Vec<serde_json::Value> {
-    let path =
-        std::path::Path::new(&crate::config_io::meshlet_state_dir()).join("direct-peers.json");
+pub(crate) async fn get_direct_peers() -> Vec<Value> {
+    tauri::async_runtime::spawn_blocking(|| {
+        ask_agent(Request::DirectPeers)
+            .and_then(|value| serde_json::from_value::<Vec<Value>>(value).ok())
+            .unwrap_or_else(read_direct_peers_from_file)
+    })
+    .await
+    .unwrap_or_default()
+}
+
+fn read_direct_peers_from_file() -> Vec<Value> {
+    let path = state_dir().join("direct-peers.json");
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(_) => return Vec::new(),
@@ -75,8 +137,12 @@ pub(crate) fn get_commands() -> Vec<meshlet_commands::CommandSpec> {
 
 #[tauri::command]
 pub(crate) async fn get_diag() -> Result<meshlet_network::NetworkDiagnostics, String> {
-    // Diagnostics is a synchronous whole-system probe (same freeze-risk class) and is moved off the main thread like get_peers.
     tauri::async_runtime::spawn_blocking(|| {
+        if let Some(value) = ask_agent(Request::Diagnostics) {
+            if let Ok(diagnostics) = serde_json::from_value(value) {
+                return Ok(diagnostics);
+            }
+        }
         meshlet_network::SystemBackend::new()
             .diagnostics_sync()
             .map_err(|error| error.to_string())

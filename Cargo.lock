@@ -2503,6 +2503,7 @@ dependencies = [
  "libc",
  "meshlet-config",
  "meshlet-domain",
+ "meshlet-local-ipc",
  "meshlet-network",
  "meshlet-publish",
  "rmcp",
@@ -2581,6 +2582,15 @@ name = "meshlet-executor"
 version = "0.1.0"
 dependencies = [
  "tokio",
+]
+
+[[package]]
+name = "meshlet-local-ipc"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "uds_windows",
 ]
 
 [[package]]
@@ -2663,6 +2673,7 @@ name = "meshlet-tray"
 version = "0.1.0"
 dependencies = [
  "meshlet-commands",
+ "meshlet-local-ipc",
  "meshlet-network",
  "rand 0.9.5",
  "serde",
@@ -2671,19 +2682,6 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
-]
-
-[[package]]
-name = "meshlet-tray-host"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
- "windows-sys 0.59.0",
- "winresource",
 ]
 
 [[package]]
