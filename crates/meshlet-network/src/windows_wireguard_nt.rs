@@ -768,11 +768,20 @@ mod exec {
         wireguard: &wireguard_nt::Wireguard,
         adapter_name: &str,
     ) -> Result<wireguard_nt::Adapter, NetworkError> {
-        wireguard_nt::Adapter::open(wireguard, adapter_name)
-            .or_else(|_| {
+        match wireguard_nt::Adapter::open(wireguard, adapter_name) {
+            Ok(adapter) => {
+                tracing::debug!(adapter = adapter_name, "nt: opened existing adapter");
+                Ok(adapter)
+            }
+            Err(_) => {
+                // Startup-disconnect tracing: a create here means the
+                // adapter did not survive (process restart drops it), so
+                // this line marks the cold-rebuild path in the log.
+                tracing::info!(adapter = adapter_name, "nt: adapter not present, creating");
                 wireguard_nt::Adapter::create(wireguard, NT_ADAPTER_POOL, adapter_name, None)
-            })
-            .map_err(|e| nt_map_err(&format!("open or create adapter {adapter_name}"), e))
+                    .map_err(|e| nt_map_err(&format!("open or create adapter {adapter_name}"), e))
+            }
+        }
     }
 
     /// wireguard-nt runtime: **persistently holds** handles to created
@@ -858,10 +867,33 @@ mod exec {
                         .expect("adapter inserted above")
                 }
             };
-            adapter
-                .set_config(&set_interface)
-                .map_err(|e| nt_map_err("adapter set_config", e))?;
-            adapter.up().map_err(|e| nt_map_err("adapter up", e))?;
+            // Startup-disconnect tracing: record each kernel-touching step
+            // of the apply — a drop between "plan received" and "apply
+            // completed" must name the exact step that broke. Public key
+            // prefixes only; private key material is never logged.
+            for peer in &set_interface.peers {
+                if let Some(key) = peer.public_key {
+                    tracing::debug!(
+                        adapter = %plan.adapter_name,
+                        peer = %BASE64.encode(key).chars().take(8).collect::<String>(),
+                        "nt: peer in apply plan"
+                    );
+                }
+            }
+            if let Err(error) = adapter.set_config(&set_interface) {
+                tracing::warn!(adapter = %plan.adapter_name, %error, "nt: set_config FAILED");
+                return Err(nt_map_err("adapter set_config", error));
+            }
+            tracing::info!(
+                adapter = %plan.adapter_name,
+                peers = set_interface.peers.len(),
+                "nt: set_config OK"
+            );
+            if let Err(error) = adapter.up() {
+                tracing::warn!(adapter = %plan.adapter_name, %error, "nt: adapter up FAILED");
+                return Err(nt_map_err("adapter up", error));
+            }
+            tracing::info!(adapter = %plan.adapter_name, "nt: adapter up OK");
             // Address assignment carries host bits (the interface address
             // 10.x.y.z itself), while route targets come from canonical
             // allowed_ips (host bits always zero) — both constraints are
@@ -869,10 +901,23 @@ mod exec {
             // (the PoC's trunc lesson was that host bits entering
             // CreateIpForwardEntry2 raise error 87, which a canonical
             // CIDR can never trigger).
-            adapter
-                .set_default_route(&[ipnet::IpNet::V4(addr_net)], &set_interface)
-                .map_err(|e| nt_map_err("assign address and routes", e))?;
+            if let Err(error) =
+                adapter.set_default_route(&[ipnet::IpNet::V4(addr_net)], &set_interface)
+            {
+                tracing::warn!(adapter = %plan.adapter_name, %error, "nt: assign address and routes FAILED");
+                return Err(nt_map_err("assign address and routes", error));
+            }
+            tracing::info!(
+                adapter = %plan.adapter_name,
+                address = %addr_net,
+                "nt: address and routes assigned"
+            );
             let readback = adapter.get_config();
+            tracing::info!(
+                adapter = %plan.adapter_name,
+                listen_port = readback.listen_port,
+                "nt: apply completed"
+            );
             Ok(readback.listen_port)
         }
 

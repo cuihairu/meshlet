@@ -18,6 +18,16 @@ impl super::Agent {
             Ok(entry) => entry.last_good_plan.clone(),
             Err(_) => None,
         };
+        // Startup-disconnect tracing (user directive 2026-12-01): record the
+        // plan as received before any kernel work, so a drop during apply
+        // leaves a "plan arrived" breadcrumb in the log even when the apply
+        // itself fails before writing anything.
+        tracing::info!(
+            revision = plan.desired_revision,
+            peers = plan.tunnel.peers.len(),
+            interface = %plan.tunnel.name,
+            "reconcile: plan received"
+        );
         let snapshot = self
             .backend
             .inspect_sync()
@@ -166,6 +176,15 @@ impl super::Agent {
         // Hub entry-address fallback (§16.4: the server does not deliver the agent's network location): when the
         // plan carries no endpoint, fill it from the local `[dataplane] hub_endpoint` - this only affects this
         // kernel push; the ledger still records the server's original plan (desired_config_hash does not change because of it).
+        // Startup-disconnect tracing: the apply is the kernel-touching moment
+        // — the exact window where "start it and the network drops" happens.
+        // Record what we are about to push, then whether it landed.
+        tracing::info!(
+            interface = %local_plan.tunnel.name,
+            peers = local_plan.tunnel.peers.len(),
+            routes = local_plan.routes.len(),
+            "reconcile: applying plan to kernel"
+        );
         let transition = self.backend.apply_device_plan_sync(
             &local_plan,
             self.private_key.clone(),
@@ -173,11 +192,13 @@ impl super::Agent {
             &direct_keys,
         );
         if let Err(error) = transition {
+            tracing::error!(%error, "reconcile: kernel apply FAILED");
             return Err(self.fail_transition(
                 last_good.as_ref(),
                 format!("apply the desired plan: {error}"),
             ));
         }
+        tracing::info!("reconcile: kernel apply OK");
         let matches = self
             .backend
             .device_plan_matches_sync(&local_plan, &direct_keys)

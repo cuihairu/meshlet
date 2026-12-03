@@ -93,6 +93,9 @@ fn monitor(events: Sender<()>) {
                 libc::close(fd);
                 return;
             }
+            // Startup-disconnect tracing: make the event stream visible in the
+            // log — a silent monitor looks identical to "no network changed".
+            tracing::debug!("net-event: netlink link/addr change observed");
         }
     }
 }
@@ -118,6 +121,9 @@ fn monitor(events: Sender<()>) {
         if events.send(()).is_err() {
             return;
         }
+        // Startup-disconnect tracing: make the event stream visible in the
+        // log — a silent monitor looks identical to "no network changed".
+        tracing::debug!("net-event: windows addr-table change observed");
     }
 }
 
