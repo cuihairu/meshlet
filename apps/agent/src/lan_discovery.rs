@@ -305,14 +305,15 @@ mod tests {
             ),
         );
 
-        let merged = merge_discovered_faces(&[authorized.clone()], &cache, now);
+        let merged = merge_discovered_faces(std::slice::from_ref(&authorized), &cache, now);
         assert_eq!(merged.len(), 1, "unknown peers are never introduced");
         assert!(merged[0]
             .endpoints
             .iter()
             .any(|c| c.ip.to_string() == "192.168.1.77"));
 
-        let expired_merge = merge_discovered_faces(&[authorized.clone()], &expired, now);
+        let expired_merge =
+            merge_discovered_faces(std::slice::from_ref(&authorized), &expired, now);
         assert_eq!(expired_merge.len(), 1);
         assert!(expired_merge[0]
             .endpoints
