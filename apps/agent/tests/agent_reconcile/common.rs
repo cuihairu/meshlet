@@ -605,6 +605,7 @@ pub(crate) fn agent_in_direct(
             direct_connect: DirectConnectConfig {
                 enabled: true,
                 listen_port,
+                ..DirectConnectConfig::default()
             },
             ..DataplaneConfig::default()
         },
