@@ -57,7 +57,7 @@ Open decisions（不代为决定）：
 ## Brand Commitments
 
 - Logo 资产归用户所有；现行标识为「六边形汇聚」，三色 SVG 源文件均保留（`logo.svg`、`logo-copper.svg`、`logo-teal.svg`），未在替换中删除。
-- 品牌配色：README 徽章沿用 `logo-B amber copper #C97B2E`；中心节点用深青 `#0F6E56` 强调。copper / teal / gray 三色资产继续并存。
+- 品牌配色：铜色 `logo-copper.svg`（`#C97B2E`）为 README 与文档站默认标识，中心节点用深青 `#0F6E56` 强调；copper / teal / gray 三色 SVG 源文件继续并存。README 已移除过期的「logo 方案」徽章。
 
 ## Evidence on Hand
 
