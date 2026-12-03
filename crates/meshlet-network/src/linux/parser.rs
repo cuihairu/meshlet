@@ -228,15 +228,11 @@ pub(crate) fn route_source(route_get: &str, tunnel: &str) -> Option<Ipv4Addr> {
     (!source.is_unspecified() && !source.is_loopback()).then_some(source)
 }
 
-/// §18.3: decide whether one line of `ip route show exact <dst>` is a "foreign
-/// route not going through the managed interface". Returns `Some(raw line)`
-/// for a conflict — the target prefix is already pointed at a different path,
-/// and `ip route replace` would silently take it over, so the operation must
-/// be refused explicitly; `None` means an existing route through the managed
-/// interface (a Meshlet-owned object, where rewriting it idempotently is a
-/// normal plan change). Lines whose `dev` cannot be parsed (blackhole /
-/// changed output format) are treated as conflicts — fail closed, never let an
-/// unknown object through.
+/// Legacy exact-prefix conflict check (§18.3). H3 now uses
+/// [`overlapping_route_conflict`] in production, which also catches subnet and
+/// supernet takeovers; this helper is kept only for the regression tests that
+/// document the old fail-closed behaviour of lines without a `dev` field.
+#[cfg(test)]
 pub(crate) fn foreign_route_line(line: &str, interface: &str) -> Option<String> {
     let tokens: Vec<&str> = line.split_whitespace().collect();
     match tokens

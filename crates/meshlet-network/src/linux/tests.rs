@@ -831,8 +831,8 @@ mod tests {
         assert_eq!(
             parse_dns_servers(resolv),
             vec![
-                "223.5.5.5".parse().unwrap(),
-                "114.114.114.114".parse().unwrap()
+                "223.5.5.5".parse::<Ipv4Addr>().unwrap(),
+                "114.114.114.114".parse::<Ipv4Addr>().unwrap()
             ]
         );
         assert!(parse_dns_servers("").is_empty());

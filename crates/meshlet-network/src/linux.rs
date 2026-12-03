@@ -276,11 +276,16 @@ pub fn parse_ss_udp_listen_ports(output: &str, needle: &str) -> Vec<u16> {
 }
 
 pub(crate) use parser::{
-    chrono_now_iso, enforced_tunnel_mtu, foreign_route_line, is_lan_interface, mtu_matches_planned,
+    chrono_now_iso, enforced_tunnel_mtu, is_lan_interface, mtu_matches_planned,
     overlapping_route_conflict, parse_default_gateway, parse_default_route_interface,
     parse_dns_servers, parse_ip_octet_addrs, parse_ip_octet_subnets, parse_link_mtu,
-    parse_route_line_destination, parse_wg_dump_diag_line, route_source, LocalEgress,
+    parse_wg_dump_diag_line, route_source, LocalEgress,
 };
+// Only used by the H3 regression tests after the production path moved to
+// `overlapping_route_conflict`; keeping them out of the non-test build avoids
+// dead-code/unused-import warnings on Linux CI.
+#[cfg(test)]
+pub(crate) use parser::{foreign_route_line, parse_route_line_destination};
 
 pub use backend::LinuxNetworkBackend;
 pub use parser::{parse_ping_rtt_ms, run_ping_rtt};
