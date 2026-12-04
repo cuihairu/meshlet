@@ -63,6 +63,37 @@
   - 【2026-11-22 夜·设置窗时间显示 + 排序（R-UI-1，用户反馈批：直连表「N 秒前」看不出是哪一天、列表不按时间倒序）】落 **0530fcd** + dist 同步 **95f2ca9**：①`state.rs` 原在 Rust 侧硬编码 `format!("{} 秒前", now - handshake)`——超过一天的握手直接显示「61028 秒前」，无日期且前端拿到的是已格式化的字符串，既不可解析也不可排序；改为把原始 epoch 交给前端 `fmtEpoch` 统一渲染，`connected` 判定仍留在后端（180s 窗口不变）。②`fmtEpoch` 超过 86400s 不再返回「N 天前」，改走新增 `fmtAbs`（`toLocaleString(zh-CN|en-US)`，解析失败回退相对值）——实测 3 天前→`2026/11/19 21:56:12`、30 天前→`2026/10/23 21:56:12`，当天内的秒/分/小时仍用相对值。③peer 列表原直接按后端 JSON 顺序渲染（无 `.sort(`），改为 `[...peers].sort((a,b)=>(b.last_handshake||0)-(a.last_handshake||0))`，null 端点沉底；直连表按 `last_handshake_at` 同样倒序。**验证**：`cargo check`（tray-app）0 error；node 脚本实测 fmtEpoch 五档 + 三端点排序 PASS。`apps/tray-app/dist/index.html` 是 tracked 产物且用户实际打开的就是它，已同步。**边界如实**：imac 侧 tray-app 侧载版仍是旧包，需重打包 `cargo tauri build`（win-unsigned 1.6GB 级）才在真机生效；console 侧 `formatTime`（`toLocaleString`）本就带日期，不在本缺陷面。
   - ⑤机制（6d20fad）：`[dataplane] hub_endpoint = "a:51820,b:51820"` 逗号分隔；`DataplaneConfig::hub_endpoints()` 切分去空去重（原字段仍原样单串，契约兼容）；新模块 `apps/agent/src/agent/hub_failover.rs` 纯决策 `decide()`（现役握手年龄 ≤ 60s=2.4×HUB_KEEPALIVE 保，>60s 轮换下一个；尚无握手给 grace=2×poll（下限 60s）等首轮握手才轮换，防 fresh start 误转）+ 账本 `{state_dir}/hub-endpoint.json`（index+selected_at_ms，只在**选择变化时**落盘——30s 轮询不写盘 churn）；reconcile 读 hub peer（`tunnel.peers[0]`，服务端计划恒单 hub peer）握手年龄 → 选择 → 轮换置 `Reason::HubEndpointRotated` 强制一次重放（本地兜底不进期望哈希，漂移判定看不到新端点）。**单/零端点逐字节零变化**（不查握手、不落账本、不强制重放）；`save()` 缺父目录自动建。
 
+## 网络稳定性演进（2026-12-04）
+
+依据：`docs/zh/analysis/network-stability-discovery-and-forwarding-2026-12-04.md` 第 8–9 节；历史机制调研见 `docs/analysis/stability-proposal-2026-11-13.md`。现有 direct 两阶段切换、trusted underlay、多 hub endpoint、last-good 恢复和网络事件唤醒不重复登记为新功能。**运行事实校正（2026-12-04 用户确认）：当前只有一台 hub，且已有断线均未表现为 hub 离线。**因此 NET-STAB-02 降为 P2，不再作为当前断线治理的 P0 或前置；P0 先获得故障证据并处理误判、路径质量和地址变化。条目 ID 保持稳定，排列顺序即实施优先级。
+
+- [ ] **NET-STAB-01 [P0] 稳定性 SLO 指标与故障基线**：统一导出 direct/relay 占比、路径 RTT/丢包/抖动、切换原因和结果、握手年龄、控制面最后成功时间、promote/demote/退避状态、配置恢复和 agent 重启计数；本地事件日志必须有界轮转，metrics 不得引入 endpoint 等无界高基数标签。
+  - 验收：指标可由 server/agent 实际读数复核；故障注入能对应到切换事件；完成 kill relay、禁 ICMP、断 UDP、错误 MTU、Wi-Fi 漫游、控制面离线、agent 崩溃和坏配置基线矩阵，为 R-07 soak 提供连续数据来源。
+- [ ] **NET-STAB-06 [P0] 多信号健康仲裁**：组合 WireGuard 握手、overlay/underlay 探测、实际收发字节、路由/网卡变化和控制面状态；明确区分“无证据”“暂时未知”和“明确失败”，控制面离线不直接判数据面离线，ICMP 全丢不覆盖新鲜握手。
+  - 验收：禁 ICMP、停 server、保持真实业务流量、只断 underlay、只断 overlay 等场景的状态分类正确；缺证据不会触发误切；真实断链能在预算内回退并留下可诊断原因。
+- [ ] **NET-STAB-05 [P0] 地址与端口动态刷新**：DHCP、Wi-Fi、网卡和实际 WG 端口变化后，无需重启即动态刷新 LAN/underlay 地址及 LAN beacon；旧候选按 TTL 过期，发现失败不影响 relay。
+  - 验收：地址变化后新候选在本轮网络事件收敛，beacon 不再宣传旧地址/旧端口；未知/未授权节点仍不能借发现入网；覆盖 DHCP 改址、网卡增删、漫游和 Windows 实际端口回退。
+- [ ] **NET-STAB-07 [P0] MTU、DNS 与路由故障矩阵**：补强实际路径 MTU/DF 大包探测、overlay DNS 自依赖检查、默认路由/物理网关/LAN 冲突检查和 endpoint 路由隔离；网络变化后重新计算路径与 MTU，继续复用预检和 last-good 恢复。
+  - 验收：PPPoE、双层隧道、小 MTU、错误 DNS、重叠 LAN 和默认路由冲突均有确定结果；坏计划不会写坏内核；恢复后路由、DNS、MTU 和业务流量一致，不能只验证接口存在。
+- [ ] **NET-STAB-04 [P1] direct 与 relay 统一质量评估**：在安全和路由约束之后，将 relay 纳入 RTT、丢包、抖动、握手和真实流量进展的统一质量模型；支持 direct/relay 策略优先级、成本和运营约束，保留改善比例、连续确认、冷却及回滚，不做单次最低 RTT 切换。
+  - 验收：构造 direct 20ms/relay 10ms 和相反场景验证策略结果；劣化 relay 不因单次低 RTT 被选中；持续抖动不引发切换环；direct 晋升仍经过空 AllowedIPs 和握手验证，失败时 relay 保底。
+- [ ] **NET-STAB-11 [P1] IPv6 与 STUN 直连增强**：在地址模型、API、路由和防火墙完整支持后增加公网 IPv6 direct 候选；以 STUN 补充公网映射和 NAT 行为证据，减少无效打洞。IPv6/STUN 失败不得影响 IPv4 或 relay。
+  - 验收：IPv6 与 IPv4 候选可安全回退；STUN 不可用、对称 NAT 和 UDP 不通均返回真实状态，不伪造公网候选；打洞失败有明确原因和退避，不产生 promote/demote 环。
+- [ ] **NET-STAB-08 [P1] 生命周期与升级故障验收**：复用现有 systemd/SCM、实例锁、日志轮转、状态恢复、原子升级和回滚，不另造守护进程；补齐 Windows SCM 真机、崩溃重启、损坏状态、断电/重启、升级失败和后端切换清理验收。
+  - 验收：各支持平台的自动启动和崩溃恢复通过；状态文件损坏不泄漏私钥、不接管错误接口；升级失败保留旧数据面；wireguard.exe/NT 等后端切换后无残留服务、端口和路由冲突。
+- [ ] **NET-STAB-03 [P1] 控制面离线自治**：明确 last-good plan、relay 集合、授权撤销和凭据过期的本地信任边界；临时 HTTP/DNS 超时不得被当成撤权，控制面恢复后按 revision 收敛且不无条件重建隧道。
+  - 验收：停 server 后已有业务持续；仅使用本地可信状态重启 agent 后按设计恢复或明确拒绝；server 恢复后无多余 apply；真正撤销/凭据失效场景不错误沿用旧授权；记录最长离线时间和恢复时间。
+- [ ] **NET-STAB-02 [P2] 独立多 relay 主备**：领域模型和计划支持多个具有独立 WireGuard 身份的 relay，不只复用同一 hub 的多个 endpoint；agent 持久化 relay 集合，主 relay 故障时经握手验证切到备用 relay，控制面离线也可使用本地集合，relay 不获得节点私钥。当前仅一台 hub 且断线未见 hub 离线，本项是后续冗余能力，不宣称能修复当前断线。
+  - 验收：受控拓扑部署两个独立 relay；停主 relay 后双向 overlay 流量在明确预算内恢复，主 relay 恢复不造成反复切换；切换全程无 overlay 回环、无错误路由接管；server 离线时主备切换仍有效。第一阶段不做多 relay 聚合。
+- [ ] **NET-STAB-09 [P2] 多出口 active-backup**：面向宽带+蜂窝/专线场景维护出口级路径和健康状态，先实现主备及动态主备，不做完整聚合；出口切换仍需满足 endpoint 路由隔离和 WireGuard 两阶段验证。
+  - 验收：停主出口后业务经备出口恢复，主出口恢复按迟滞策略回切；无默认路由丢失、无隧道套隧道；连续 flap 有退避，蜂窝计费和路径优先级可配置。
+- [ ] **NET-STAB-10 [P2] TLS/TCP 443 最后回退**：仅在前述基础能力稳定后立项；需要独立用户态 WireGuard、帧协议、relay 会话管理、认证和路由切换，不能把 UDP 443 当作 TCP 回退；QUIC 不作为 UDP 全封场景的解法。
+  - 验收：真实阻断全部 UDP 后仍可通过 TLS/TCP 443 建立受控通道；认证、并发会话、背压和断线恢复通过；UDP 恢复后经健康确认回切；文档明确 TCP 队头阻塞和性能损失，不把它作为低延迟路径。
+
+**优先实现批次**：A = NET-STAB-01 + NET-STAB-06 + NET-STAB-05（先取证、避免误判、消除陈旧候选）；B = NET-STAB-07 + NET-STAB-04（处理 MTU/路由和路径选择）；C = NET-STAB-11 + NET-STAB-08 + NET-STAB-03。NET-STAB-02 待有第二故障域资源和明确冗余需求后再启动。
+
+**近期明确不做**：完整 multipath 聚合、全流量双发、多地域 relay 调度和控制面多写者双活。若未来启动，须另行提交设计、资源预算和故障验收标准，不得隐含在 NET-STAB-02/09 中勾账。
+
 ## 源码分层分析 2026-11-07
 
 ### 抽象层清单
