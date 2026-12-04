@@ -69,7 +69,7 @@
 
 - [ ] **NET-STAB-01 [P0] 稳定性 SLO 指标与故障基线**：统一导出 direct/relay 占比、路径 RTT/丢包/抖动、切换原因和结果、握手年龄、控制面最后成功时间、promote/demote/退避状态、配置恢复和 agent 重启计数；本地事件日志必须有界轮转，metrics 不得引入 endpoint 等无界高基数标签。
   - 验收：指标可由 server/agent 实际读数复核；故障注入能对应到切换事件；完成 kill relay、禁 ICMP、断 UDP、错误 MTU、Wi-Fi 漫游、控制面离线、agent 崩溃和坏配置基线矩阵，为 R-07 soak 提供连续数据来源。
-- [ ] **NET-STAB-06 [P0] 多信号健康仲裁**：组合 WireGuard 握手、overlay/underlay 探测、实际收发字节、路由/网卡变化和控制面状态；明确区分“无证据”“暂时未知”和“明确失败”，控制面离线不直接判数据面离线，ICMP 全丢不覆盖新鲜握手。
+- [ ] **NET-STAB-06 [P0] 多信号健康仲裁**：组合 WireGuard 握手、overlay/underlay 探测、实际收发字节、路由/网卡变化和控制面状态；明确区分“无证据”“暂时未知”和“明确失败”，控制面离线不直接判数据面离线，ICMP 全丢不覆盖新鲜握手。 【2026-12-05 多信号健康仲裁原语落地（commit 4924a9c）：meshlet-domain 新增 health.rs——三态 PathVerdict up/unknown/down 均带证据串；四路输入：握手 Observed(age)/Never/Unreadable、探测窗 loss_rate+samples、overlay 字节计数 Advancing/Frozen/NoCounters、控制面在线与 underlay 变化（仅诊断上下文，永不翻转判定）；仲裁序：真实流量字节最强→新鲜握手（≤DIRECT_HEALTH_WINDOW_SECS=240，ICMP/UDP 全丢不覆盖）→下线须“曾有成功”（never-handshook 全丢只判 unknown，缺证据不误切）→其余 unknown 并列缺失项；零样本窗视为无证据。13 单测逐条映射验收场景（禁 ICMP/停 server 保业务/只断 underlay/部分丢包/零样本窗/控制面离线不翻转）。fmt+clippy -D warnings+cargo test -p meshlet-domain 211 绿。证据 docs/acceptance-evidence/netstab06-03-domain-primitives-2026-12-05.md。未接线 agent（apps/agent 归 NET-STAB-01 会话），真机故障注入与回退预算验收待接线后窗口】
   - 验收：禁 ICMP、停 server、保持真实业务流量、只断 underlay、只断 overlay 等场景的状态分类正确；缺证据不会触发误切；真实断链能在预算内回退并留下可诊断原因。
 - [ ] **NET-STAB-05 [P0] 地址与端口动态刷新**：DHCP、Wi-Fi、网卡和实际 WG 端口变化后，无需重启即动态刷新 LAN/underlay 地址及 LAN beacon；旧候选按 TTL 过期，发现失败不影响 relay。
   - 验收：地址变化后新候选在本轮网络事件收敛，beacon 不再宣传旧地址/旧端口；未知/未授权节点仍不能借发现入网；覆盖 DHCP 改址、网卡增删、漫游和 Windows 实际端口回退。
@@ -81,7 +81,7 @@
   - 验收：IPv6 与 IPv4 候选可安全回退；STUN 不可用、对称 NAT 和 UDP 不通均返回真实状态，不伪造公网候选；打洞失败有明确原因和退避，不产生 promote/demote 环。
 - [ ] **NET-STAB-08 [P1] 生命周期与升级故障验收**：复用现有 systemd/SCM、实例锁、日志轮转、状态恢复、原子升级和回滚，不另造守护进程；补齐 Windows SCM 真机、崩溃重启、损坏状态、断电/重启、升级失败和后端切换清理验收。
   - 验收：各支持平台的自动启动和崩溃恢复通过；状态文件损坏不泄漏私钥、不接管错误接口；升级失败保留旧数据面；wireguard.exe/NT 等后端切换后无残留服务、端口和路由冲突。
-- [ ] **NET-STAB-03 [P1] 控制面离线自治**：明确 last-good plan、relay 集合、授权撤销和凭据过期的本地信任边界；临时 HTTP/DNS 超时不得被当成撤权，控制面恢复后按 revision 收敛且不无条件重建隧道。
+- [ ] **NET-STAB-03 [P1] 控制面离线自治**：明确 last-good plan、relay 集合、授权撤销和凭据过期的本地信任边界；临时 HTTP/DNS 超时不得被当成撤权，控制面恢复后按 revision 收敛且不无条件重建隧道。 【2026-12-05 控制面信任边界原语落地（commit c4970ce）：meshlet-domain 新增 trust_boundary.rs——①ControlPlaneObservation Transport/Status 分类：仅 401/403/410 判显式撤权，传输失败与 404/408/429/5xx 一律 KeepLocalState（临时 HTTP/DNS 超时≠撤权，last-good plan 与 relay 集合本地继续可信、数据面持续）；②凭据过期本地判定（不需 server：已过期即作废，未过期/未知/无法解析的过期时间不算）；③RevisionConvergence same/forward/rollback：same=恢复后零 apply，rollback 只标记不自动降级（不无条件重建隧道）；④AutonomyLedger 记离线窗数/传输失败数/撤权数/最长离线秒/最近恢复秒。10 单测覆盖验收场景。fmt+clippy -D warnings+cargo test 211 绿。证据 docs/acceptance-evidence/netstab06-03-domain-primitives-2026-12-05.md。未接线 agent，停 server 业务持续与本地状态重启验收待接线后真机窗口】
   - 验收：停 server 后已有业务持续；仅使用本地可信状态重启 agent 后按设计恢复或明确拒绝；server 恢复后无多余 apply；真正撤销/凭据失效场景不错误沿用旧授权；记录最长离线时间和恢复时间。
 - [ ] **NET-STAB-02 [P2] 独立多 relay 主备**：领域模型和计划支持多个具有独立 WireGuard 身份的 relay，不只复用同一 hub 的多个 endpoint；agent 持久化 relay 集合，主 relay 故障时经握手验证切到备用 relay，控制面离线也可使用本地集合，relay 不获得节点私钥。当前仅一台 hub 且断线未见 hub 离线，本项是后续冗余能力，不宣称能修复当前断线。
   - 验收：受控拓扑部署两个独立 relay；停主 relay 后双向 overlay 流量在明确预算内恢复，主 relay 恢复不造成反复切换；切换全程无 overlay 回环、无错误路由接管；server 离线时主备切换仍有效。第一阶段不做多 relay 聚合。
