@@ -11,6 +11,12 @@
 //! The read-only diagnostics surface is the
 //! [crate::macos::backend::BtCommand::DumpDns] command plan (`scutil --dns`),
 //! which is not part of this module.
+//!
+//! NET-STAB-07 (overlay DNS self-dependency): [resolver_file_plan_checked] is
+//! the executor-facing constructor — it refuses a domain whose every
+//! nameserver sits inside the meshlet overlay scopes, because with the overlay
+//! not yet established that domain could never resolve (the "DNS depends on
+//! the tunnel the DNS is supposed to bring up" deadlock).
 
 use crate::NetworkError;
 use std::path::PathBuf;
@@ -41,6 +47,11 @@ pub enum DnsPlanError {
     InvalidDomain(String),
     #[error("at least one nameserver is required")]
     NoNameservers,
+    #[error(
+        "resolver {domain:?} would depend entirely on the overlay ({servers}); \
+         with the overlay down the domain has no working resolver"
+    )]
+    OverlayDependent { domain: String, servers: String },
 }
 
 impl From<DnsPlanError> for NetworkError {
@@ -105,6 +116,48 @@ pub fn is_valid_resolver_domain(domain: &str) -> bool {
             && !label.starts_with('-')
             && !label.ends_with('-')
     })
+}
+
+/// Whether a resolver's nameserver set resolves entirely through the overlay
+/// (NET-STAB-07: overlay DNS self-dependency). The caller passes the meshlet
+/// overlay scopes (at minimum the tunnel's own prefix; any other routed
+/// overlay prefix counts too). A nameserver outside every scope keeps the
+/// domain resolvable while the overlay is down, which is exactly the
+/// bootstrap/recovery case the check protects.
+pub fn fully_overlay_dependent(
+    nameservers: &[std::net::Ipv4Addr],
+    overlay_scopes: &[meshlet_domain::Ipv4Cidr],
+) -> bool {
+    !nameservers.is_empty()
+        && nameservers
+            .iter()
+            .all(|ns| overlay_scopes.iter().any(|scope| scope.contains(*ns)))
+}
+
+/// [resolver_file_plan] plus the NET-STAB-07 overlay self-dependency gate:
+/// refuses a domain whose every nameserver sits inside the overlay scopes —
+/// with the overlay not yet established (first apply, roam, last-good
+/// recovery) that domain would have no working resolver at all, the classic
+/// "DNS depends on the tunnel the DNS is supposed to bring up" deadlock. The
+/// executor-facing surface: new call sites use this variant, never the ungated
+/// [resolver_file_plan] directly.
+pub fn resolver_file_plan_checked(
+    domain: &str,
+    nameservers: &[std::net::Ipv4Addr],
+    overlay_scopes: &[meshlet_domain::Ipv4Cidr],
+) -> Result<ResolverFilePlan, DnsPlanError> {
+    if fully_overlay_dependent(nameservers, overlay_scopes) {
+        let servers = nameservers
+            .iter()
+            .map(std::net::Ipv4Addr::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(DnsPlanError::OverlayDependent {
+            domain: domain.to_string(),
+            servers,
+        });
+    }
+    resolver_file_plan(domain, nameservers)
 }
 
 /// Sink port for resolver file writes: the plan layer produces the plan and
@@ -238,5 +291,73 @@ mod tests {
     #[test]
     fn resolver_root_is_absolute_on_unix() {
         assert!(Path::new(RESOLVER_ROOT).is_absolute());
+    }
+
+    fn scope(cidr: &str) -> meshlet_domain::Ipv4Cidr {
+        cidr.parse().expect("valid test scope")
+    }
+
+    /// NET-STAB-07: an underlay or mixed nameserver set stays usable while the
+    /// overlay is down, so the gate must accept it and build the same plan as
+    /// the ungated constructor.
+    #[test]
+    fn overlay_gate_accepts_underlay_and_mixed_resolvers() {
+        let overlay = [scope("10.240.0.0/16")];
+        // Pure underlay resolver: no overlay dependence at all.
+        assert!(!fully_overlay_dependent(
+            &[Ipv4Addr::new(1, 1, 1, 1)],
+            &overlay
+        ));
+        // Mixed set: the underlay nameserver keeps the domain resolvable with
+        // the overlay down, so the plan is allowed.
+        let mixed = [Ipv4Addr::new(10, 240, 0, 1), Ipv4Addr::new(1, 1, 1, 1)];
+        assert!(!fully_overlay_dependent(&mixed, &overlay));
+        let plan = resolver_file_plan_checked("example.com", &mixed, &overlay).unwrap();
+        assert_eq!(plan, resolver_file_plan("example.com", &mixed).unwrap());
+        // No overlay scopes configured: nothing can be overlay-dependent.
+        assert!(!fully_overlay_dependent(
+            &[Ipv4Addr::new(10, 240, 0, 1)],
+            &[]
+        ));
+    }
+
+    /// NET-STAB-07: a domain whose every nameserver lives inside the overlay is
+    /// refused fail-closed — with the overlay not yet up it could never resolve.
+    #[test]
+    fn overlay_gate_refuses_fully_overlay_resolvers() {
+        let overlay = [scope("10.240.0.0/16")];
+        let inside = [
+            Ipv4Addr::new(10, 240, 0, 1),
+            Ipv4Addr::new(10, 240, 255, 254),
+        ];
+        assert!(fully_overlay_dependent(&inside, &overlay));
+        let error = resolver_file_plan_checked("mesh.internal", &inside, &overlay).unwrap_err();
+        assert!(matches!(error, DnsPlanError::OverlayDependent { .. }));
+        let text = error.to_string();
+        assert!(text.contains("mesh.internal"));
+        assert!(text.contains("10.240.0.1"));
+        // The rejection rides the existing ApplyRejected mapping.
+        let mapped: NetworkError = error.into();
+        assert!(matches!(mapped, NetworkError::ApplyRejected(_)));
+
+        // Scope boundaries: the address at the top of the prefix counts as
+        // inside, the next prefix over does not.
+        assert!(
+            resolver_file_plan_checked("a.b", &[Ipv4Addr::new(10, 240, 255, 255)], &overlay)
+                .is_err()
+        );
+        assert!(
+            resolver_file_plan_checked("a.b", &[Ipv4Addr::new(10, 241, 0, 1)], &overlay).is_ok()
+        );
+
+        // Any of several overlay scopes claiming the resolver is enough.
+        let scopes = [scope("10.240.0.0/16"), scope("10.250.0.0/24")];
+        assert!(fully_overlay_dependent(
+            &[Ipv4Addr::new(10, 250, 0, 7)],
+            &scopes
+        ));
+        // An empty nameserver set is already refused by the base constructor;
+        // the gate must not turn that into a confusing overlay verdict.
+        assert!(!fully_overlay_dependent(&[], &overlay));
     }
 }
