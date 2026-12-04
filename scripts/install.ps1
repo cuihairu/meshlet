@@ -12,7 +12,9 @@ zip) and $env:MESHLET_INSTALL_SHA256SUMS (the SHA256SUMS file) before running.
 
 Install layout (per-user under %LOCALAPPDATA%\meshlet, so no elevation is
 needed; the agent runs in the user session, not as a machine service):
-  meshlet-agent.exe, meshlet-cli.exe   binaries, replaced on every run
+  meshlet-agent.exe, meshlet-cli.exe,  binaries, replaced on every run; the
+  meshlet.exe                           second CLI name keeps `meshlet info`
+                                       working from PATH
   meshlet-tray.exe                     tray app (settings panel), replaced on
                                        every run; msvc links the WebView2
                                        loader statically, so no dll ships
@@ -164,7 +166,12 @@ try {
     $global:LASTEXITCODE = 0  # legacy tray-host task may not exist; absence is not an error
     Remove-Item (Join-Path $installDir 'meshlet-tray-host.exe') -Force -ErrorAction SilentlyContinue
     Copy-Item (Join-Path $work 'package\meshlet-agent.exe') (Join-Path $installDir 'meshlet-agent.exe') -Force
-    Copy-Item (Join-Path $work 'package\meshlet-cli.exe') (Join-Path $installDir 'meshlet-cli.exe') -Force
+    $cliSource = Join-Path $work 'package\meshlet-cli.exe'
+    Copy-Item $cliSource (Join-Path $installDir 'meshlet-cli.exe') -Force
+    # `meshlet` is the documented command name; Windows resolves .exe from PATH.
+    # Keep the release artifact name too so self-update and existing scripts
+    # continue to find meshlet-cli.exe.
+    Copy-Item $cliSource (Join-Path $installDir 'meshlet.exe') -Force
     Copy-Item (Join-Path $work 'package\meshlet-tray.exe') (Join-Path $installDir 'meshlet-tray.exe') -Force
     Copy-Item (Join-Path $work 'package\wireguard.dll') (Join-Path $installDir 'wireguard.dll') -Force
     Copy-Item (Join-Path $work 'package\wireguard-nt-LICENSE.txt') (Join-Path $installDir 'wireguard-nt-LICENSE.txt') -Force

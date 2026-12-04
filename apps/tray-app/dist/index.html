@@ -49,6 +49,18 @@
     .btn-ghost:hover { background: #2b3d54; }
     .btn-mini { padding: 3px 9px; font-size: 11px; background: #223043; color: #e6edf3; border-radius: 6px; border: 0; cursor: pointer; }
     .muted { color: #8fa1b3; }
+    .copy-wrap { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
+    .copyable { font-family: Consolas, monospace; cursor: copy; overflow-wrap: anywhere; }
+    .copyable:hover { color: #e3b778; text-decoration: underline dotted; }
+    .btn-copy { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: #8fa1b3; cursor: pointer; flex: none; }
+    .btn-copy:hover { background: #223043; color: #e3b778; }
+    .copy-toast { position: fixed; right: 14px; bottom: 12px; z-index: 99; padding: 6px 12px; border-radius: 7px; background: #16382f; color: #8ee0c0; font-size: 11.5px; opacity: 0; transform: translateY(6px); transition: opacity .18s ease, transform .18s ease; pointer-events: none; }
+    .copy-toast.show { opacity: 1; transform: none; }
+    .direct-summary { font-size: 11.5px; color: #9fb0bf; margin: 0 0 8px; }
+    .direct-hint { font-size: 11px; color: #8fa1b3; margin: 8px 0 0; line-height: 1.5; }
+    .mode-direct { color: #5dcaa5; }
+    .mode-pending { color: #e3b778; }
+    .mode-relay { color: #8fa1b3; }
     .msg { margin-top: 10px; padding: 7px 10px; border-radius: 7px; background: #16382f; color: #8ee0c0; font-size: 12px; }
     .msg.err { background: #3d1f22; color: #f6a5a5; }
     .peer-card { border: 1px solid #273446; border-radius: 8px; padding: 8px 10px; margin-bottom: 7px; background: #131c27; }
@@ -164,6 +176,10 @@
         save: 'Save', close: 'Close', saved: 'Saved. Restart agent to apply.', saveFailed: 'Save failed: ',
         peers: 'WireGuard peers', noPeers: 'No peers connected', lastHandshake: 'Last handshake', never: 'never',
         directTitle: 'Direct peers', directColName: 'name', directColVip: 'VIP', directColEndpoint: 'endpoint', directColMode: 'mode', directColRtt: 'RTT', directColHandshake: 'last handshake', noDirect: 'No direct peers',
+        directSummary: '{total} peers · {direct} direct · {pending} connecting', directHint: 'RTT / last handshake are populated only after a direct link is established; relayed peers have no direct handshake.',
+        modeDirect: 'direct', modePending: 'connecting', modeRelay: 'via hub',
+        rttMeasured: 'measured', rttProbeFailed: 'probe failed', rttUnprobed: 'not probed', rttHandshakeFresh: 'handshake fresh', rttNoPath: 'no direct path',
+        copyHint: 'Double-click to copy', copyFailed: 'Copy failed', handshakeHint: 'No handshake until a direct link is established',
         readFailed: 'Read failed: ', statusUnknown: 'Unknown', statusError: 'Cannot read status', ipcMissing: 'Tauri IPC unavailable', sourceSocket: 'agent socket', sourceFiles: 'local files',
         diagLoading: 'Collecting diagnostics...', diagFailed: 'Diagnostics failed: ', routes: 'Route table', ifaces: 'Interfaces', wg: 'WireGuard peers',
         ifName: 'interface', ifAddr: 'address', ifState: 'state', wgEndpoint: 'endpoint', wgHandshake: 'handshake', wgTraffic: 'traffic',
@@ -180,6 +196,10 @@
         save: '保存', close: '关闭', saved: '已保存，重启 agent 后生效', saveFailed: '保存失败: ',
         peers: '直连节点', noPeers: '暂无直连节点', lastHandshake: '最近握手', never: '从未',
         directTitle: '直连对端', directColName: '名称', directColVip: '虚拟 IP', directColEndpoint: '端点', directColMode: '模式', directColRtt: 'RTT', directColHandshake: '最近握手', noDirect: '暂无直连对端',
+        directSummary: '共 {total} 个对端 · {direct} 个直连 · {pending} 个建立中', directHint: 'RTT / 最近握手仅在直连建立后才有值；经 Hub 中继的对端没有直连握手。',
+        modeDirect: '直连', modePending: '建立中', modeRelay: '经 Hub 中继',
+        rttMeasured: '实测', rttProbeFailed: '探测失败', rttUnprobed: '未探测', rttHandshakeFresh: '握手新鲜', rttNoPath: '无直连路径',
+        copyHint: '双击复制', copyFailed: '复制失败', handshakeHint: '直连建立后才会产生握手',
         readFailed: '读取失败: ', statusUnknown: '未知', statusError: '无法读取状态', ipcMissing: 'Tauri IPC 不可用', sourceSocket: 'agent socket', sourceFiles: '本地文件',
         diagLoading: '诊断采集中...', diagFailed: '诊断失败: ', routes: '路由表', ifaces: '接口清单', wg: 'WireGuard 对端',
         ifName: '接口', ifAddr: '地址', ifState: '状态', wgEndpoint: '端点', wgHandshake: '握手', wgTraffic: '流量',
@@ -325,22 +345,36 @@
       el.textContent = '...';
       try {
         const peers = await invoke('get_direct_peers');
-        if (!peers || peers.length === 0) { el.innerHTML = `<div class="muted">${t.noDirect}</div>`; return; }
+        if (!peers || peers.length === 0) { el.innerHTML = `<div class="muted">${t.noDirect}</div><div class="direct-hint">${escapeHtml(t.directHint)}</div>`; return; }
+        const isDirect = m => m === 'p2p_direct' || m === 'direct';
+        const directCount = peers.filter(p => isDirect(p.mode)).length;
+        const pendingCount = peers.filter(p => p.mode === 'direct_pending').length;
+        const summary = t.directSummary.replace('{total}', peers.length).replace('{direct}', directCount).replace('{pending}', pendingCount);
         el.innerHTML = `
+          <div class="direct-summary">${escapeHtml(summary)}</div>
           <table><thead><tr>
             <th>${t.directColName}</th><th>${t.directColVip}</th><th>${t.directColEndpoint}</th>
             <th>${t.directColMode}</th><th>${t.directColRtt}</th><th>${t.directColHandshake}</th>
           </tr></thead><tbody>${[...peers]
             .sort((a, b) => (b.last_handshake_at || 0) - (a.last_handshake_at || 0))
-            .map(p => `<tr>
-              <td>${escapeHtml(p.name)}${p.device_id ? ` <span class="muted">${escapeHtml(String(p.device_id).slice(0, 8))}</span>` : ''}</td>
-              <td><code>${escapeHtml(p.virtual_ipv4)}</code></td>
-              <td>${escapeHtml(p.endpoint) || '—'}</td>
-              <td>${escapeHtml(p.mode)}</td>
-              <td>${p.rtt_ms == null ? '—' : escapeHtml(p.rtt_ms) + ' ms'}${p.rtt_source ? ` <span class="muted">(${escapeHtml(p.rtt_source)})</span>` : ''}</td>
-              <td>${fmtEpoch(p.last_handshake_at)}</td>
-            </tr>`).join('')}
-          </tbody></table>`;
+            .map(p => {
+              const modeClass = isDirect(p.mode) ? 'mode-direct' : (p.mode === 'direct_pending' ? 'mode-pending' : 'mode-relay');
+              const rtt = p.rtt_ms == null ? '—' : escapeHtml(p.rtt_ms) + ' ms';
+              const reason = p.rtt_source ? rttSourceLabel(p.rtt_source) : t.rttNoPath;
+              const handshake = p.last_handshake_at
+                ? escapeHtml(fmtEpoch(p.last_handshake_at))
+                : `<span class="muted" title="${escapeHtml(t.handshakeHint)}">${escapeHtml(t.never)}</span>`;
+              return `<tr>
+              <td>${copyable(p.name)}${p.device_id ? ` <span class="muted">${escapeHtml(String(p.device_id).slice(0, 8))}</span>` : ''}</td>
+              <td>${copyable(p.virtual_ipv4)}</td>
+              <td>${copyable(p.endpoint)}</td>
+              <td><span class="${modeClass}">${escapeHtml(modeLabel(p.mode))}</span></td>
+              <td>${rtt} <span class="muted">(${escapeHtml(reason)})</span></td>
+              <td>${handshake}</td>
+            </tr>`;
+            }).join('')}
+          </tbody></table>
+          <div class="direct-hint">${escapeHtml(t.directHint)}</div>`;
       } catch (e) { el.innerHTML = `<div style="color:#ef4444;">${t.readFailed}${escapeHtml(e)}</div>`; }
     }
     async function loadDiag() {
@@ -420,6 +454,43 @@
         setTimeout(() => { btn.textContent = t.copy; }, 1500);
       });
     }
+    let copyToastTimer = null;
+    function showCopyToast(ok) {
+      let el = document.getElementById('copyToast');
+      if (!el) { el = document.createElement('div'); el.id = 'copyToast'; el.className = 'copy-toast'; document.body.appendChild(el); }
+      el.textContent = ok ? t.copied : t.copyFailed;
+      el.classList.add('show');
+      clearTimeout(copyToastTimer);
+      copyToastTimer = setTimeout(() => el.classList.remove('show'), 1200);
+    }
+    function copyValue(el) {
+      const text = el.dataset.copy || el.textContent.trim();
+      if (!text || text === '—') return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => showCopyToast(true)).catch(() => showCopyToast(false));
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        showCopyToast(ok);
+      }
+    }
+    function copyable(value) {
+      const v = String(value == null ? '' : value);
+      if (!v) return '<span class="muted">—</span>';
+      const icon = '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><rect x="5" y="5" width="8" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M10.5 3H4a1 1 0 0 0-1 1v7" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>';
+      return `<span class="copy-wrap"><span class="copyable" data-copy="${escapeHtml(v)}" title="${escapeHtml(t.copyHint)}" ondblclick="copyValue(this)">${escapeHtml(v)}</span><button class="btn-copy" type="button" data-copy="${escapeHtml(v)}" title="${escapeHtml(t.copyHint)}" aria-label="${escapeHtml(t.copy)}" onclick="copyValue(this)">${icon}</button></span>`;
+    }
+    function modeLabel(mode) {
+      const map = { p2p_direct: t.modeDirect, direct: t.modeDirect, direct_pending: t.modePending, hub_relay: t.modeRelay };
+      return map[mode] || mode || '—';
+    }
+    function rttSourceLabel(src) {
+      const map = { probe_ok: t.rttMeasured, probe_failed: t.rttProbeFailed, unprobed: t.rttUnprobed, handshake_fresh: t.rttHandshakeFresh };
+      return map[src] || src || t.rttNoPath;
+    }
     async function onAutostart(enabled) {
       if (!invokeRef.fn) return;
       try {
@@ -488,6 +559,7 @@
     window.onLang = onLang;
     window.openLogs = openLogs;
     window.copyCmd = copyCmd;
+    window.copyValue = copyValue;
 
     whenInvokeReady().then(ready => {
       if (!ready) {

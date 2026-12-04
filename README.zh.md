@@ -97,7 +97,25 @@ Invoke-RestMethod https://github.com/cuihairu/meshlet/releases/download/nightly/
 pwsh -File .\install.ps1 -ServerUrl 'https://meshlet.example.com' -HubEndpoint '203.0.113.10:51820' -BootstrapToken '控制台里的TOKEN' -DeviceName 'home-windows'
 ```
 
-脚本校验 SHA-256，把 `meshlet-agent.exe`、`meshlet-cli.exe` 与 Tauri 托盘 `meshlet-tray.exe` 装进 `%LOCALAPPDATA%\meshlet`（含 WireGuardNT 运行时 `wireguard.dll`），加入用户 PATH，并注册按用户的登录自启。重复执行即升级，`agent.toml` 与凭据保留；`-NoStartTray` 可跳过托盘立即启动但保留自启项。Windows 数据面按 ADR-008 接线（tunnel-only v1）。
+脚本校验 SHA-256，把 `meshlet-agent.exe`、`meshlet-cli.exe` 与 Tauri 托盘 `meshlet-tray.exe` 装进 `%LOCALAPPDATA%\meshlet`（含 WireGuardNT 运行时 `wireguard.dll`），加入用户 PATH，并注册按用户的登录自启。CLI 同时复制一份为 `meshlet.exe`，因此文档里的 `meshlet info` / `meshlet peers` 可以直接在 PowerShell 运行。重复执行即升级，`agent.toml` 与凭据保留；`-NoStartTray` 可跳过托盘立即启动但保留自启项。Windows 数据面按 ADR-008 接线（tunnel-only v1）。
+
+**共享 underlay 上的直连** —— 直连是 hub 中继之上的路径升级，默认开启，但必须有可达的直连面：
+
+- 同一个二层网段：所有节点开启 LAN 邻居发现，并配置相同的 PSK 对 beacon 做 HMAC 认证：
+  ```toml
+  [dataplane.direct_connect]
+  enabled = true
+  lan_discovery = true
+  lan_discovery_psk = "同一二层网段所有节点共用"
+  ```
+- 不同二层网段但共用第三方 underlay（例如两台机器都加入 ZeroTier `10.147.19.0/24`）：LAN 广播无法跨网段，必须两端显式信任该网段：
+  ```toml
+  [dataplane.direct_connect]
+  enabled = true
+  trusted_underlays = ["10.147.19.0/24"]
+  ```
+
+改完配置后重启两端 agent。没有可用直连面时，agent 只会上报公网候选，跨 NAT 无法 hairpin，对端就会在 `direct_pending` 与 hub 中继之间反复切换；RTT / 最近握手是直连链路的读数，直连未建立时自然为空。两端公网 IP 相同时，服务端会抑制该公网候选（同 NAT 抑制）。
 
 从源码构建请用原生 Windows Rust 工具链（Linux 交叉只有 check/clippy 级），在管理员终端运行：
 

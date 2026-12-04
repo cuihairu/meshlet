@@ -97,7 +97,25 @@ Invoke-RestMethod https://github.com/cuihairu/meshlet/releases/download/nightly/
 pwsh -File .\install.ps1 -ServerUrl 'https://meshlet.example.com' -HubEndpoint '203.0.113.10:51820' -BootstrapToken 'TOKEN_FROM_THE_CONSOLE' -DeviceName 'home-windows'
 ```
 
-The installer verifies SHA-256, installs `meshlet-agent.exe`, `meshlet-cli.exe` and the Tauri tray app `meshlet-tray.exe` into `%LOCALAPPDATA%\meshlet` (plus the WireGuardNT runtime `wireguard.dll`), adds that directory to the user PATH, and registers per-user logon autostart. Re-run to upgrade; `agent.toml` and credentials are preserved. `-NoStartTray` skips an immediate tray launch without removing its autostart entry. Data-plane apply on Windows is wired per ADR-008 (tunnel-only v1).
+The installer verifies SHA-256, installs `meshlet-agent.exe`, `meshlet-cli.exe` and the Tauri tray app `meshlet-tray.exe` into `%LOCALAPPDATA%\meshlet` (plus the WireGuardNT runtime `wireguard.dll`), adds that directory to the user PATH, and registers per-user logon autostart. The CLI is also copied as `meshlet.exe`, so the documented `meshlet info` / `meshlet peers` commands work directly from PowerShell. Re-run to upgrade; `agent.toml` and credentials are preserved. `-NoStartTray` skips an immediate tray launch without removing its autostart entry. Data-plane apply on Windows is wired per ADR-008 (tunnel-only v1).
+
+**Direct links on a shared underlay** — direct connect is an upgrade on top of hub relay and is on by default, but it needs a reachable face:
+
+- Same L2 segment: opt in to LAN neighbour discovery on every node, with a shared PSK so beacons are HMAC-authenticated:
+  ```toml
+  [dataplane.direct_connect]
+  enabled = true
+  lan_discovery = true
+  lan_discovery_psk = "same secret on every node of this L2 segment"
+  ```
+- Different L2 segments sharing a third-party underlay (e.g. both nodes joined to a ZeroTier network `10.147.19.0/24`): LAN broadcasts never cross segments, so both ends must explicitly trust the CIDR:
+  ```toml
+  [dataplane.direct_connect]
+  enabled = true
+  trusted_underlays = ["10.147.19.0/24"]
+  ```
+
+Restart both agents after changing the config. Without a usable face the agents only advertise public candidates, which cannot hairpin across NAT — peers cycle through `direct_pending` and fall back to hub relay, and RTT / last-handshake stay empty because they are direct-link readings. The hub drops public candidates when both ends share one public IP (same-NAT suppression).
 
 To build from source, use a native Windows Rust toolchain (Linux cross-builds are check/clippy only), then run the agent from an elevated terminal:
 
