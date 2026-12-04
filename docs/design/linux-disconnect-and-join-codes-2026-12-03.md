@@ -403,3 +403,26 @@ GitHub Actions `linux-kernel` job（run `47070453631`）报编译错误，连续
 10. **修复 tray popup 死按钮**（#66）：`btnSettings`/`btnLogs` 补 click 监听（打开设置窗 conn tab / 日志目录），源码与 dist 同步。
 
 **全量验证**：`cargo fmt --all --check` ✓；各 crate lib 测试 domain 188 / config 38 / network 271 / commands 2 / agent 229 / server 47 / cli 14 全绿（合计 789）；相关 crate `clippy -D warnings` 净。`windows_cleanup_e2e` 集成测试因沙箱禁止 `sc.exe` 未跑（环境限制，非代码回归）。本轮改动连同 5.12 修正尚未提交。
+
+### 5.14 自更新自动重启闭环（2026-12-04）
+
+修复"自更新只下载落盘、标记无人消费、进程不重启"的半自动状态（完整设计见
+`docs/design/self-update-closed-loop.md`）：
+
+1. **新增 `crates/meshlet-updater`**（#67）：承载标记 schema（v1，fail-closed）、
+   原子写/读/清除、`staging_path_for` 同目录推导、`plan_replacement` 校验、
+   `apply_replacement`（备份 `.previous` + rename + 失败回滚）与 `ServiceControl` trait
+   驱动的 `orchestrate`（等 PID → stop → replace → start/spawn → clear）。8 个单测覆盖
+   全部分支，无系统调用、可机械验证。
+2. **agent 不再覆盖自己**（#68）：`self_update::stage_and_handoff()` 下载校验后写入
+   exe 同目录 `.meshlet-agent.update`，再写增强标记（含 agent_pid/hosting/target/staging）；
+   `agent/update.rs` 拉起 detached `meshlet-cli __apply-update` 后设 `update_exit`，
+   `run_loop` 在 tick 后检测该标志优雅退出（释放锁/IPC）。`run()` 由 `-> !` 改为 `()`。
+3. **CLI 真实 updater**（#69）：`__apply-update <state_dir>` 内部命令（不进 help catalog），
+   Windows 用 `sc.exe`/`OpenProcess(GetExitCodeProcess)`、Linux 用 `systemctl`/`kill(pid,0)`
+   做服务控制与 PID 存活检测；User hosting 用 detached spawn 拉起新二进制。停服务失败
+   视为非致命（agent 已自行退出才是解锁保障），任一步失败保留标记供重试。
+
+**验证**：`meshlet-updater` 8/8、`meshlet-agent` 233/233、`meshlet-cli` 14/14 全绿；
+fmt/clippy（updater/agent/cli）净。Windows SCM `sc stop/start`、systemd `Restart=on-failure`
+配合、HKCU Run detached spawn 依存于真实服务管理器，沙箱不可验，列为 CI/真机验收项。

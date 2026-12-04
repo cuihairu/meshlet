@@ -131,6 +131,26 @@ fn sleep_or_stopped(duration: Duration, shutdown: Option<&AtomicBool>) {
     }
 }
 
+/// Infer how this process is hosted so the update handoff records the right
+/// restart strategy. Windows SCM mode is explicit (`--service`); Linux systemd
+/// sets `INVOCATION_ID`; everything else is a plain user process. This is a
+/// best-effort hint — the updater still fails safe if the named service is absent.
+pub(crate) fn infer_hosting() -> meshlet_updater::Hosting {
+    #[cfg(windows)]
+    {
+        if std::env::args().any(|arg| arg == "--service") {
+            return meshlet_updater::Hosting::WindowsService;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("INVOCATION_ID").is_some() {
+            return meshlet_updater::Hosting::Systemd;
+        }
+    }
+    meshlet_updater::Hosting::User
+}
+
 /// Device-side agent: pull plan → reconcile → apply → heartbeat, in a loop.
 pub struct Agent {
     server_url: String,
@@ -143,6 +163,12 @@ pub struct Agent {
     state_dir: String,
     upgrade: meshlet_config::UpgradeConfig,
     last_update_check: Option<Instant>,
+    /// Set once an update has been staged and handed off; the reconcile loop
+    /// checks it after each tick and exits so the updater can swap the binary.
+    update_exit: Arc<AtomicBool>,
+    /// How this agent is hosted, recorded in the update handoff marker so the
+    /// updater knows whether to stop/start a service or spawn a plain process.
+    hosting: meshlet_updater::Hosting,
     pending_receipts: std::collections::VecDeque<PendingReceipt>,
     /// Tray state persistence (`{state_dir}/tray/`); a no-op under headless,
     /// see [`crate::tray`] and the TODO "runtime system tray icon".
@@ -378,6 +404,8 @@ impl Agent {
             state_dir: config.state_dir.clone(),
             upgrade: config.upgrade,
             last_update_check: None,
+            update_exit: Arc::new(AtomicBool::new(false)),
+            hosting: infer_hosting(),
             pending_receipts: std::collections::VecDeque::new(),
             tray: TraySink::new(&config.state_dir),
             desktop: std::cell::RefCell::new(DesktopClient::default()),
@@ -448,11 +476,12 @@ impl Agent {
     /// back to plain sleep and never busy-spins. The event burst is throttled
     /// by [`NET_WAKE_FLOOR`]: the event burst of a single network change must
     /// not become a tick flood.
-    pub fn run(mut self) -> ! {
-        // `None` shutdown flag: the normal entry path never stops (unchanged
-        // behaviour from before the Windows service mode was added).
+    pub fn run(mut self) {
+        // Normal entry path has no SCM shutdown flag, but `run_loop` can still
+        // return when a staged update requests a graceful exit. The launcher
+        // (HKCU Run / shell) is expected to keep the node alive; in the service
+        // case `run_until` is used instead.
         self.run_loop(None);
-        unreachable!("run_loop returns only when a shutdown flag is set")
     }
 
     /// Service-mode entry: same loop, but exits promptly when the SCM handler
@@ -479,6 +508,13 @@ impl Agent {
                 Err(e) => {
                     tracing::warn!(error = %e, retry_in_secs = backoff.as_secs(), "agent tick failed");
                 }
+            }
+            // A staged update requests a graceful exit so the updater can swap
+            // the binary. `maybe_self_update` runs inside `tick()`, so checking
+            // here (before the wait) needs no changes to the wait helpers.
+            if self.update_exit.load(Ordering::SeqCst) {
+                tracing::info!("update staged: leaving reconcile loop for binary replacement");
+                break;
             }
             let wait = if backoff <= Duration::from_secs(BACKOFF_MIN_SECS) {
                 Duration::from_secs(self.dataplane.poll_interval_secs.max(1))

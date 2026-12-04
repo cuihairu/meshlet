@@ -1,0 +1,10 @@
+[package]
+name = "meshlet-updater"
+description = "Self-update handoff: staging marker + atomic replacement shared by agent and CLI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

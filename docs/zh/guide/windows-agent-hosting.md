@@ -77,3 +77,5 @@ LocalSystem 创建。交互会话的 tray（普通用户）能否连上，取决
 - 遗留开机任务：`scripts/install-agent-boot-task.ps1`（不推荐新部署）。
 - ADR-008：Windows v1 托管边界 —— 托管方式只改变进程生命周期，不改变数据面语义。
 - 协议兼容矩阵：`docs/design/protocol-compatibility-matrix.md`（滚动升级约束）。
+- 自更新自动重启闭环：`docs/design/self-update-closed-loop.md`（agent staging + 独立 updater
+  完成停服/替换/拉起；SCM 模式下 updater 负责 `sc start`，不依赖 failure-recovery 重启）。

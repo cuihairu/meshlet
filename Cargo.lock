@@ -2508,6 +2508,7 @@ dependencies = [
  "meshlet-local-ipc",
  "meshlet-network",
  "meshlet-publish",
+ "meshlet-updater",
  "rmcp",
  "semver",
  "serde",
@@ -2536,10 +2537,13 @@ dependencies = [
 name = "meshlet-cli"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "meshlet-commands",
  "meshlet-network",
+ "meshlet-updater",
  "serde_json",
  "ureq",
+ "windows-sys 0.59.0",
  "winresource",
 ]
 
@@ -2686,6 +2690,14 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-single-instance",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "meshlet-updater"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

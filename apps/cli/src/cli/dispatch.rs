@@ -9,6 +9,13 @@ use crate::cli::windows_diagnostics::{cmd_agent_diag, cmd_agent_doctor};
 pub(crate) fn dispatch(args: Vec<String>) {
     let cmd = args.first().map(String::as_str).unwrap_or("");
 
+    // Internal command used by the agent to apply a staged self-update.
+    // Deliberately not in the public command catalog / help text.
+    if cmd == "__apply-update" {
+        crate::cli::apply_update::cmd_apply_update(args.get(1).map(String::as_str));
+        return;
+    }
+
     // `meshlet agent diag [--peers]`: a level-2 subcommand.
     if cmd == "agent" {
         let sub = args.get(1).map(String::as_str).unwrap_or("");

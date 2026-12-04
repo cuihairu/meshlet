@@ -98,10 +98,32 @@ pub fn plan_update(current_version: &str, manifest: UpdateManifest) -> Result<Up
     }))
 }
 
-pub fn install(plan: &UpdatePlan) -> Result<InstallResult, String> {
+/// Stage a verified update next to the running binary and write a handoff marker
+/// for the independent updater. This function NEVER overwrites the running exe:
+/// on Windows it is locked, and on POSIX writing a mapped binary in place is unsafe.
+/// The actual swap happens in a separate process after this agent exits.
+pub fn stage_and_handoff(
+    plan: &UpdatePlan,
+    state_dir: &str,
+    hosting: meshlet_updater::Hosting,
+) -> Result<InstallResult, String> {
     let body = download_binary(&plan.url, &plan.sha256, Duration::from_secs(300))?;
     let current = current_binary()?;
-    install_binary(&current, &body)?;
+    let staging = stage_payload(&current, &body)?;
+    let marker = meshlet_updater::UpdateMarker {
+        schema: meshlet_updater::MARKER_SCHEMA,
+        from_version: plan.current_version.to_string(),
+        to_version: plan.target_version.to_string(),
+        target_path: current.clone(),
+        staging_path: staging,
+        agent_pid: std::process::id(),
+        hosting,
+        created_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+    };
+    meshlet_updater::write_marker(Path::new(state_dir), &marker)?;
     Ok(InstallResult {
         from_version: plan.current_version.clone(),
         to_version: plan.target_version.clone(),
@@ -116,35 +138,15 @@ fn current_binary() -> Result<PathBuf, String> {
         .map_err(|e| format!("resolve current executable: {e}"))
 }
 
-fn install_binary(binary: &Path, body: &[u8]) -> Result<(), String> {
+fn stage_payload(binary: &Path, body: &[u8]) -> Result<PathBuf, String> {
+    let stage = meshlet_updater::staging_path_for(binary);
     let directory = binary
         .parent()
         .ok_or_else(|| format!("executable has no parent: {}", binary.display()))?;
     std::fs::create_dir_all(directory)
         .map_err(|e| format!("create update stage directory {}: {e}", directory.display()))?;
-    let stage = directory.join(format!(
-        ".{}.update",
-        binary
-            .file_name()
-            .and_then(std::ffi::OsStr::to_str)
-            .unwrap_or("meshlet-agent")
-    ));
     write_secret(&stage, body)?;
-    let backup = directory.join(format!(
-        "{}.previous",
-        binary
-            .file_name()
-            .and_then(std::ffi::OsStr::to_str)
-            .unwrap_or("meshlet-agent")
-    ));
-    if binary.exists() {
-        std::fs::copy(binary, &backup).map_err(|e| format!("back up old binary: {e}"))?;
-    }
-    std::fs::rename(&stage, binary).map_err(|e| {
-        let _ = std::fs::remove_file(&stage);
-        format!("replace executable {}: {e}", binary.display())
-    })?;
-    Ok(())
+    Ok(stage)
 }
 
 fn write_secret(path: &Path, content: &[u8]) -> Result<(), String> {
@@ -169,33 +171,8 @@ fn write_secret(path: &Path, content: &[u8]) -> Result<(), String> {
     std::fs::write(path, content).map_err(|e| format!("write stage {}: {e}", path.display()))
 }
 
-pub fn request_restart(state_dir: &str, result: &InstallResult) -> Result<PathBuf, String> {
-    let marker = restart_marker_path(state_dir);
-    if let Some(parent) = marker.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("create update state directory {}: {e}", parent.display()))?;
-    }
-    let payload = serde_json::json!({
-        "from_version": result.from_version.to_string(),
-        "to_version": result.to_version.to_string(),
-        "binary_path": result.binary_path,
-        "backup_path": result.binary_path.with_file_name(format!(
-            "{}.previous",
-            result
-                .binary_path
-                .file_name()
-                .and_then(std::ffi::OsStr::to_str)
-                .unwrap_or("meshlet-agent")
-        )),
-    })
-    .to_string();
-    std::fs::write(&marker, payload)
-        .map_err(|e| format!("write restart marker {}: {e}", marker.display()))?;
-    Ok(marker)
-}
-
 pub fn restart_marker_path(state_dir: &str) -> PathBuf {
-    Path::new(state_dir).join("restart-requested.json")
+    meshlet_updater::marker_path(Path::new(state_dir))
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -274,7 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn install_prepares_atomic_rename_backup_and_restart_marker() {
+    fn stage_payload_leaves_running_binary_untouched() {
         let root = std::env::temp_dir().join(format!(
             "meshlet-self-update-{}-{}",
             std::process::id(),
@@ -286,33 +263,20 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let binary = root.join("meshlet-agent");
         std::fs::write(&binary, b"old").unwrap();
-        let plan = UpdatePlan {
-            current_version: "0.1.0".parse().unwrap(),
-            target_version: "0.2.0".parse().unwrap(),
-            url: "unused".into(),
-            sha256: format!("{:x}", Sha256::digest(b"new")),
-        };
-        let temp = std::env::temp_dir();
-        let stage = binary.with_file_name(".meshlet-agent.update");
-        install_binary(&binary, b"new").unwrap();
-        let result = InstallResult {
-            from_version: plan.current_version.clone(),
-            to_version: plan.target_version.clone(),
-            binary_path: binary.clone(),
-            restart_requested: true,
-        };
-        let marker = request_restart(root.to_str().unwrap(), &result).unwrap();
-        assert_eq!(std::fs::read(&binary).unwrap(), b"new");
+        let stage = stage_payload(&binary, b"new").unwrap();
         assert_eq!(
-            std::fs::read(binary.with_file_name("meshlet-agent.previous")).unwrap(),
-            b"old"
+            std::fs::read(&binary).unwrap(),
+            b"old",
+            "running exe must not be touched"
         );
-        assert!(!stage.exists());
-        assert_eq!(marker, restart_marker_path(root.to_str().unwrap()));
-        let saved: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&marker).unwrap()).unwrap();
-        assert_eq!(saved["to_version"], "0.2.0");
+        assert_eq!(std::fs::read(&stage).unwrap(), b"new");
+        assert_eq!(stage, meshlet_updater::staging_path_for(&binary));
         let _ = std::fs::remove_dir_all(root);
-        let _ = temp;
+    }
+
+    #[test]
+    fn restart_marker_path_uses_shared_updater_convention() {
+        let marker = restart_marker_path("C:/state");
+        assert_eq!(marker, Path::new("C:/state").join("restart-requested.json"));
     }
 }
