@@ -19,6 +19,7 @@ pub mod p2p;
 pub mod peer_routes;
 pub mod presence;
 pub mod qr;
+pub mod quality;
 pub mod segments;
 pub mod task;
 pub mod tokens;
@@ -60,6 +61,11 @@ pub use peer_routes::{
 pub use presence::{
     evaluate, evaluate_with_defaults, Presence, PresenceInput, PresenceSource, PresenceState,
     PresenceThresholds,
+};
+pub use quality::{
+    score_path, PathAction, PathEvaluation, PathKind, PathScore, PathSwitchPolicy, QualityDecision,
+    QualityWindow, CONFIRM_ROUNDS, IMPROVEMENT_TO_DIRECT_RATIO, MIN_IMPROVEMENT_RATIO,
+    SWITCH_COOLDOWN_SECS, SWITCH_TARGET_MAX_LOSS_RATE,
 };
 pub use segments::{
     default_segment_id, validate_device_segment, Segment, SegmentError, SegmentGrant,
