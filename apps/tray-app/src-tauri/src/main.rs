@@ -115,8 +115,13 @@ fn main() {
                             }
                         }
                     }
-                    // Popup auto-hides on focus loss (clicking outside collapses it — standard tray popup behavior).
-                    tauri::WindowEvent::Focused(false) if label == "popup" => {
+                    // Popup auto-hides on focus loss (clicking outside collapses it — standard tray popup behavior),
+                    // but only after the reveal guard window: a freshly created WebviewWindow emits a spurious
+                    // `Focused(false)` during WebView2 init that arrives after show(), which would otherwise
+                    // collapse the popup on the very first click ("flash once, second click works").
+                    tauri::WindowEvent::Focused(false)
+                        if label == "popup" && crate::windows::popup_focus_lost_now() =>
+                    {
                         if let Some(window) = app_handle.get_webview_window("popup") {
                             let _ = window.hide();
                         }

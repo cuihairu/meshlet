@@ -2,7 +2,51 @@
 
 use crate::state::{clear_pending_goto, goto_zone_js, set_pending_goto};
 use crate::tray::popup_origin;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tauri::{Manager, PhysicalPosition, Position};
+
+/// Focus-loss events arriving within this window after a deliberate `reveal` are
+/// creation/show artefacts and must be ignored. On Windows a freshly built
+/// `WebviewWindow` emits a spurious `Focused(false)` while WebView2 initialises;
+/// the event is queued on the main loop and arrives *after* `show()`, so the
+/// auto-hide handler collapses the just-opened popup. That is the reported
+/// "flashes once, first click never opens, second click works". 500ms is far
+/// below the latency of a human opening the panel and clicking elsewhere.
+const POPUP_FOCUS_GUARD: Duration = Duration::from_millis(500);
+
+/// Timestamp of the most recent deliberate popup reveal. `None` means never
+/// revealed, in which case focus-loss events are ignored (conservative).
+static POPUP_REVEALED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Pure decision: should a popup `Focused(false)` hide the window?
+/// `revealed_at = None` means no deliberate reveal happened — stay conservative
+/// and do not hide (a stray event from a hidden/never-shown window is not a
+/// user clicking away). Within the guard window the loss is a build/show
+/// artefact; only a loss after the guard is a real "clicked outside".
+pub(crate) fn popup_focus_lost_should_hide(
+    revealed_at: Option<Instant>,
+    now: Instant,
+    guard: Duration,
+) -> bool {
+    match revealed_at {
+        Some(at) => now >= at && now.duration_since(at) >= guard,
+        None => false,
+    }
+}
+
+/// Record a deliberate popup reveal (called right after `reveal_window`).
+pub(crate) fn mark_popup_revealed() {
+    *POPUP_REVEALED_AT.lock().unwrap() = Some(Instant::now());
+}
+
+/// Runtime wrapper: evaluate the current focus-loss decision against the live
+/// reveal timestamp and the fixed guard window.
+pub(crate) fn popup_focus_lost_now() -> bool {
+    let now = Instant::now();
+    let revealed = *POPUP_REVEALED_AT.lock().unwrap();
+    popup_focus_lost_should_hide(revealed, now, POPUP_FOCUS_GUARD)
+}
 
 /// When window-creation failures only reach stderr, the GUI-subsystem tray process has no console
 /// and no place for logs, so "clicking Settings does nothing" cannot self-diagnose (a disk sink added
@@ -64,6 +108,7 @@ pub(crate) fn toggle_popup_window(app: &tauri::AppHandle) {
         }
         position_popup(app, &window);
         reveal_window(&window);
+        mark_popup_revealed();
         return;
     }
     if let Err(error) =
@@ -84,6 +129,7 @@ pub(crate) fn toggle_popup_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("popup") {
         position_popup(app, &window);
         reveal_window(&window);
+        mark_popup_revealed();
     }
 }
 
@@ -217,6 +263,55 @@ mod tests {
     fn toggle_reveals_hidden_window() {
         assert!(!settings_toggle_should_hide(false, false));
         assert!(!settings_toggle_should_hide(false, true));
+    }
+
+    /// A focus loss inside the guard window is a build/show artefact: never hide the just-opened popup.
+    #[test]
+    fn focus_loss_inside_guard_does_not_hide() {
+        let revealed = Instant::now();
+        for elapsed_ms in [0, 50, 250, 499] {
+            let now = revealed + Duration::from_millis(elapsed_ms);
+            assert!(!popup_focus_lost_should_hide(
+                Some(revealed),
+                now,
+                POPUP_FOCUS_GUARD
+            ));
+        }
+    }
+
+    /// Once the guard has elapsed, a focus loss is a real "clicked outside" and should hide.
+    #[test]
+    fn focus_loss_after_guard_hides() {
+        let revealed = Instant::now();
+        for elapsed_ms in [500, 750, 5000] {
+            let now = revealed + Duration::from_millis(elapsed_ms);
+            assert!(popup_focus_lost_should_hide(
+                Some(revealed),
+                now,
+                POPUP_FOCUS_GUARD
+            ));
+        }
+    }
+
+    /// No deliberate reveal on record (stray event from a never-shown window): stay conservative.
+    #[test]
+    fn focus_loss_without_reveal_does_not_hide() {
+        assert!(!popup_focus_lost_should_hide(
+            None,
+            Instant::now(),
+            POPUP_FOCUS_GUARD
+        ));
+    }
+
+    /// A clock that moved backwards (test/mock or clock adjustment) must not panic or hide.
+    #[test]
+    fn focus_loss_before_reveal_does_not_hide() {
+        let revealed = Instant::now();
+        assert!(!popup_focus_lost_should_hide(
+            Some(revealed),
+            revealed - Duration::from_millis(1),
+            POPUP_FOCUS_GUARD
+        ));
     }
 
     /// Contract: re-opening the exit-verification mini window reuses it (same label) rather than opening
