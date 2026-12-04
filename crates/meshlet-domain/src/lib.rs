@@ -12,6 +12,7 @@ pub mod cidr;
 pub mod config_state;
 pub mod conflict;
 pub mod entities;
+pub mod health;
 pub mod invites;
 pub mod ipam;
 pub mod p2p;
@@ -35,6 +36,10 @@ pub use entities::{
     DeviceId, DeviceKey, DeviceRegistration, DeviceRegistry, DeviceStatus, InviteId, LanRoute,
     LanRouteId, Network, NetworkId, NetworkStatus, Platform, RegistryError, ReturnPathMode,
     RevisionError, RouteMode, SegmentGrantId, SegmentId, Timestamp, TranslationMode, UserId,
+};
+pub use health::{
+    arbitrate_path_health, HandshakeEvidence, PathSignals, PathVerdict, ProbeEvidence,
+    TrafficEvidence,
 };
 pub use invites::{generate_token, token_hash, Invite, InviteError};
 pub use ipam::{Ipam, IpamError};
