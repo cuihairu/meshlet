@@ -4,7 +4,19 @@ use crate::state::{clear_pending_goto, goto_zone_js, set_pending_goto};
 use crate::tray::popup_origin;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use tauri::utils::config::Color;
 use tauri::{Manager, PhysicalPosition, Position};
+
+/// WebView2 paints an opaque canvas *behind* the DOM. When no background color
+/// is supplied, wry leaves `ICoreWebView2Controller2::DefaultBackgroundColor`
+/// at the WebView2 default (white) — see wry-0.57 `webview2/mod.rs`
+/// `create_controller` / `set_background_color`. Any gap between the rounded
+/// DOM root and the rectangular window therefore shows a white rim, no matter
+/// how dark the CSS `html` background is. Setting the same dark color on BOTH
+/// the native window layer and the webview layer removes the white source.
+/// Must stay in sync with the DOM root color in `popup.html` / `index.html`.
+const DARK_BACKGROUND: Color = Color(0x10, 0x18, 0x21, 0xff); // #101821
+const EXIT_GUARD_BACKGROUND: Color = Color(0x1a, 0x1a, 0x2e, 0xff); // #1a1a2e
 
 /// Focus-loss events arriving within this window after a deliberate `reveal` are
 /// creation/show artefacts and must be ignored. On Windows a freshly built
@@ -117,6 +129,7 @@ pub(crate) fn toggle_popup_window(app: &tauri::AppHandle) {
             .inner_size(320.0, 480.0)
             .resizable(false)
             .decorations(false)
+            .background_color(DARK_BACKGROUND)
             .visible(false)
             .skip_taskbar(true)
             .always_on_top(true)
@@ -211,6 +224,7 @@ fn build_settings_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     .inner_size(760.0, 600.0)
     .min_inner_size(600.0, 480.0)
     .resizable(true)
+    .background_color(DARK_BACKGROUND)
     .build()
     {
         eprintln!("meshlet-tray: build settings window failed: {error}");
@@ -238,6 +252,7 @@ pub(crate) fn open_exit_guard_window<R: tauri::Runtime>(app: &tauri::AppHandle<R
     .center()
     .always_on_top(true)
     .skip_taskbar(true)
+    .background_color(EXIT_GUARD_BACKGROUND)
     .build()
     {
         eprintln!("meshlet-tray: build exit guard window failed: {error}");
@@ -248,6 +263,19 @@ pub(crate) fn open_exit_guard_window<R: tauri::Runtime>(app: &tauri::AppHandle<R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The window + webview background must be an opaque #101821 that matches the
+    /// popup DOM root. A drift in RGB, or a translucent alpha (which WebView2
+    /// replaces with an opaque canvas), reintroduces the white rim that CSS
+    /// alone cannot hide — the exact defect this constant was added for.
+    #[test]
+    fn dark_background_is_opaque_and_matches_dom_root() {
+        assert_eq!(DARK_BACKGROUND.0, 0x10);
+        assert_eq!(DARK_BACKGROUND.1, 0x18);
+        assert_eq!(DARK_BACKGROUND.2, 0x21);
+        assert_eq!(DARK_BACKGROUND.3, 0xff);
+        assert_eq!(EXIT_GUARD_BACKGROUND.3, 0xff);
+    }
 
     #[test]
     fn toggle_hides_only_visible_unminimized_window() {

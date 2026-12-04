@@ -7,15 +7,18 @@
   <style>
     :root { color-scheme: dark; }
     * { margin: 0; padding: 0; box-sizing: border-box; }
-    /* The webview paints the html canvas white by default. Any gap between the
-       rounded body and the window edge shows up as a white rim in the tray
-       popup, so paint the root the same dark color as the app. */
-    html { background: #101821; }
-    html, body { border-radius: 12px; overflow: hidden; }
+    /* WebView2 paints an opaque white canvas *behind* the DOM by default. The
+       native window + webview layers are now set to #101821 in windows.rs, but
+       the DOM root must also stay unclipped: a border-radius on <html> crops
+       the root background and lets the rectangular window corners show through.
+       So <html> is a plain full-bleed dark rectangle; rounded corners belong on
+       <body> only, whose parent is already the same dark color. */
+    html { background: #101821; height: 100%; }
     body {
       font-family: "Segoe UI", "PingFang SC", system-ui, sans-serif;
       background: #101821; color: #e6edf3; font-size: 13px;
       border: 1px solid #273446;
+      border-radius: 12px; overflow: hidden;
     }
     .brandline { display: flex; align-items: center; gap: 8px; padding: 12px 14px 8px; background: #16212e; }
     .brandline strong { font-size: 14px; font-weight: 600; letter-spacing: .01em; }
