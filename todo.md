@@ -73,7 +73,7 @@
   - 验收：禁 ICMP、停 server、保持真实业务流量、只断 underlay、只断 overlay 等场景的状态分类正确；缺证据不会触发误切；真实断链能在预算内回退并留下可诊断原因。
 - [ ] **NET-STAB-05 [P0] 地址与端口动态刷新**：DHCP、Wi-Fi、网卡和实际 WG 端口变化后，无需重启即动态刷新 LAN/underlay 地址及 LAN beacon；旧候选按 TTL 过期，发现失败不影响 relay。
   - 验收：地址变化后新候选在本轮网络事件收敛，beacon 不再宣传旧地址/旧端口；未知/未授权节点仍不能借发现入网；覆盖 DHCP 改址、网卡增删、漫游和 Windows 实际端口回退。
-- [ ] **NET-STAB-07 [P0] MTU、DNS 与路由故障矩阵**：补强实际路径 MTU/DF 大包探测、overlay DNS 自依赖检查、默认路由/物理网关/LAN 冲突检查和 endpoint 路由隔离；网络变化后重新计算路径与 MTU，继续复用预检和 last-good 恢复。
+- [ ] **NET-STAB-07 [P0] MTU、DNS 与路由故障矩阵**：补强实际路径 MTU/DF 大包探测、overlay DNS 自依赖检查、默认路由/物理网关/LAN 冲突检查和 endpoint 路由隔离；网络变化后重新计算路径与 MTU，继续复用预检和 last-good 恢复。 【2026-12-05 故障矩阵 netns 验收批落地（commit 319d1d1）：单 netns+veth（宿主腿=网关 10.199.7.1/24，kernel default 全程在位）证明——①吞 LAN/网关 overlay→H2 拒且内核逐字节未动（links/addrs/routes/iptables -S/ip_forward 快照对拍+无 wg0）；②overlay 覆盖 /etc/resolv.conf 实读 resolver→H2 拒（本机 resolver=127.0.0.53 stub，读的是真实宿主文件）；③计划 route 0.0.0.0/0 压真实 kernel default→H3 拒且内核未动；④MTU 腿：underlay 双腿 1492→路径 MTU 回读 1492→derive_tunnel_mtu=1412 落内核，DF 大包边界实证（1464 过/1472 拒）；回 1500→1420 收敛且 device_plan_matches 判 plan-identical。证据 docs/acceptance-evidence/netstab07-fault-matrix-2026-12-05.md（fmt/clippy -D warnings/3 连跑+全 crate 套绿；坑：wg 对 self-peer rc=0 静默丢弃，harness 必须用第二副密钥）。剩余真机行=真实 PPPoE/双层隧道/物理 Wi-Fi 漫游/Windows+macOS 数据面，待真机窗口】
   - 验收：PPPoE、双层隧道、小 MTU、错误 DNS、重叠 LAN 和默认路由冲突均有确定结果；坏计划不会写坏内核；恢复后路由、DNS、MTU 和业务流量一致，不能只验证接口存在。
 - [ ] **NET-STAB-04 [P1] direct 与 relay 统一质量评估**：在安全和路由约束之后，将 relay 纳入 RTT、丢包、抖动、握手和真实流量进展的统一质量模型；支持 direct/relay 策略优先级、成本和运营约束，保留改善比例、连续确认、冷却及回滚，不做单次最低 RTT 切换。
   - 验收：构造 direct 20ms/relay 10ms 和相反场景验证策略结果；劣化 relay 不因单次低 RTT 被选中；持续抖动不引发切换环；direct 晋升仍经过空 AllowedIPs 和握手验证，失败时 relay 保底。
