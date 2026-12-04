@@ -23,6 +23,7 @@ pub mod segments;
 pub mod task;
 pub mod tokens;
 pub mod totp;
+pub mod trust_boundary;
 
 pub use cidr::{CidrError, Ipv4Cidr};
 pub use config_state::{desired_config_hash, ConfigApplyBackend, ConfigLedger, LedgerError};
@@ -66,6 +67,10 @@ pub use segments::{
 };
 pub use task::{
     Task, TaskAction, TaskError, TaskEvent, TaskId, TaskOutcome, TaskPayload, TaskState,
+};
+pub use trust_boundary::{
+    converge_revision, decide_local_trust, AutonomyLedger, ControlPlaneEffect,
+    ControlPlaneObservation, LocalTrustInputs, RevisionConvergence,
 };
 
 #[cfg(test)]
