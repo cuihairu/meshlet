@@ -43,6 +43,7 @@ pub mod diag;
 pub mod dial;
 pub mod probe;
 pub mod ssh_alias;
+pub mod stun;
 pub mod windows_cleanup;
 pub mod windows_console;
 pub mod windows_elevation;
