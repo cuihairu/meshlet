@@ -13,6 +13,9 @@
 //! Pure function, no I/O: timestamps are ISO-8601 strings (as in [crate::entities]);
 //! the decision instant `now` and the thresholds are injectable, keeping unit tests deterministic.
 
+pub mod health;
+pub mod p2p;
+
 use crate::entities::Timestamp;
 use std::time::Duration;
 

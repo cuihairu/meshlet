@@ -8,18 +8,11 @@
 //! [ADR-009](../../docs/decisions/adr-009-config-revision-rollback.md).
 
 pub mod auth;
-pub mod cidr;
 pub mod config_state;
 pub mod conflict;
-pub mod egress;
 pub mod entities;
-pub mod health;
-pub mod invites;
-pub mod ipam;
-pub mod p2p;
-pub mod peer_routes;
+pub mod networking;
 pub mod presence;
-pub mod qr;
 pub mod quality;
 pub mod refresh;
 pub mod segments;
@@ -27,6 +20,15 @@ pub mod task;
 pub mod tokens;
 pub mod totp;
 pub mod trust_boundary;
+
+// Module-split step ③: the auth / networking / presence groups are directories
+// under `auth::`, `networking::`, `presence::`; the original root module paths
+// below keep resolving through these re-exports, so every
+// `meshlet_domain::{invites,qr,ipam,egress,peer_routes,cidr,presence,p2p,health}::`
+// path (internal and external) is unchanged.
+pub use auth::{invites, qr};
+pub use networking::{cidr, egress, ipam, peer_routes};
+pub use presence::{health, p2p};
 
 pub use cidr::{CidrError, Ipv4Cidr};
 pub use config_state::{desired_config_hash, ConfigApplyBackend, ConfigLedger, LedgerError};
