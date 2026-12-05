@@ -350,8 +350,7 @@ mod tests {
     /// transport rendering stays the §12.2 text.
     #[test]
     fn plan_fetch_failures_classify_into_status_and_transport() {
-        let e = read_classified(Err(status_error(403, "denied")))
-            .expect_err("classified");
+        let e = read_classified(Err(status_error(403, "denied"))).expect_err("classified");
         assert_eq!(e, PlanFetchError::Status(403, "denied".to_string()));
         assert_eq!(
             PlanFetchError::Transport("dns lookup failed".to_string()).message(),
