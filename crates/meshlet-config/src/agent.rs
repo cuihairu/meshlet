@@ -3,6 +3,7 @@
 //! dataplane / direct_connect / probe / mcp / ssh_config_sync sub-configs.
 
 use crate::ConfigError;
+use meshlet_updater::ReleaseChannel;
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -114,6 +115,12 @@ struct RawSshConfigSyncConfig {
 struct RawUpgradeConfig {
     enabled: Option<bool>,
     check_interval_secs: Option<u64>,
+    /// Release channel selector: `"stable"` (default) | `"dev"`. Channel isolation is
+    /// enforced at the update decision: a stable node is never offered a dev release.
+    channel: Option<String>,
+    /// Release index URL (the `{"releases":[{channel,version,url,sha256},...]}` document).
+    /// Unset = the legacy single-manifest face from the hub (`/api/v1/update-manifest`).
+    index_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -197,6 +204,11 @@ impl SshConfigSyncConfig {
 pub struct UpgradeConfig {
     pub enabled: bool,
     pub check_interval_secs: u64,
+    /// Release channel this node follows. Default stable: mesh nodes are
+    /// infrastructure and must not roll dev builds without an explicit opt-in.
+    pub channel: ReleaseChannel,
+    /// Release index URL; `None` = legacy single-manifest face from the hub.
+    pub index_url: Option<String>,
 }
 
 impl Default for UpgradeConfig {
@@ -204,6 +216,8 @@ impl Default for UpgradeConfig {
         Self {
             enabled: false,
             check_interval_secs: 86_400,
+            channel: ReleaseChannel::Stable,
+            index_url: None,
         }
     }
 }
@@ -571,9 +585,23 @@ impl AgentConfig {
                 "upgrade.check_interval_secs must be at least 1".into(),
             ));
         }
+        let channel = match raw_upgrade.channel.as_deref() {
+            None => default.upgrade.channel,
+            Some(value) => ReleaseChannel::parse(value).ok_or_else(|| {
+                ConfigError::InvalidUpgrade(format!(
+                    "upgrade.channel must be \"stable\" or \"dev\", got {value:?}"
+                ))
+            })?,
+        };
+        let index_url = raw_upgrade
+            .index_url
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         let upgrade = UpgradeConfig {
             enabled: raw_upgrade.enabled.unwrap_or(default.upgrade.enabled),
             check_interval_secs,
+            channel,
+            index_url,
         };
         let dp_interface = dataplane
             .interface

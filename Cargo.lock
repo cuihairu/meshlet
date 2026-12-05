@@ -2559,6 +2559,7 @@ name = "meshlet-config"
 version = "0.1.0"
 dependencies = [
  "meshlet-domain",
+ "meshlet-updater",
  "serde",
  "thiserror 2.0.21",
  "toml 0.8.23",

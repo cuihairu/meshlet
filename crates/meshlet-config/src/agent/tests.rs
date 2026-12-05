@@ -79,6 +79,8 @@ poll_interval_secs = 10
     let d = AgentConfig::from_toml("").unwrap();
     assert!(!d.upgrade.enabled);
     assert_eq!(d.upgrade.check_interval_secs, 86_400);
+    assert_eq!(d.upgrade.channel, meshlet_updater::ReleaseChannel::Stable);
+    assert_eq!(d.upgrade.index_url, None);
 
     // Only `enabled` set: the rest keep their defaults.
     let c = AgentConfig::from_toml("[dataplane]\nenabled = true").unwrap();
@@ -200,6 +202,36 @@ interface = "  "
 
     let err = AgentConfig::from_toml("[upgrade]\ncheck_interval_secs = 0").unwrap_err();
     assert!(matches!(err, ConfigError::InvalidUpgrade(_)));
+}
+
+#[test]
+fn upgrade_channel_parses_and_rejects_unknown_values() {
+    // Explicit dev opt-in; stable stays the default (mesh nodes are infrastructure).
+    let c = AgentConfig::from_toml("[upgrade]\nchannel = \"dev\"").unwrap();
+    assert_eq!(c.upgrade.channel, meshlet_updater::ReleaseChannel::Dev);
+    let c = AgentConfig::from_toml("[upgrade]\nchannel = \"stable\"").unwrap();
+    assert_eq!(c.upgrade.channel, meshlet_updater::ReleaseChannel::Stable);
+
+    let err = AgentConfig::from_toml("[upgrade]\nchannel = \"beta\"").unwrap_err();
+    assert!(matches!(err, ConfigError::InvalidUpgrade(_)));
+    let err = AgentConfig::from_toml("[upgrade]\nchannel = \"\"").unwrap_err();
+    assert!(matches!(err, ConfigError::InvalidUpgrade(_)));
+}
+
+#[test]
+fn upgrade_index_url_parses_and_blank_becomes_none() {
+    let c = AgentConfig::from_toml(
+        "[upgrade]\nindex_url = \"https://releases.example.invalid/meshlet/index.json\"",
+    )
+    .unwrap();
+    assert_eq!(
+        c.upgrade.index_url.as_deref(),
+        Some("https://releases.example.invalid/meshlet/index.json")
+    );
+    // Blank / whitespace-only is treated as unset (legacy hub manifest face).
+    let c = AgentConfig::from_toml("[upgrade]\nindex_url = \"   \"").unwrap();
+    assert_eq!(c.upgrade.index_url, None);
+    assert_eq!(AgentConfig::from_toml("").unwrap().upgrade.index_url, None);
 }
 
 #[test]
