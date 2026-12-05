@@ -27,7 +27,7 @@ pub mod trust_boundary;
 // `meshlet_domain::{invites,qr,ipam,egress,peer_routes,cidr,presence,p2p,health}::`
 // path (internal and external) is unchanged.
 pub use auth::{invites, qr};
-pub use networking::{cidr, egress, ipam, peer_routes};
+pub use networking::{cidr, egress, ipam, peer_routes, relay_set};
 pub use presence::{health, p2p};
 
 pub use cidr::{CidrError, Ipv4Cidr};
@@ -73,6 +73,10 @@ pub use quality::{
 };
 pub use refresh::{
     EndpointLedger, RefreshInput, RefreshOutcome, StampedEndpoint, ENDPOINT_TTL_SECS,
+};
+pub use relay_set::{
+    decide_relay, RelayDecision, RelayDescriptor, RelaySet, RelaySetError, RelaySignal,
+    RELAY_SWITCH_COOLDOWN_SECS,
 };
 pub use segments::{
     default_segment_id, validate_device_segment, Segment, SegmentError, SegmentGrant,
