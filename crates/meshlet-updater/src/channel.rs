@@ -1,0 +1,304 @@
+//! Release channels (stable / dev) and the channel-scoped update decision.
+//!
+//! A node subscribes to exactly one channel (agent `upgrade.channel`); the remote
+//! publishes one index where every release is tagged with its channel. The decision
+//! rule is strict isolation: **only releases of the same channel are ever compared**
+//! against the running version, and the comparison is semver precedence — a stable
+//! node never sees a dev release no matter how high its version numbers, and vice
+//! versa. An unparseable current version refuses to decide (fail closed): without a
+//! comparable version there is no safe ordering, so no update is offered.
+
+use semver::Version;
+use serde::{Deserialize, Serialize};
+
+/// The channel a node subscribes to. `Stable` is the default: mesh nodes are
+/// infrastructure and must not roll dev builds without an explicit opt-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseChannel {
+    Stable,
+    Dev,
+}
+
+impl ReleaseChannel {
+    /// Parse a config/TOML string ("stable" / "dev"); unknown values are `None`
+    /// so the caller can reject them with a validation error.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "stable" => Some(ReleaseChannel::Stable),
+            "dev" => Some(ReleaseChannel::Dev),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReleaseChannel::Stable => "stable",
+            ReleaseChannel::Dev => "dev",
+        }
+    }
+}
+
+/// One entry of the remote release index, tagged with its channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelRelease {
+    pub channel: ReleaseChannel,
+    /// semver string ("1.2.3", prereleases allowed); unparseable entries are
+    /// skipped by the decision rather than aborting the whole check.
+    pub version: String,
+    pub url: String,
+    pub sha256: String,
+}
+
+/// The remote release index document (`{"releases": [...]}`). One document
+/// carries both channels; isolation happens at decision time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ReleaseIndex {
+    #[serde(default)]
+    pub releases: Vec<ChannelRelease>,
+}
+
+impl ReleaseIndex {
+    /// Parse the index body; `None` = malformed JSON or wrong shape.
+    pub fn parse(body: &str) -> Option<Self> {
+        serde_json::from_str(body).ok()
+    }
+
+    /// Releases of one channel, parsed to semver, highest first. Unparseable
+    /// versions are dropped: one bad entry must not shadow the good ones.
+    pub fn candidates(&self, channel: ReleaseChannel) -> Vec<(Version, &ChannelRelease)> {
+        let mut out: Vec<(Version, &ChannelRelease)> = self
+            .releases
+            .iter()
+            .filter(|r| r.channel == channel)
+            .filter_map(|r| r.version.parse::<Version>().ok().map(|v| (v, r)))
+            .collect();
+        out.sort_by(|a, b| b.0.cmp(&a.0));
+        out
+    }
+}
+
+/// What the running node should do after comparing itself against the index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateDecision {
+    /// Current version parses and no same-channel release is strictly higher.
+    UpToDate,
+    /// The highest same-channel release strictly above the current version.
+    Available {
+        version: Version,
+        url: String,
+        sha256: String,
+    },
+    /// The current version (or every same-channel candidate) is not valid
+    /// semver — refuse to order, refuse to update (fail closed).
+    Indeterminate,
+}
+
+/// Compare the running version against the index, scoped to `current_channel`.
+///
+/// Equality is up-to-date even if the artifact was republished: only semver
+/// precedence moves the decision, so a re-uploaded same-version payload is a
+/// release-discipline problem, not something the client silently re-pulls.
+pub fn decide_update(
+    current_version: &str,
+    current_channel: ReleaseChannel,
+    index: &ReleaseIndex,
+) -> UpdateDecision {
+    let current = match current_version.trim().parse::<Version>() {
+        Ok(v) => v,
+        Err(_) => return UpdateDecision::Indeterminate,
+    };
+    // Candidates come highest-first, so the first strictly-greater one is the best offer.
+    let best = index
+        .candidates(current_channel)
+        .into_iter()
+        .find(|(version, _)| version > &current);
+    match best {
+        Some((version, release)) => UpdateDecision::Available {
+            version,
+            url: release.url.clone(),
+            sha256: release.sha256.clone(),
+        },
+        None => UpdateDecision::UpToDate,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release(channel: ReleaseChannel, version: &str) -> ChannelRelease {
+        ChannelRelease {
+            channel,
+            version: version.into(),
+            url: format!("https://example.invalid/{channel:?}/{version}.zip"),
+            sha256: format!("sha256-{version}"),
+        }
+    }
+
+    fn index(releases: Vec<ChannelRelease>) -> ReleaseIndex {
+        ReleaseIndex { releases }
+    }
+
+    #[test]
+    fn stable_channel_ignores_dev_releases() {
+        let idx = index(vec![release(ReleaseChannel::Dev, "99.0.0")]);
+        assert_eq!(
+            decide_update("0.1.0", ReleaseChannel::Stable, &idx),
+            UpdateDecision::UpToDate
+        );
+    }
+
+    #[test]
+    fn dev_channel_ignores_stable_releases() {
+        let idx = index(vec![release(ReleaseChannel::Stable, "99.0.0")]);
+        assert_eq!(
+            decide_update("0.1.0", ReleaseChannel::Dev, &idx),
+            UpdateDecision::UpToDate
+        );
+    }
+
+    #[test]
+    fn same_channel_newer_version_is_available_with_url_and_digest() {
+        let idx = index(vec![release(ReleaseChannel::Stable, "0.2.0")]);
+        match decide_update("0.1.0", ReleaseChannel::Stable, &idx) {
+            UpdateDecision::Available {
+                version,
+                url,
+                sha256,
+            } => {
+                assert_eq!(version, Version::parse("0.2.0").unwrap());
+                assert!(url.ends_with("0.2.0.zip"));
+                assert_eq!(sha256, "sha256-0.2.0");
+            }
+            other => panic!("expected Available, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn highest_same_channel_wins() {
+        let idx = index(vec![
+            release(ReleaseChannel::Dev, "0.2.0"),
+            release(ReleaseChannel::Dev, "0.3.0"),
+            release(ReleaseChannel::Dev, "0.2.5"),
+        ]);
+        match decide_update("0.1.0", ReleaseChannel::Dev, &idx) {
+            UpdateDecision::Available { version, .. } => {
+                assert_eq!(version, Version::parse("0.3.0").unwrap())
+            }
+            other => panic!("expected Available, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn semver_prerelease_precedence_is_obeyed() {
+        // 1.0.0-alpha.1 < 1.0.0: a prerelease node is offered the final release,
+        // while a release node is not pulled back down to the prerelease.
+        let idx = index(vec![release(ReleaseChannel::Stable, "1.0.0")]);
+        match decide_update("1.0.0-alpha.1", ReleaseChannel::Stable, &idx) {
+            UpdateDecision::Available { version, .. } => {
+                assert_eq!(version, Version::parse("1.0.0").unwrap())
+            }
+            other => panic!("expected Available, got {other:?}"),
+        }
+        let pre = index(vec![release(ReleaseChannel::Dev, "1.0.0-alpha.1")]);
+        assert_eq!(
+            decide_update("1.0.0", ReleaseChannel::Stable, &pre),
+            UpdateDecision::UpToDate
+        );
+    }
+
+    #[test]
+    fn equal_and_lower_versions_are_not_offered() {
+        let idx = index(vec![
+            release(ReleaseChannel::Stable, "0.1.0"),
+            release(ReleaseChannel::Stable, "0.0.9"),
+        ]);
+        assert_eq!(
+            decide_update("0.1.0", ReleaseChannel::Stable, &idx),
+            UpdateDecision::UpToDate
+        );
+    }
+
+    #[test]
+    fn unparseable_current_version_is_indeterminate() {
+        let idx = index(vec![release(ReleaseChannel::Stable, "0.2.0")]);
+        assert_eq!(
+            decide_update("not-a-version", ReleaseChannel::Stable, &idx),
+            UpdateDecision::Indeterminate
+        );
+    }
+
+    #[test]
+    fn garbage_candidates_are_skipped_good_ones_still_win() {
+        let idx = index(vec![
+            release(ReleaseChannel::Dev, "banana"),
+            release(ReleaseChannel::Dev, "0.2.0"),
+        ]);
+        match decide_update("0.1.0", ReleaseChannel::Dev, &idx) {
+            UpdateDecision::Available { version, .. } => {
+                assert_eq!(version, Version::parse("0.2.0").unwrap())
+            }
+            other => panic!("expected Available, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn all_candidates_unparseable_offers_nothing() {
+        let idx = index(vec![release(ReleaseChannel::Stable, "banana")]);
+        assert_eq!(
+            decide_update("0.1.0", ReleaseChannel::Stable, &idx),
+            UpdateDecision::UpToDate
+        );
+    }
+
+    #[test]
+    fn empty_index_is_up_to_date() {
+        let idx = ReleaseIndex::default();
+        assert_eq!(
+            decide_update("0.1.0", ReleaseChannel::Dev, &idx),
+            UpdateDecision::UpToDate
+        );
+    }
+
+    #[test]
+    fn channel_parse_and_serde_round_trip() {
+        assert_eq!(
+            ReleaseChannel::parse("stable"),
+            Some(ReleaseChannel::Stable)
+        );
+        assert_eq!(ReleaseChannel::parse(" dev "), Some(ReleaseChannel::Dev));
+        assert_eq!(ReleaseChannel::parse("beta"), None);
+        assert_eq!(ReleaseChannel::parse(""), None);
+        for channel in [ReleaseChannel::Stable, ReleaseChannel::Dev] {
+            let json = serde_json::to_string(&channel).unwrap();
+            assert_eq!(
+                serde_json::from_str::<ReleaseChannel>(&json).unwrap(),
+                channel
+            );
+        }
+        assert_eq!(
+            serde_json::from_str::<ReleaseChannel>("\"stable\"").unwrap(),
+            ReleaseChannel::Stable
+        );
+    }
+
+    #[test]
+    fn index_json_round_trip_keeps_channel_tags() {
+        let body = r#"{"releases":[
+            {"channel":"stable","version":"1.0.0","url":"https://x/s.zip","sha256":"aa"},
+            {"channel":"dev","version":"1.1.0-dev.2","url":"https://x/d.zip","sha256":"bb"}
+        ]}"#;
+        let idx = ReleaseIndex::parse(body).unwrap();
+        assert_eq!(idx.releases.len(), 2);
+        assert_eq!(idx.releases[0].channel, ReleaseChannel::Stable);
+        assert_eq!(idx.releases[1].channel, ReleaseChannel::Dev);
+        assert_eq!(idx.candidates(ReleaseChannel::Dev).len(), 1);
+    }
+
+    #[test]
+    fn malformed_index_body_parses_to_none() {
+        assert!(ReleaseIndex::parse("not json").is_none());
+        assert!(ReleaseIndex::parse(r#"{"releases": "nope"}"#).is_none());
+    }
+}
