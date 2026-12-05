@@ -277,7 +277,7 @@ impl DirectManager {
             underlay_changed: health.underlay_changed,
             traffic: &self.traffic_evidence,
         };
-        plan_updates_logged_with_trust(
+        let (updates, mut records) = plan_updates_logged_with_trust(
             wanted,
             my_lan_subnets,
             &self.trusted_underlays,
@@ -290,7 +290,45 @@ impl DirectManager {
             hold_relay,
             suppress_promote,
             &health,
-        )
+        );
+        // NET-STAB-11: advisory NAT-evidence annotation on punch-exhausted
+        // demotes (the decision log and mode_flip events render this reason).
+        self.annotate_punch_failure(&mut records);
+        (updates, records)
+    }
+
+    /// NET-STAB-11: the advisory punch-failure annotation derived from the
+    /// NAT verdict. Only the two `Costly` states assert anything — a
+    /// per-destination mapping means the hub-observed public mapping is
+    /// unlikely to accept peer-initiated punches, so punch rounds exhausted
+    /// on our own dials close the case with a named cause. `Suitable` /
+    /// `Undetermined` assert nothing, and STUN failures (`NoEvidence`) must
+    /// not colour the IPv4/relay story (the row's red line), so both map to
+    /// no note.
+    fn punch_failure_note(&self) -> Option<String> {
+        match self.nat_verdict.as_ref()? {
+            meshlet_domain::PunchSuitability::Costly { behavior } => Some(format!(
+                "; nat evidence: {} mapping (per-destination): the hub-observed public mapping is unlikely to accept peer-initiated punches, and our own dials did not land either",
+                behavior.as_str()
+            )),
+            _ => None,
+        }
+    }
+
+    /// Append the annotation to punch-exhausted demote reasons (the
+    /// direct_pending → hub_relay fallback after all promote rounds failed).
+    /// Annotation only: the demote decision itself is unchanged (zero new
+    /// switch sources); other demotes (an established direct dying, peer
+    /// evictions) are not punch failures and stay untouched.
+    fn annotate_punch_failure(&self, records: &mut [PeerDecisionRecord]) {
+        let Some(note) = self.punch_failure_note() else {
+            return;
+        };
+        for record in records {
+            if record.action == "demote" && record.from_mode == "direct_pending" {
+                record.reason.push_str(&note);
+            }
+        }
     }
 
     /// Direct toggle turned off: clear management state and fall back all

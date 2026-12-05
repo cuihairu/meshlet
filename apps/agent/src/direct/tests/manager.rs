@@ -711,3 +711,107 @@ fn nat_evidence_without_servers_never_probes() {
     assert_eq!(manager.nat_verdict(), None);
     assert_eq!(manager.stun_server_count(), 0);
 }
+
+#[test]
+fn punch_exhausted_demote_reason_carries_nat_evidence() {
+    // Two mocks answering different fixed mappings → per-destination (Costly).
+    let m1 = spawn_stun_mock(|req, _from| vec![binding_response(req, fixed_mapped())]);
+    let m2 = spawn_stun_mock(|req, _from| {
+        vec![binding_response(
+            req,
+            SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 99), 42001),
+        )]
+    });
+    let mut manager = DirectManager::new().with_stun_servers(vec![m1, m2]);
+    manager.record_nat_evidence();
+    assert!(
+        matches!(
+            manager.nat_verdict(),
+            Some(meshlet_domain::PunchSuitability::Costly { .. })
+        ),
+        "two disagreeing mappings must classify as per-destination"
+    );
+
+    // A peer whose punch budget is exhausted (direct_pending at max attempts,
+    // handshake long dead) falls back with the NAT annotation on its reason.
+    manager.peers.insert(
+        "dev-b".into(),
+        direct_peer(
+            "dev-b",
+            "10.240.0.3",
+            PeerLinkState::DirectPending {
+                attempts: MAX_PROMOTE_ATTEMPTS,
+            },
+        ),
+    );
+    let wanted = vec![peer("dev-b", "10.240.0.3", &[lan("192.168.1.50", 51821)])];
+    let mut ages = BTreeMap::new();
+    ages.insert("dev-b".into(), DIRECT_HEALTH_WINDOW_SECS.saturating_add(1));
+    let (_, records) = manager.apply_plan(
+        &wanted,
+        &[cidr("192.168.1.0/24")],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &ages,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    let demote = records
+        .iter()
+        .find(|r| r.action == "demote")
+        .expect("exhausted punch must demote");
+    assert!(
+        demote.reason.contains("nat evidence"),
+        "{:?}",
+        demote.reason
+    );
+    assert!(
+        demote.reason.contains("address_and_port_dependent"),
+        "{:?}",
+        demote.reason
+    );
+}
+
+#[test]
+fn punch_demote_reason_stays_clean_without_a_costly_verdict() {
+    // No STUN servers → no verdict → no note (the red line: STUN evidence
+    // must not colour the IPv4/relay story when it has nothing to assert).
+    let mut manager = DirectManager::new();
+    manager.peers.insert(
+        "dev-b".into(),
+        direct_peer(
+            "dev-b",
+            "10.240.0.3",
+            PeerLinkState::DirectPending {
+                attempts: MAX_PROMOTE_ATTEMPTS,
+            },
+        ),
+    );
+    let wanted = vec![peer("dev-b", "10.240.0.3", &[lan("192.168.1.50", 51821)])];
+    let mut ages = BTreeMap::new();
+    ages.insert("dev-b".into(), DIRECT_HEALTH_WINDOW_SECS.saturating_add(1));
+    let (_, records) = manager.apply_plan(
+        &wanted,
+        &[cidr("192.168.1.0/24")],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &ages,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    let demote = records
+        .iter()
+        .find(|r| r.action == "demote")
+        .expect("exhausted punch must demote");
+    assert!(
+        !demote.reason.contains("nat evidence"),
+        "no verdict must leave the reason untouched: {:?}",
+        demote.reason
+    );
+}
