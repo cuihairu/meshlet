@@ -65,12 +65,12 @@ were probed by nothing at all.
   `window_capacity_bounds_the_history`, `retain_drops_unmanaged_peers`,
   `managed_vips_cover_relay_peers_direct_candidates_do_not`,
   `snapshot_scores_the_measured_path`.
-- Full agent suite: **1343-wide run green** — full agent suite green (11 suites),
-  see the workspace line below; workspace: **1343 passed / 0 failed / 84 suites** (1337 baseline + 6 pins)..
+- Full agent suite: green (its totals are part of the workspace line below);
+  workspace: **1343 passed / 0 failed / 84 suites** (1337 baseline + 6 pins).
 - `cargo fmt --all --check`: clean. `cargo clippy --workspace
-  --all-targets -D warnings`: clean..
+  --all-targets -D warnings`: clean.
   `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu`:
-  clean..
+  clean.
 
 ## Residual (honest statement)
 
