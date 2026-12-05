@@ -131,9 +131,16 @@ fn read_config_top(state_dir: &Path) -> Value {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// A unique root per call: tests run on parallel threads and every one of
+    /// them wipes and rebuilds this directory — a shared pid-keyed root makes
+    /// one test's `remove_dir_all` delete another test's `agent.toml` mid-run.
     fn state_dir() -> PathBuf {
-        let root = std::env::temp_dir().join(format!("meshlet-ipc-test-{}", std::process::id()));
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("meshlet-ipc-test-{}-{n}", std::process::id()));
         let state = root.join("state");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&state).unwrap();
