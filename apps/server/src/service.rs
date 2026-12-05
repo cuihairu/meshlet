@@ -1,16 +1,10 @@
-//! Control-plane service facade. Internal modules own state, contracts,
-//! errors, operations and unit tests.
+//! Control-plane service facade. The implementation sunk into the
+//! `meshlet-operations` crate (module-split step ①); this module re-exports it
+//! so every `crate::service::*` path — and the external
+//! `meshlet_server::service::*` API — keeps resolving unchanged.
 
-mod error;
-mod operations;
-mod operations_record;
-mod shared;
-mod state;
-mod tests;
-mod views;
-
-pub use error::ServiceError;
-pub use operations::{
+pub use meshlet_operations::error::ServiceError;
+pub use meshlet_operations::operations::{
     apply_segment_grant, approve_registration, check_forward_prefix, create_alias,
     create_bootstrap_token, create_host_forward, create_invite, create_network, create_route,
     create_segment, create_segment_grant, current_revision_ref, delete_alias, delete_host_forward,
@@ -21,13 +15,13 @@ pub use operations::{
     record_direct_state, record_pending_agent_report, register_device, revoke_bootstrap_token,
     revoke_device, revoke_invite, revoke_segment_grant, set_device_labels,
 };
-pub(crate) use operations_record::record_revision;
-pub use shared::{now, now_unix, SharedState};
-pub use state::{
+pub(crate) use meshlet_operations::operations_record::record_revision;
+pub use meshlet_operations::shared::{now, now_unix, SharedState};
+pub use meshlet_operations::state::{
     require_network, settle_desired_state, settle_desired_with_status, DesiredStateSettle,
     MeshState,
 };
-pub use views::{
+pub use meshlet_operations::views::{
     AliasView, ApproveRegistrationResponse, BootstrapTokenView, CreateAliasRequest,
     CreateBootstrapTokenRequest, CreateBootstrapTokenResponse, CreateHostForwardRequest,
     CreateInviteRequest, CreateInviteResponse, CreateNetworkRequest, CreateRouteRequest,

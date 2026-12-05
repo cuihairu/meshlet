@@ -130,3 +130,33 @@ impl ServiceError {
         }
     }
 }
+
+// HTTP bridge (feature-gated: only the server shell turns `axum` on). Moved
+// verbatim from the server's lib.rs in module-split step ① — the impl must
+// live in this crate because `ServiceError` does (orphan rule).
+#[cfg(feature = "axum")]
+impl axum::response::IntoResponse for ServiceError {
+    fn into_response(self) -> axum::response::Response {
+        use axum::http::StatusCode;
+        let status = match &self {
+            ServiceError::NetworkNotFound(_)
+            | ServiceError::InviteNotFound(_)
+            | ServiceError::BootstrapTokenNotFound(_)
+            | ServiceError::DeviceNotFound(_)
+            | ServiceError::RouteNotFound(_)
+            | ServiceError::AliasNotFound(_)
+            | ServiceError::PublishNotFound(_)
+            | ServiceError::SegmentNotFound(_)
+            | ServiceError::SegmentGrantNotFound(_)
+            | ServiceError::RevisionNotFound(_)
+            | ServiceError::TaskNotFound(_)
+            | ServiceError::DiagnosticsNotRun(_)
+            | ServiceError::InvalidInviteToken => StatusCode::NOT_FOUND,
+            ServiceError::InvalidBootstrapToken => StatusCode::UNAUTHORIZED,
+            ServiceError::InvalidCidr(_) | ServiceError::InvalidInput(_) => StatusCode::BAD_REQUEST,
+            ServiceError::Conflict(_) | ServiceError::RouteConflict(_) => StatusCode::CONFLICT,
+            ServiceError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        (status, axum::Json(self.into_response())).into_response()
+    }
+}

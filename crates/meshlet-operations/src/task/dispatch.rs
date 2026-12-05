@@ -5,7 +5,7 @@ use meshlet_domain::{
     TaskState,
 };
 
-use crate::service::{self, MeshState, ServiceError};
+use crate::{now, MeshState, ServiceError};
 
 use super::models::{AssignTaskRequest, TaskRecord, TaskResult};
 
@@ -16,7 +16,7 @@ use super::models::{AssignTaskRequest, TaskRecord, TaskResult};
 /// if the auto id collides with an existing task) and set
 /// [TaskState::Assigned]. Returns `(record, new task_seq, whether newly
 /// created)`.
-pub(crate) fn assign(
+pub fn assign(
     state: &mut MeshState,
     network_id: &str,
     req: &AssignTaskRequest,
@@ -55,7 +55,7 @@ pub(crate) fn assign(
     // label (no label requirement = any Active device).
     let target_id = match req.target_device_id.as_deref() {
         Some(id) if !id.is_empty() => {
-            let device = crate::publish::device_in_network(state, network_id, id)?;
+            let device = crate::publish_auth::device_in_network(state, network_id, id)?;
             if !device.matches_labels(&required) {
                 return Err(ServiceError::Conflict(format!(
                     "device {id} does not match required labels {required:?}"
@@ -93,7 +93,7 @@ pub(crate) fn assign(
         payload,
         req.retry_limit.unwrap_or(0),
     );
-    let now = service::now();
+    let now = now();
     let record = TaskRecord {
         task,
         network_id: NetworkId(network_id.to_string()),
@@ -110,7 +110,7 @@ pub(crate) fn assign(
 
 /// The target device's outstanding work (assigned / acked, sorted by id
 /// deterministically).
-pub(crate) fn pending_for(state: &MeshState, device_id: &DeviceId) -> Vec<Task> {
+pub fn pending_for(state: &MeshState, device_id: &DeviceId) -> Vec<Task> {
     let mut out: Vec<Task> = state
         .tasks
         .values()
@@ -126,12 +126,12 @@ pub(crate) fn pending_for(state: &MeshState, device_id: &DeviceId) -> Vec<Task> 
 /// success (re-sending an ack to backfill a missed dispatch does not error).
 /// Returns whether a transition happened (`Some(action)`) or the task does
 /// not exist (`None`).
-pub(crate) fn ack(state: &mut MeshState, id: &str) -> Option<TaskAction> {
+pub fn ack(state: &mut MeshState, id: &str) -> Option<TaskAction> {
     let rec = state.tasks.get_mut(id)?;
     match rec.task.state {
         TaskState::Assigned => {
             let action = rec.task.apply(TaskEvent::Ack).ok()?;
-            rec.updated_at = service::now();
+            rec.updated_at = now();
             Some(action)
         }
         _ => None, // idempotent: already acked / running / terminal no longer transitions
@@ -143,7 +143,7 @@ pub(crate) fn ack(state: &mut MeshState, id: &str) -> Option<TaskAction> {
 /// (never overwrite the terminal result/state -- a duplicate receipt is merely
 /// discarded, so that when reaping races a live agent an old receipt cannot
 /// rewrite a synthetic timeout result), returning `None`.
-pub(crate) fn record_result(
+pub fn record_result(
     state: &mut MeshState,
     id: &str,
     exit_code: i32,
@@ -176,7 +176,7 @@ pub(crate) fn record_result(
         exit_code,
         log_tail: log_tail.to_string(),
     });
-    rec.updated_at = service::now();
+    rec.updated_at = now();
     action
 }
 
@@ -185,7 +185,7 @@ pub(crate) fn record_result(
 /// Returns `None` = the task does not exist or is not done;
 /// `Some(false)` = already confirmed (idempotent);
 /// `Some(true)` = freshly confirmed this call.
-pub(crate) fn confirm(state: &mut MeshState, id: &str) -> Option<bool> {
+pub fn confirm(state: &mut MeshState, id: &str) -> Option<bool> {
     let rec = state.tasks.get_mut(id)?;
     if rec.task.state != TaskState::Done {
         return None;
@@ -193,7 +193,7 @@ pub(crate) fn confirm(state: &mut MeshState, id: &str) -> Option<bool> {
     if rec.confirmed_at.is_some() {
         return Some(false);
     }
-    let now = service::now();
+    let now = now();
     rec.confirmed_at = Some(now.clone());
     rec.updated_at = now;
     Some(true)
@@ -208,7 +208,7 @@ pub(crate) fn confirm(state: &mut MeshState, id: &str) -> Option<bool> {
 ///
 /// `Err(ServiceError::Conflict)` = the task does not exist in that network, or
 /// is not terminal (a running task cannot be rejected).
-pub(crate) fn retry(
+pub fn retry(
     state: &mut MeshState,
     network_id: &str,
     id: &str,
@@ -238,7 +238,7 @@ pub(crate) fn retry(
         )));
     }
 
-    let now = service::now();
+    let now = now();
     let rejected = {
         let rec = state.tasks.get_mut(id).expect("task exists");
         rec.rejected_at = Some(now.clone());
@@ -287,7 +287,7 @@ pub(crate) fn retry(
 
 /// The next generation number of the retry chain: the largest n in
 /// `{root}-r{n}` plus one.
-pub(crate) fn next_retry_seq(state: &MeshState, root: &str) -> u64 {
+pub fn next_retry_seq(state: &MeshState, root: &str) -> u64 {
     let prefix = format!("{root}-r");
     state
         .tasks
@@ -305,13 +305,13 @@ mod tests {
 
     use meshlet_domain::TaskState;
 
-    use crate::service::{
+    use crate::{
         create_invite, create_network, enroll, CreateInviteRequest, CreateNetworkRequest,
         EnrollRequest, MeshState, ServiceError,
     };
 
-    use super::super::models::AssignTaskRequest;
     use super::{assign, retry};
+    use crate::task::models::AssignTaskRequest;
 
     /// Create a network plus two Active devices; returns
     /// (state, network_id, device_ids).
@@ -392,8 +392,7 @@ mod tests {
     fn assign_without_target_selects_device_matching_labels() {
         let (mut st, net, ids) = mesh_with_devices();
         // Label dev-0 with role=builder; dev-1 gets none.
-        crate::service::set_device_labels(&mut st, &net, &ids[0], labels(&[("role", "builder")]))
-            .unwrap();
+        crate::set_device_labels(&mut st, &net, &ids[0], labels(&[("role", "builder")])).unwrap();
         let (rec, _seq, created) = assign(
             &mut st,
             &net,
@@ -416,8 +415,7 @@ mod tests {
     #[test]
     fn assign_with_target_not_matching_labels_is_rejected() {
         let (mut st, net, ids) = mesh_with_devices();
-        crate::service::set_device_labels(&mut st, &net, &ids[0], labels(&[("role", "worker")]))
-            .unwrap();
+        crate::set_device_labels(&mut st, &net, &ids[0], labels(&[("role", "worker")])).unwrap();
         let err = assign(
             &mut st,
             &net,
@@ -433,8 +431,7 @@ mod tests {
     #[test]
     fn assign_with_target_matching_labels_succeeds() {
         let (mut st, net, ids) = mesh_with_devices();
-        crate::service::set_device_labels(&mut st, &net, &ids[0], labels(&[("role", "worker")]))
-            .unwrap();
+        crate::set_device_labels(&mut st, &net, &ids[0], labels(&[("role", "worker")])).unwrap();
         let (rec, _seq, _) = assign(
             &mut st,
             &net,

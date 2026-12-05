@@ -35,13 +35,14 @@
 mod backend;
 mod handlers;
 
-pub(crate) use backend::{deployment, enforce_authorization, recover_deployment, Deployment};
+pub(crate) use backend::{deployment, recover_deployment};
 pub use backend::{
     hub_backend_factory, hub_backend_factory_with, network_dataplane, HubDataPlaneBackend,
 };
 pub use handlers::{
     apply_revision_handler, get_revision_handler, list_revisions_handler, rollback_revision_handler,
 };
+pub(crate) use meshlet_operations::enforce_authorization;
 
 use axum::routing::{get, post};
 use axum::Router;

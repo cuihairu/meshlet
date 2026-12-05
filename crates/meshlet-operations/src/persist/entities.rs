@@ -78,7 +78,7 @@ pub async fn commit_enrollment(
     sqlx::query("INSERT INTO agent_tokens (token_hash, device_id, created_at) VALUES (?, ?, ?)")
         .bind(meshlet_domain::token_hash(&raw_agent_token))
         .bind(device.id.to_string())
-        .bind(crate::service::now())
+        .bind(crate::now())
         .execute(&mut *tx)
         .await?;
     insert_audit_tx(&mut tx, audit).await?;
@@ -317,7 +317,7 @@ pub async fn commit_revoke_device(
     sqlx::query(
         "UPDATE agent_tokens SET revoked_at = ? WHERE device_id = ? AND revoked_at IS NULL",
     )
-    .bind(crate::service::now())
+    .bind(crate::now())
     .bind(device.id.to_string())
     .execute(&mut *tx)
     .await?;
@@ -677,7 +677,7 @@ pub async fn insert_alias(
     .bind(a.target_cidr.to_string())
     .bind(a.translation_mode.as_str())
     .bind(desired_status_to_str(a.status))
-    .bind(crate::service::now())
+    .bind(crate::now())
     .execute(&mut *tx)
     .await?;
     save_seq_tx(&mut tx, "route_seq", route_seq).await?;
@@ -727,7 +727,7 @@ pub async fn insert_host_forward(
     .bind(alias.target_cidr.to_string())
     .bind(alias.translation_mode.as_str())
     .bind(desired_status_to_str(alias.status))
-    .bind(crate::service::now())
+    .bind(crate::now())
     .execute(&mut *tx)
     .await?;
     save_seq_tx(&mut tx, "route_seq", route_seq).await?;
@@ -784,7 +784,7 @@ pub async fn delete_routes_of_device(
 /// "effective" `pending`, nor keep showing "rolled back" as `applied`.
 pub async fn update_desired_status(
     pool: &SqlitePool,
-    settle: &crate::service::DesiredStateSettle,
+    settle: &crate::DesiredStateSettle,
 ) -> Result<(), sqlx::Error> {
     if settle.routes.is_empty() && settle.aliases.is_empty() {
         return Ok(());

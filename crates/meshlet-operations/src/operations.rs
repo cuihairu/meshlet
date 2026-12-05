@@ -11,7 +11,7 @@ use meshlet_network::NetworkDiagnostics;
 use std::collections::{BTreeMap, HashMap};
 use std::net::Ipv4Addr;
 
-use crate::service::{
+use crate::{
     error::ServiceError, operations_record::record_revision, shared::now, state::MeshState,
     views::*,
 };
@@ -756,7 +756,7 @@ pub fn device_view(
 /// "Recent handshake" = a handshake within `handshake_window` (tunnel evidence, a separate
 /// source from the "online" agent report evidence — judging from either one alone misleads; see
 /// `docs/architecture/observability.md` for the combined reading).
-pub fn gauge_snapshot(state: &MeshState) -> crate::metrics::GaugeSnapshot {
+pub fn gauge_snapshot(state: &MeshState) -> crate::GaugeSnapshot {
     let now: Timestamp = now();
     let mut devices_online = 0u64;
     let mut devices_active = 0u64;
@@ -780,7 +780,7 @@ pub fn gauge_snapshot(state: &MeshState) -> crate::metrics::GaugeSnapshot {
             }
         }
     }
-    crate::metrics::GaugeSnapshot {
+    crate::GaugeSnapshot {
         devices_online,
         devices_active,
         devices_with_recent_handshake,

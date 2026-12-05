@@ -1,10 +1,10 @@
 //! Shared entry validation and authorization policy parsing for publishing objects.
 
-use crate::service::{MeshState, ServiceError};
+use crate::{MeshState, ServiceError};
 use meshlet_publish::AuthorizationPolicy;
 
 /// Device validation follows the same rules as create_route: it must belong to this network and be Active.
-pub(crate) fn device_in_network(
+pub fn device_in_network(
     state: &MeshState,
     network_id: &str,
     device_id: &str,
@@ -26,7 +26,7 @@ pub(crate) fn device_in_network(
     Ok(device.clone())
 }
 
-pub(crate) fn parse_policy(
+pub fn parse_policy(
     allowed_source_cidrs: &[String],
     allowed_bearer_tokens: &[String],
 ) -> Result<AuthorizationPolicy, ServiceError> {
@@ -59,14 +59,14 @@ pub(crate) fn parse_policy(
 }
 
 /// Entry point for plan-object validation: converts errors to [`ServiceError`] (400).
-pub(crate) fn plan_error(e: meshlet_publish::PublishError) -> ServiceError {
+pub fn plan_error(e: meshlet_publish::PublishError) -> ServiceError {
     ServiceError::InvalidInput(e.to_string())
 }
 
-pub(crate) fn default_true() -> bool {
+pub fn default_true() -> bool {
     true
 }
 
-pub(crate) fn default_dns_priority() -> u16 {
+pub fn default_dns_priority() -> u16 {
     100
 }

@@ -14,21 +14,11 @@ use crate::service::{self, MeshState};
 // Hub data-plane backend (ADR-007 wiring)
 // ---------------------------------------------------------------------------
 
-/// Hub-side desired snapshot for one application (translated from [MeshState] during reconciliation, §10.1).
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub(crate) struct HubPlan {
-    tunnel: TunnelConfig,
-    routes: Vec<RouteConfig>,
-}
-
-/// Last confirmed hub plan, stored without private keys for restart/rollback.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Deployment {
-    pub revision: u64,
-    pub hub: HubPlan,
-    pub routes: Vec<meshlet_domain::LanRoute>,
-    pub aliases: Vec<AliasMapping>,
-}
+// HubPlan / Deployment / enforce_authorization live in `meshlet_operations::
+// deployment` (module-split step ①: MeshState and its persistence mirror own
+// the record types); this module keeps the construction + apply wiring.
+use meshlet_operations::deployment::enforce_authorization;
+use meshlet_operations::{Deployment, HubPlan};
 
 pub(crate) fn deployment(
     mesh: &MeshState,
@@ -63,45 +53,6 @@ pub struct HubDataPlaneBackend {
     /// tests inject a backend bound to a given netns so the same hub desired
     /// translation runs against a sandboxed kernel).
     make_backend: Arc<dyn Fn() -> SystemBackend + Send + Sync>,
-}
-
-/// The revocation set outranks mechanical recovery: a saved hub deployment must be
-/// re-filtered against the current authorization snapshot before it is pushed into
-/// the kernel or written back into the recovery log — security semantics win over
-/// mechanical recovery. The filter order is the priority order: peers of revoked
-/// devices go first, then routes whose gateway is no longer active, then aliases
-/// whose owning route is gone, and finally hub forwarding routes that lost their
-/// peer allowed-ips basis (gateway-side NAT converges with the route set on the
-/// agent side and needs no separate filtering).
-pub(crate) fn enforce_authorization(mesh: &MeshState, network_id: &str, saved: &mut Deployment) {
-    let active_keys: std::collections::HashSet<_> = mesh
-        .registry
-        .devices()
-        .iter()
-        .filter(|d| d.is_active() && d.network_id.0 == network_id)
-        .map(|d| d.public_key.as_str())
-        .collect();
-    saved
-        .hub
-        .tunnel
-        .peers
-        .retain(|p| active_keys.contains(p.public_key.as_str()));
-    saved.routes.retain(|r| {
-        mesh.registry
-            .find_by_id(&r.gateway_device_id)
-            .is_some_and(|d| d.is_active())
-    });
-    saved
-        .aliases
-        .retain(|a| saved.routes.iter().any(|r| r.id == a.lan_route_id));
-    saved.hub.routes.retain(|r| {
-        saved
-            .hub
-            .tunnel
-            .peers
-            .iter()
-            .any(|p| p.allowed_ips.contains(&r.destination))
-    });
 }
 
 impl HubDataPlaneBackend {

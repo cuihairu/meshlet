@@ -1,26 +1,14 @@
-//! Stable persistence facade.
-//!
-//! The implementation is split by boundary:
-//! - `shared` — SQLite transaction helpers and row string mappings;
-//! - `entities` — entity mirroring and transactional request writes;
-//! - `tasks` — boot reconstruction, revision ledger replay, and task loading;
-//! - `backup` — consistent backup validation and atomic restore;
-//! - `diagnostics` — diagnostic snapshots and alias projections.
+//! Stable persistence facade. The implementation sunk into the
+//! `meshlet-operations` crate (module-split step ①); this module re-exports it
+//! so every `crate::persist::*` path — and the external
+//! `meshlet_server::persist::*` API — keeps resolving unchanged.
 
-mod backup;
-mod diagnostics;
-mod entities;
-mod shared;
-mod tasks;
-#[cfg(test)]
-mod tests;
-
-pub use backup::{
+pub use meshlet_operations::persist::{alias_rows, insert_diagnostics_run, latest_diagnostics_run};
+pub use meshlet_operations::persist::{
     backup_once, backup_to, restore_from_backup, validate_backup, BackupError, BackupReport,
     RestoreReport,
 };
-pub use diagnostics::{alias_rows, insert_diagnostics_run, latest_diagnostics_run};
-pub use entities::{
+pub use meshlet_operations::persist::{
     commit_alias, commit_approve_registration, commit_device_labels, commit_enrollment,
     commit_host_forward, commit_network, commit_revoke_device, commit_route, commit_route_delete,
     commit_segment, commit_segment_grant, commit_segment_grant_status, delete_registration_db,
@@ -30,11 +18,9 @@ pub use entities::{
     update_device_presence, update_device_status, update_registration_report,
     update_revision_status,
 };
-pub use shared::{AuditDraft, MeshStatePersistedView};
-pub use tasks::{commit_task, internal, load, load_tasks, BootState, INTERRUPTED_SUMMARY};
+pub use meshlet_operations::persist::{
+    commit_task, internal, load, load_tasks, BootState, INTERRUPTED_SUMMARY,
+};
+pub use meshlet_operations::persist::{AuditDraft, MeshStatePersistedView};
 
-pub(crate) use diagnostics::commit_application;
-pub(crate) use diagnostics::commit_rollback;
-pub(crate) use shared::insert_audit_tx;
-pub(crate) use shared::insert_revision_tx;
-pub(crate) use shared::save_seq_tx;
+pub(crate) use meshlet_operations::persist::{commit_application, commit_rollback};

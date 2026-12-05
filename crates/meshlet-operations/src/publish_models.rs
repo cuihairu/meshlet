@@ -1,7 +1,7 @@
 //! In-memory records for published objects (the shared shape of the DB rows,
 //! the in-memory state and the device plan).
 
-use crate::service::MeshState;
+use crate::MeshState;
 use meshlet_publish::health::{HealthState, ProbeTarget};
 use meshlet_publish::{AuthorizationPolicy, ForwardProtocol};
 
@@ -89,7 +89,7 @@ pub struct PublishCatalog {
 impl MeshState {
     /// Startup restore: load back one published object (foreign keys are already
     /// enforced in the DB, so the network/device must exist).
-    pub(crate) fn restore_publish_forward(&mut self, forward: PublishForward) {
+    pub fn restore_publish_forward(&mut self, forward: PublishForward) {
         self.publishes
             .entry(forward.network_id.clone())
             .or_default()
@@ -97,7 +97,7 @@ impl MeshState {
             .push(forward);
     }
 
-    pub(crate) fn restore_publish_http_route(&mut self, route: PublishHttpRoute) {
+    pub fn restore_publish_http_route(&mut self, route: PublishHttpRoute) {
         self.publishes
             .entry(route.network_id.clone())
             .or_default()
@@ -105,7 +105,7 @@ impl MeshState {
             .push(route);
     }
 
-    pub(crate) fn restore_publish_probe(&mut self, probe: PublishProbe) {
+    pub fn restore_publish_probe(&mut self, probe: PublishProbe) {
         self.publishes
             .entry(probe.network_id.clone())
             .or_default()
@@ -113,7 +113,7 @@ impl MeshState {
             .push(probe);
     }
 
-    pub(crate) fn restore_publish_dns_record(&mut self, record: PublishDnsRecord) {
+    pub fn restore_publish_dns_record(&mut self, record: PublishDnsRecord) {
         self.publishes
             .entry(record.network_id.clone())
             .or_default()
@@ -124,7 +124,7 @@ impl MeshState {
 
 /// For the startup summary: total number of published objects (the sum of the
 /// four kinds).
-pub(crate) fn publish_object_count(state: &MeshState) -> usize {
+pub fn publish_object_count(state: &MeshState) -> usize {
     state
         .publishes
         .values()

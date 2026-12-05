@@ -8,28 +8,28 @@ use std::collections::{BTreeMap, HashMap};
 
 use meshlet_network::NetworkDiagnostics;
 
-use crate::service::error::ServiceError;
+use crate::error::ServiceError;
 
 #[derive(Clone)]
 pub struct MeshState {
-    pub(crate) deployments: HashMap<String, crate::revision::Deployment>,
+    pub deployments: HashMap<String, crate::deployment::Deployment>,
     pub(crate) networks: HashMap<String, Network>,
     /// Invites are indexed by token digest (§11.3: redemption locates by digest, never exposing the raw token).
     pub(crate) invites: HashMap<String, Invite>,
     pub(crate) ipams: HashMap<String, Ipam>,
     /// Device registry (`pub(crate)`: the agent heartbeat needs to read a device's network membership).
-    pub(crate) registry: DeviceRegistry,
+    pub registry: DeviceRegistry,
     /// LAN routes (Phase 3 control plane: add/remove lands in state first, application awaits the backend, ADR-005).
-    pub(crate) lan_routes: HashMap<String, Vec<LanRoute>>,
+    pub lan_routes: HashMap<String, Vec<LanRoute>>,
     /// Alias mappings (Phase 4 control plane: one-to-one equal-length prefixes,
     /// ADR-006; ownership of the NAT rule — deletion cleans up the whole unit
     /// (alias + bound route), while the kernel rule is executed by the backend
     /// during a revision apply).
-    pub(crate) aliases: HashMap<String, Vec<AliasMapping>>,
+    pub aliases: HashMap<String, Vec<AliasMapping>>,
     /// Service publish objects (R-06: PortForward / HTTP route / probe / DNS
     /// record, indexed by network). Filtered per device when building the plan
     /// (`crate::publish`); they stop taking effect once the device is revoked.
-    pub(crate) publishes: HashMap<String, crate::publish::PublishCatalog>,
+    pub publishes: HashMap<String, crate::publish_models::PublishCatalog>,
     /// Segment trust groups (ADR-012), restored for startup validation and
     /// policy-plan work that follows.
     pub(crate) segments: HashMap<String, Vec<Segment>>,
@@ -45,11 +45,11 @@ pub struct MeshState {
     /// [meshlet_domain::PresenceThresholds]). `pub(crate)`: the §12.7
     /// diagnostics items 4/8 judge handshake/report freshness against the same
     /// window.
-    pub(crate) presence_thresholds: meshlet_domain::PresenceThresholds,
+    pub presence_thresholds: meshlet_domain::PresenceThresholds,
     /// Desired-config revision bookkeeping (ADR-009 state machine, §10).
-    pub(crate) ledger: meshlet_domain::ConfigLedger,
+    pub ledger: meshlet_domain::ConfigLedger,
     /// Bootstrap tokens (indexed by token digest; same digest-index discipline as invites, §11.3).
-    pub(crate) bootstrap_tokens: std::collections::HashMap<String, meshlet_domain::BootstrapToken>,
+    pub bootstrap_tokens: std::collections::HashMap<String, meshlet_domain::BootstrapToken>,
     /// Bootstrap token sequence (`bt-N`, persisted to `mesh_meta`; deleted ids are never reused).
     pub(crate) bootstrap_seq: u64,
     /// Registration request sequence (`dev-reg-N`, persisted to `mesh_meta`;
@@ -66,12 +66,12 @@ pub struct MeshState {
     /// addresses are reported in the agent heartbeat. A `BTreeMap` is used to
     /// stay consistent with the domain-layer `peer_endpoints_for` (deterministic
     /// ordering).
-    pub(crate) direct_states: BTreeMap<DeviceId, DeviceDirectState>,
+    pub direct_states: BTreeMap<DeviceId, DeviceDirectState>,
     /// Each node's real hostname (**in-memory state**, same discipline as
     /// `direct_states`): reported in the agent heartbeat, and the default alias
     /// source for SSH alias distribution (hostname > peer name); not persisted —
     /// the next heartbeat after a hub restart restores it.
-    pub(crate) device_hostnames: BTreeMap<DeviceId, String>,
+    pub device_hostnames: BTreeMap<DeviceId, String>,
     /// R-DIAG network diagnostics three snapshots (**in-memory state**, same
     /// discipline as `direct_states`): re-reported on every heartbeat and not
     /// persisted — persisting would only add staleness risk. A `None` report
@@ -81,7 +81,7 @@ pub struct MeshState {
     /// idempotency key). Persisted under the same discipline as config revisions
     /// (a restart recovers the task queue, so re-dispatch after a disconnect
     /// loses nothing and duplicates nothing).
-    pub(crate) tasks: HashMap<String, crate::task::TaskRecord>,
+    pub tasks: HashMap<String, crate::task::TaskRecord>,
     /// Task id sequence (`task-{seq}`, persisted to `mesh_meta.task_seq`;
     /// deleted ids are never reused; an explicit idempotency id does not consume
     /// the sequence).
@@ -116,7 +116,7 @@ impl MeshState {
         }
     }
 
-    pub(crate) fn network(&self, id: &str) -> Result<&Network, ServiceError> {
+    pub fn network(&self, id: &str) -> Result<&Network, ServiceError> {
         self.networks
             .get(id)
             .ok_or_else(|| ServiceError::NetworkNotFound(id.to_string()))
@@ -129,32 +129,32 @@ impl MeshState {
     // the DB rows back into state.
 
     /// Network row (shared by persistence/rebuild; returns `None` when absent).
-    pub(crate) fn network_row(&self, id: &str) -> Option<&Network> {
+    pub fn network_row(&self, id: &str) -> Option<&Network> {
         self.networks.get(id)
     }
 
     /// Network hub address (the first IPAM address; used for dataplane wiring, returns `None` when absent).
-    pub(crate) fn hub_address(&self, id: &str) -> Option<std::net::Ipv4Addr> {
+    pub fn hub_address(&self, id: &str) -> Option<std::net::Ipv4Addr> {
         self.ipams.get(id).map(|ipam| ipam.hub_address())
     }
 
     /// Invite row (located by token digest; enroll writes `used_count` back through it after redemption).
-    pub(crate) fn invite_by_hash(&self, token_hash: &str) -> Option<&Invite> {
+    pub fn invite_by_hash(&self, token_hash: &str) -> Option<&Invite> {
         self.invites.get(token_hash)
     }
 
     /// All invites (startup rebuild).
-    pub(crate) fn invites(&self) -> impl Iterator<Item = &Invite> {
+    pub fn invites(&self) -> impl Iterator<Item = &Invite> {
         self.invites.values()
     }
 
     /// Current route id sequence (persisted to `mesh_meta`; never resets to zero and never reissues numbers across restarts).
-    pub(crate) fn route_seq(&self) -> u64 {
+    pub fn route_seq(&self) -> u64 {
         self.route_seq
     }
 
     /// Current publish object id sequence (persisted to `mesh_meta`; never resets to zero and never reissues numbers across restarts).
-    pub(crate) fn publish_seq(&self) -> u64 {
+    pub fn publish_seq(&self) -> u64 {
         self.publish_seq
     }
 
@@ -167,12 +167,12 @@ impl MeshState {
         self.task_seq = seq;
     }
 
-    pub(crate) fn set_publish_seq(&mut self, seq: u64) {
+    pub fn set_publish_seq(&mut self, seq: u64) {
         self.publish_seq = seq;
     }
 
     /// Current bootstrap token sequence (persisted to `mesh_meta`).
-    pub(crate) fn bootstrap_seq(&self) -> u64 {
+    pub fn bootstrap_seq(&self) -> u64 {
         self.bootstrap_seq
     }
 
@@ -181,7 +181,7 @@ impl MeshState {
     }
 
     /// Current registration request sequence (persisted to `mesh_meta`).
-    pub(crate) fn registration_seq(&self) -> u64 {
+    pub fn registration_seq(&self) -> u64 {
         self.registration_seq
     }
 
@@ -197,14 +197,14 @@ impl MeshState {
         self.segments.values().map(Vec::len).sum()
     }
 
-    pub(crate) fn segments(&self, network_id: &str) -> &[Segment] {
+    pub fn segments(&self, network_id: &str) -> &[Segment] {
         self.segments
             .get(network_id)
             .map(Vec::as_slice)
             .unwrap_or(&[])
     }
 
-    pub(crate) fn segment_grants(&self, network_id: &str) -> &[SegmentGrant] {
+    pub fn segment_grants(&self, network_id: &str) -> &[SegmentGrant] {
         self.grants
             .get(network_id)
             .map(Vec::as_slice)
@@ -228,7 +228,7 @@ impl MeshState {
     /// Startup rebuild (§17.3): pour back one network and its IPAM (the hub is
     /// recomputed and addresses are kept one by one — a revoked device's virtual
     /// IP still occupies its slot, matching runtime semantics).
-    pub(crate) fn restore_network(&mut self, network: Network) -> Result<(), ServiceError> {
+    pub fn restore_network(&mut self, network: Network) -> Result<(), ServiceError> {
         let hub = network
             .overlay_cidr
             .iter_usable()
@@ -243,7 +243,7 @@ impl MeshState {
     }
 
     /// Startup rebuild: pour back one device (IPAM keeps its virtual IP; the registry dedupes as usual).
-    pub(crate) fn restore_device(&mut self, device: Device) -> Result<(), ServiceError> {
+    pub fn restore_device(&mut self, device: Device) -> Result<(), ServiceError> {
         let segments = self
             .segments
             .get(&device.network_id.to_string())
@@ -271,7 +271,7 @@ impl MeshState {
     }
 
     /// Startup rebuild: pour back one LAN route.
-    pub(crate) fn restore_route(&mut self, route: LanRoute) {
+    pub fn restore_route(&mut self, route: LanRoute) {
         self.lan_routes
             .entry(route.network_id.to_string())
             .or_default()
@@ -279,14 +279,14 @@ impl MeshState {
     }
 
     /// Startup rebuild: pour back one Alias mapping.
-    pub(crate) fn restore_alias(&mut self, alias: AliasMapping) {
+    pub fn restore_alias(&mut self, alias: AliasMapping) {
         self.aliases
             .entry(alias.network_id.to_string())
             .or_default()
             .push(alias);
     }
 
-    pub(crate) fn restore_segment(&mut self, segment: Segment) -> Result<(), ServiceError> {
+    pub fn restore_segment(&mut self, segment: Segment) -> Result<(), ServiceError> {
         let network = self
             .networks
             .get(&segment.network_id.to_string())
@@ -301,10 +301,7 @@ impl MeshState {
         Ok(())
     }
 
-    pub(crate) fn restore_segment_grant(
-        &mut self,
-        grant: SegmentGrant,
-    ) -> Result<(), ServiceError> {
+    pub fn restore_segment_grant(&mut self, grant: SegmentGrant) -> Result<(), ServiceError> {
         let segments = self
             .segments
             .get(&grant.network_id.to_string())
@@ -340,7 +337,7 @@ impl MeshState {
 
     // -- Startup summary counts (for BootState logging / test assertions) ------
 
-    pub(crate) fn network_count(&self) -> usize {
+    pub fn network_count(&self) -> usize {
         self.networks.len()
     }
 

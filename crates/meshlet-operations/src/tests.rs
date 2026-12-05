@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod forwarding_tests {
-    use crate::service::{
+    use crate::{
         create_alias, create_host_forward, create_invite, create_network, create_route, enroll,
         list_devices, record_diagnostics, CreateAliasRequest, CreateHostForwardRequest,
         CreateInviteRequest, CreateNetworkRequest, CreateRouteRequest, EnrollRequest, MeshState,
@@ -53,12 +53,28 @@ mod forwarding_tests {
                         .ledger
                         .revisions(&meshlet_domain::NetworkId(id.clone()))
                         .iter()
-                        .map(crate::revision::to_revision_view)
+                        .map(revision_snapshot)
                         .collect::<Vec<_>>(),
                 )
             })
             .collect();
         json!({"routes": state.lan_routes, "aliases": state.aliases, "sequence": state.route_seq, "networks": state.networks.keys().collect::<std::collections::BTreeSet<_>>(), "revisions": revisions})
+    }
+
+    // Same field mapping as the server's `revision::to_revision_view` (the view
+    // type itself stays with the HTTP shell, so the snapshot is built inline
+    // here; only ever compared against itself, before vs after a mutation).
+    fn revision_snapshot(r: &meshlet_domain::ConfigRevision) -> Value {
+        json!({
+            "network_id": r.network_id.to_string(),
+            "revision": r.revision,
+            "desired_config_hash": r.desired_config_hash,
+            "apply_status": r.apply_status.as_str(),
+            "created_at": r.created_at,
+            "applied_at": r.applied_at,
+            "error_summary": r.error_summary,
+            "convergence": Value::Null,
+        })
     }
 
     // Prepare an Alias route before the mutation snapshot: creating the mapping

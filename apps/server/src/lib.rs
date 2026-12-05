@@ -21,7 +21,7 @@ pub mod backup;
 pub mod convergence;
 pub mod device_plan;
 pub mod diagnostics;
-pub mod instance_lock;
+pub use meshlet_operations::instance_lock;
 pub mod metrics;
 pub mod persist;
 pub mod presence_watch;
@@ -30,7 +30,7 @@ pub mod publish_check;
 pub mod revision;
 pub mod segment;
 pub mod service;
-pub mod store;
+pub use meshlet_operations::store;
 pub mod task;
 pub mod telemetry;
 
@@ -40,10 +40,8 @@ mod handlers;
 use crate::auth::SharedAppState;
 use crate::handlers::*;
 
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
-use axum::{Json, Router};
+use axum::Router;
 use serde::Serialize;
 
 /// Response of `GET /api/v1/system/status` (contract: docs/architecture/api-contract.md).
@@ -227,31 +225,6 @@ pub fn router_with_console(state: SharedAppState, console_dir: &str) -> Router {
     router(state).fallback_service(tower_http::services::ServeDir::new(console_dir))
 }
 
-impl IntoResponse for service::ServiceError {
-    fn into_response(self) -> Response {
-        let status = match &self {
-            service::ServiceError::NetworkNotFound(_)
-            | service::ServiceError::InviteNotFound(_)
-            | service::ServiceError::BootstrapTokenNotFound(_)
-            | service::ServiceError::DeviceNotFound(_)
-            | service::ServiceError::RouteNotFound(_)
-            | service::ServiceError::AliasNotFound(_)
-            | service::ServiceError::PublishNotFound(_)
-            | service::ServiceError::SegmentNotFound(_)
-            | service::ServiceError::SegmentGrantNotFound(_)
-            | service::ServiceError::RevisionNotFound(_)
-            | service::ServiceError::TaskNotFound(_)
-            | service::ServiceError::DiagnosticsNotRun(_)
-            | service::ServiceError::InvalidInviteToken => StatusCode::NOT_FOUND,
-            service::ServiceError::InvalidBootstrapToken => StatusCode::UNAUTHORIZED,
-            service::ServiceError::InvalidCidr(_) | service::ServiceError::InvalidInput(_) => {
-                StatusCode::BAD_REQUEST
-            }
-            service::ServiceError::Conflict(_) | service::ServiceError::RouteConflict(_) => {
-                StatusCode::CONFLICT
-            }
-            service::ServiceError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
-        };
-        (status, Json(self.into_response())).into_response()
-    }
-}
+// `IntoResponse for service::ServiceError` moved into meshlet-operations
+// (module-split step ①, feature "axum" — orphan rule: the impl must live with
+// the type). Enabled by this crate's dependency on meshlet-operations.

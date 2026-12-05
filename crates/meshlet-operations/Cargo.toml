@@ -1,0 +1,29 @@
+[package]
+name = "meshlet-operations"
+description = "Meshlet control-plane business layer: mesh state, operations, views and persistence (sunk out of the server HTTP shell)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+meshlet-domain = { workspace = true }
+meshlet-api-types = { workspace = true }
+meshlet-network = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+thiserror = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+sqlx = { workspace = true }
+meshlet-publish = { workspace = true }
+# Optional HTTP bridge: the `IntoResponse` impl for [`ServiceError`] travels
+# with the type (orphan rule: a foreign trait cannot be implemented for it in
+# the server crate). Default off so the business layer stays axum-free; the
+# server shell enables it.
+[features]
+axum = ["dep:axum"]
+
+[dependencies.axum]
+workspace = true
+optional = true

@@ -29,7 +29,7 @@ pub struct MeshStatePersistedView {
     pub revisions: usize,
 }
 
-pub(crate) async fn insert_audit_tx(
+pub async fn insert_audit_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     audit: &AuditDraft<'_>,
 ) -> Result<(), sqlx::Error> {
@@ -43,13 +43,13 @@ pub(crate) async fn insert_audit_tx(
     .bind(audit.target_type)
     .bind(audit.target_id)
     .bind(audit.detail.as_ref().map(serde_json::Value::to_string))
-    .bind(crate::service::now())
+    .bind(crate::now())
     .execute(&mut **tx)
     .await?;
     Ok(())
 }
 
-pub(crate) async fn insert_revision_tx(
+pub async fn insert_revision_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     revision: &ConfigRevision,
 ) -> Result<(), sqlx::Error> {
@@ -153,13 +153,13 @@ pub(super) async fn insert_alias_row_tx(
     .bind(alias.target_cidr.to_string())
     .bind(alias.translation_mode.as_str())
     .bind(desired_status_to_str(alias.status))
-    .bind(crate::service::now())
+    .bind(crate::now())
     .execute(&mut **tx)
     .await?;
     Ok(())
 }
 
-pub(crate) async fn save_seq_tx(
+pub async fn save_seq_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     key: &str,
     seq: u64,

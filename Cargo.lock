@@ -2624,6 +2624,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "meshlet-operations"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "meshlet-api-types",
+ "meshlet-domain",
+ "meshlet-network",
+ "meshlet-publish",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "meshlet-planner"
 version = "0.1.0"
 
@@ -2653,6 +2671,7 @@ dependencies = [
  "meshlet-config",
  "meshlet-domain",
  "meshlet-network",
+ "meshlet-operations",
  "meshlet-publish",
  "meshlet-updater",
  "serde",

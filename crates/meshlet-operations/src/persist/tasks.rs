@@ -49,7 +49,7 @@ use meshlet_domain::{
 use sqlx::{Row, SqlitePool};
 use std::collections::BTreeMap;
 
-use crate::service::{MeshState, ServiceError};
+use crate::{MeshState, ServiceError};
 
 /// Interrupted revision summary restored by boot reconstruction.
 pub const INTERRUPTED_SUMMARY: &str =
@@ -677,7 +677,7 @@ pub async fn load(
         // not updated) coexists with a revocation: loading filters against the
         // current authorization snapshot, so the restore path always reads an
         // already-authorized subset.
-        crate::revision::enforce_authorization(&state, &id, &mut saved);
+        crate::deployment::enforce_authorization(&state, &id, &mut saved);
         state.deployments.insert(id, saved);
     }
 
@@ -694,7 +694,7 @@ pub async fn load(
 
     // Service publish objects (R-06): the four tables + mesh_meta.publish_seq +
     // the health-evidence mirror.
-    crate::publish::persist::load(pool, &mut state).await?;
+    crate::persist::publish::load(pool, &mut state).await?;
     // Task queue (MT-002): restore tasks + mesh_meta.task_seq (a redispatch
     // after a disconnect is neither lost nor duplicated).
     load_tasks(pool, &mut state).await?;
@@ -706,7 +706,7 @@ pub async fn load(
             registrations,
             routes,
             aliases,
-            publishes: crate::publish::publish_object_count(&state),
+            publishes: crate::publish_models::publish_object_count(&state),
             segments,
             segment_grants,
             invites,

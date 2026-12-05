@@ -1,15 +1,21 @@
 //! Service publishing control plane (R-06): CRUD for the four publishing object kinds (PortForward / HTTP route / probe /
 //! DNS record) plus agent health reporting.
 
-mod auth;
 mod crud;
 mod device_plan;
 mod handlers;
 mod health;
-mod models;
-pub(crate) mod persist;
+
+// persistence sunk into meshlet-operations (module-split step ①)
+pub(crate) use meshlet_operations::persist::publish as persist;
+
 mod routes;
 mod views;
+
+// Publish object records and shared validation moved to meshlet-operations
+// (module-split step ①); the module names stay importable for `super::models` /
+// `super::auth` paths inside this module tree.
+use meshlet_operations::{publish_auth as auth, publish_models as models};
 
 pub use device_plan::device_publish_plan;
 pub use health::{PublishHealthRequest, PublishHealthResponse};
@@ -22,6 +28,4 @@ pub use views::{
     PublishProbeView,
 };
 
-pub(crate) use auth::device_in_network;
-pub(crate) use models::publish_object_count;
 pub(crate) use routes::routes;

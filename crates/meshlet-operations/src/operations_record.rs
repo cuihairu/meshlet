@@ -2,13 +2,10 @@
 
 use meshlet_domain::Device;
 
-use crate::service::{error::ServiceError, shared::now, state::MeshState};
+use crate::{error::ServiceError, shared::now, state::MeshState};
 
 /// Record a desired-config revision from the current network snapshot.
-pub(crate) fn record_revision(
-    state: &mut MeshState,
-    network_id: &str,
-) -> Result<u64, ServiceError> {
+pub fn record_revision(state: &mut MeshState, network_id: &str) -> Result<u64, ServiceError> {
     let overlay = state.network(network_id)?.overlay_cidr;
     let ipam = state
         .ipams

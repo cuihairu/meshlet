@@ -80,11 +80,11 @@ pub async fn alias_rows(
 }
 
 /// Commit the hub outcome, resource states and recovery journal atomically.
-pub(crate) async fn commit_application(
+pub async fn commit_application(
     pool: &SqlitePool,
     revision: &ConfigRevision,
-    settle: &crate::service::DesiredStateSettle,
-    deployment: Option<&crate::revision::Deployment>,
+    settle: &crate::DesiredStateSettle,
+    deployment: Option<&crate::deployment::Deployment>,
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     if let Some(deployment) = deployment {
@@ -99,7 +99,7 @@ pub(crate) async fn commit_application(
 async fn write_outcome_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     revision: &ConfigRevision,
-    settle: &crate::service::DesiredStateSettle,
+    settle: &crate::DesiredStateSettle,
 ) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE config_revisions SET apply_status=?,applied_at=?,error_summary=? WHERE network_id=? AND revision=?")
         .bind(revision.apply_status.as_str()).bind(&revision.applied_at).bind(&revision.error_summary).bind(revision.network_id.to_string()).bind(revision.revision as i64).execute(&mut **tx).await?;
@@ -121,12 +121,12 @@ async fn write_outcome_tx(
 }
 
 /// Commit restored resources, cleared receipts and rollback outcome together.
-pub(crate) async fn commit_rollback(
+pub async fn commit_rollback(
     pool: &SqlitePool,
     revision: &ConfigRevision,
-    settle: &crate::service::DesiredStateSettle,
+    settle: &crate::DesiredStateSettle,
     restore: bool,
-    saved: Option<&crate::revision::Deployment>,
+    saved: Option<&crate::deployment::Deployment>,
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     if restore {
@@ -146,7 +146,7 @@ pub(crate) async fn commit_rollback(
             }
             for a in &saved.aliases {
                 sqlx::query("INSERT INTO alias_mappings(id,network_id,lan_route_id,alias_cidr,target_cidr,translation_mode,status,created_at) VALUES(?,?,?,?,?,?,?,?)")
-                    .bind(a.id.to_string()).bind(&network).bind(a.lan_route_id.to_string()).bind(a.alias_cidr.to_string()).bind(a.target_cidr.to_string()).bind(a.translation_mode.as_str()).bind("pending").bind(crate::service::now()).execute(&mut *tx).await?;
+                    .bind(a.id.to_string()).bind(&network).bind(a.lan_route_id.to_string()).bind(a.alias_cidr.to_string()).bind(a.target_cidr.to_string()).bind(a.translation_mode.as_str()).bind("pending").bind(crate::now()).execute(&mut *tx).await?;
             }
             // A confirmed hub plan also falls back to the rollback result (the caller has already filtered
             // by the current authorization snapshot); otherwise the next restart would read back an older plan from the journal, one that still contains a revoked device.

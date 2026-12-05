@@ -1,9 +1,9 @@
 //! SQL persistence and startup loading for published objects; object, sequence,
 //! revision and audit are committed in one transaction.
 
-use super::models::{PublishDnsRecord, PublishForward, PublishHttpRoute, PublishProbe};
 use crate::persist::{insert_audit_tx, insert_revision_tx, save_seq_tx};
-use crate::service::ServiceError;
+use crate::publish_models::{PublishDnsRecord, PublishForward, PublishHttpRoute, PublishProbe};
+use crate::ServiceError;
 use meshlet_domain::ConfigRevision;
 use meshlet_publish::health::HealthState;
 use sqlx::SqlitePool;
@@ -95,7 +95,7 @@ fn probe_target_from_columns(
     })
 }
 
-pub(crate) async fn commit_forward(
+pub async fn commit_forward(
     pool: &SqlitePool,
     forward: &PublishForward,
     publish_seq: u64,
@@ -131,7 +131,7 @@ pub(crate) async fn commit_forward(
     Ok(())
 }
 
-pub(crate) async fn commit_http_route(
+pub async fn commit_http_route(
     pool: &SqlitePool,
     route: &PublishHttpRoute,
     publish_seq: u64,
@@ -166,7 +166,7 @@ pub(crate) async fn commit_http_route(
     Ok(())
 }
 
-pub(crate) async fn commit_probe(
+pub async fn commit_probe(
     pool: &SqlitePool,
     probe: &PublishProbe,
     publish_seq: u64,
@@ -201,7 +201,7 @@ pub(crate) async fn commit_probe(
     Ok(())
 }
 
-pub(crate) async fn commit_dns_record(
+pub async fn commit_dns_record(
     pool: &SqlitePool,
     record: &PublishDnsRecord,
     publish_seq: u64,
@@ -236,7 +236,7 @@ pub(crate) async fn commit_dns_record(
 
 /// Generic delete: single table + sequence + revision + audit (probe deletion
 /// additionally sweeps evidence via [`commit_probe_delete`]).
-pub(crate) async fn commit_delete(
+pub async fn commit_delete(
     pool: &SqlitePool,
     table: &str,
     id: &str,
@@ -265,7 +265,7 @@ pub(crate) async fn commit_delete(
     Ok(())
 }
 
-pub(crate) async fn commit_probe_delete(
+pub async fn commit_probe_delete(
     pool: &SqlitePool,
     probe_id: &str,
     publish_seq: u64,
@@ -291,7 +291,7 @@ pub(crate) async fn commit_probe_delete(
 /// Probe health report mirror: one latest evidence row per probe (upserted on
 /// the primary key); the device_id guard ensures an agent can only write
 /// reports belonging to its own device.
-pub(crate) async fn upsert_probe_reports(
+pub async fn upsert_probe_reports(
     pool: &SqlitePool,
     device_id: &str,
     reports: &[meshlet_publish::ProbeReport],
@@ -320,7 +320,7 @@ pub(crate) async fn upsert_probe_reports(
         .bind(state)
         .bind(&report.checked_at)
         .bind(&report.detail)
-        .bind(crate::service::now())
+        .bind(crate::now())
         .bind(&report.probe_id)
         .bind(device_id)
         .execute(&mut *tx)
@@ -335,7 +335,7 @@ pub(crate) async fn upsert_probe_reports(
 /// rest of persist::load; wrapped by the caller).
 pub(crate) async fn load(
     pool: &SqlitePool,
-    state: &mut crate::service::MeshState,
+    state: &mut crate::MeshState,
 ) -> Result<(), sqlx::Error> {
     let seq: Option<String> =
         sqlx::query_scalar("SELECT value FROM mesh_meta WHERE key = 'publish_seq'")

@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/meshlet-domain",
     "crates/meshlet-api-types",
+    "crates/meshlet-operations",
     "crates/meshlet-config",
     "crates/meshlet-network",
     "crates/meshlet-planner",
@@ -53,6 +54,7 @@ windows-sys = "0.59"
 
 meshlet-domain = { path = "crates/meshlet-domain" }
 meshlet-api-types = { path = "crates/meshlet-api-types" }
+meshlet-operations = { path = "crates/meshlet-operations" }
 meshlet-config = { path = "crates/meshlet-config" }
 meshlet-network = { path = "crates/meshlet-network" }
 meshlet-commands = { path = "crates/meshlet-commands" }

@@ -1,4 +1,4 @@
-use super::backend::{deployment, enforce_authorization};
+use super::{deployment, enforce_authorization};
 use super::{to_revision_view, RevisionView};
 use axum::extract::{Path, State};
 use axum::Json;
