@@ -18,7 +18,7 @@ pub use agent::{
     TrayConfig, TunnelBackend, UpgradeConfig,
 };
 pub use server::{
-    BackupConfig, DataPlaneConfig, ServerConfig, SshDistributeConfig, SshHostOverride,
+    BackupConfig, DataPlaneConfig, ReleaseEntry, ServerConfig, SshDistributeConfig, SshHostOverride,
 };
 pub use trusted_proxy::{TrustedProxyConfig, TrustedProxyParseError, TrustedProxySource};
 

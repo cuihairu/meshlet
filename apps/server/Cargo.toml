@@ -22,6 +22,7 @@ meshlet-config = { workspace = true }
 meshlet-domain = { workspace = true }
 meshlet-network = { workspace = true }
 meshlet-publish = { workspace = true }
+meshlet-updater = { workspace = true }
 
 [dev-dependencies]
 tower = { workspace = true }

@@ -98,6 +98,7 @@ pub fn router(state: SharedAppState) -> Router {
         .merge(segment::routes())
         .route("/api/v1/system/status", get(status_handler))
         .route("/api/v1/update-manifest", get(update_manifest_handler))
+        .route("/api/v1/release-index", get(release_index_handler))
         .route("/api/v1/enroll", post(enroll_handler))
         .route(
             "/api/v1/device-registrations",

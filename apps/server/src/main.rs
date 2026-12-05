@@ -134,6 +134,7 @@ async fn main() {
         .with_dataplane(config.dataplane.clone())
         .with_ssh_config(config.ssh_config.clone())
         .with_trusted_proxies(config.trusted_proxies.clone())
+        .with_release_index(config.release_index.clone())
         .with_apply_backend(if config.dataplane.enabled {
             // ADR-007 wiring: real local WireGuard/route execution (requires NET_ADMIN).
             meshlet_server::revision::hub_backend_factory(

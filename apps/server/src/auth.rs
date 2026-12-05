@@ -106,6 +106,11 @@ pub struct AppState {
     pub trusted_proxies: meshlet_config::TrustedProxyConfig,
     /// Concurrency cap for password hashing/verification blocking tasks (§11.4).
     pub auth_blocking: Arc<tokio::sync::Semaphore>,
+    /// Hosted release index (`[[release_index]]`): served verbatim at
+    /// `GET /api/v1/release-index` in the `meshlet_updater::ReleaseIndex` document
+    /// shape, so agents/clients can drive `decide_update` against this hub. Empty
+    /// by default (the endpoint then serves an empty release list).
+    pub release_index: Vec<meshlet_config::ReleaseEntry>,
 }
 
 pub type SharedAppState = Arc<AppState>;
@@ -139,6 +144,7 @@ impl AppState {
             dataplane: meshlet_config::DataPlaneConfig::default(),
             ssh_config: None,
             trusted_proxies: meshlet_config::TrustedProxyConfig::default(),
+            release_index: Vec::new(),
         }
     }
 
@@ -188,6 +194,14 @@ impl AppState {
         trusted_proxies: meshlet_config::TrustedProxyConfig,
     ) -> Self {
         self.trusted_proxies = trusted_proxies;
+        self
+    }
+
+    /// Inject the hosted release index (in production from `[[release_index]]`;
+    /// tests inject entries to verify the served document parses back through
+    /// `meshlet_updater::ReleaseIndex`).
+    pub fn with_release_index(mut self, release_index: Vec<meshlet_config::ReleaseEntry>) -> Self {
+        self.release_index = release_index;
         self
     }
 

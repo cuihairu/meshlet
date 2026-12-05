@@ -21,6 +21,15 @@ struct RawServerConfig {
     dataplane: Option<RawDataPlaneConfig>,
     trusted_proxies: Option<Vec<String>>,
     ssh_config: Option<RawSshDistributeConfig>,
+    release_index: Option<Vec<RawReleaseEntry>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct RawReleaseEntry {
+    channel: String,
+    version: String,
+    url: String,
+    sha256: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -131,6 +140,26 @@ pub struct ServerConfig {
     /// distributing into node `~/.ssh/meshlet.conf` is a sensitive surface, guarded together with the agent-side
     /// write-to-disk switch (off by default).
     pub ssh_config: Option<SshDistributeConfig>,
+    /// Release-index hosting (`[[release_index]]`): each entry is one downloadable artifact
+    /// (channel + semver + url + sha256) served at `GET /api/v1/release-index` in the
+    /// `meshlet_updater::ReleaseIndex` document shape. Empty by default (the endpoint then
+    /// serves an empty release list).
+    pub release_index: Vec<ReleaseEntry>,
+}
+
+/// One hosted release artifact (`[[release_index]]`). Mirrors the
+/// `meshlet_updater::ChannelRelease` document contract — the server serializes a list of
+/// these into the `{"releases": [...]}` index the agent's `decide_update` consumes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseEntry {
+    /// Release channel (`stable` / `dev`).
+    pub channel: String,
+    /// Artifact version (must parse as semver).
+    pub version: String,
+    /// Artifact download URL (non-empty).
+    pub url: String,
+    /// SHA-256 of the artifact, lowercase hex (64 chars).
+    pub sha256: String,
 }
 
 /// Hub-side SSH alias distribution config (`[ssh_config]`). `overrides` rewrites alias/user/port
@@ -166,6 +195,7 @@ impl Default for ServerConfig {
             dataplane: DataPlaneConfig::default(),
             trusted_proxies: TrustedProxyConfig::default(),
             ssh_config: None,
+            release_index: Vec::new(),
         }
     }
 }
@@ -262,6 +292,12 @@ impl ServerConfig {
             }
             None => DataPlaneConfig::default(),
         };
+        let release_index = raw
+            .release_index
+            .unwrap_or_default()
+            .into_iter()
+            .map(validate_release_entry)
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             bind: raw.bind.unwrap_or(default.bind),
             database_path: raw.database_path.unwrap_or(default.database_path),
@@ -279,8 +315,46 @@ impl ServerConfig {
             dataplane,
             trusted_proxies,
             ssh_config,
+            release_index,
         })
     }
+}
+
+/// Validate one `[[release_index]]` row: channel must be `stable`/`dev`, version must be
+/// semver, sha256 must be 64 hex chars, url non-empty. Keeping the validated strings means
+/// the handler can serialize straight into the `meshlet_updater::ReleaseIndex` document.
+fn validate_release_entry(raw: RawReleaseEntry) -> Result<ReleaseEntry, ConfigError> {
+    let channel = raw.channel.trim();
+    if meshlet_updater::ReleaseChannel::parse(channel).is_none() {
+        return Err(ConfigError::InvalidUpgrade(format!(
+            "release_index.channel must be \"stable\" or \"dev\", got {channel:?}"
+        )));
+    }
+    let version = raw.version.trim();
+    if version.parse::<semver::Version>().is_err() {
+        return Err(ConfigError::InvalidUpgrade(format!(
+            "release_index.version must be a semver version, got {version:?}"
+        )));
+    }
+    let url = raw.url.trim();
+    if url.is_empty() {
+        return Err(ConfigError::InvalidUpgrade(
+            "release_index.url must not be empty".into(),
+        ));
+    }
+    let sha256 = raw.sha256.trim().to_lowercase();
+    if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(ConfigError::InvalidUpgrade(format!(
+            "release_index.sha256 must be 64 hex chars, got {:?}",
+            raw.sha256.trim()
+        )));
+    }
+    Ok(ReleaseEntry {
+        channel: channel.to_string(),
+        version: version.to_string(),
+        url: url.to_string(),
+        sha256,
+    })
 }
 
 #[cfg(test)]
@@ -523,5 +597,89 @@ port = 2222
 
         let err = ServerConfig::from_toml("[ssh_config]\nbogus = 1").unwrap_err();
         assert!(matches!(err, ConfigError::Parse(_)));
+    }
+
+    #[test]
+    fn release_index_defaults_empty_and_parses_rows() {
+        assert!(ServerConfig::default().release_index.is_empty());
+        assert!(ServerConfig::from_toml("")
+            .unwrap()
+            .release_index
+            .is_empty());
+
+        let c = ServerConfig::from_toml(
+            r#"
+[[release_index]]
+channel = "stable"
+version = "0.2.0"
+url = "https://dl.example.invalid/meshlet-agent-0.2.0.zip"
+sha256 = "ABCD0123abcd4567ABCD0123abcd4567ABCD0123abcd4567ABCD0123abcd4567"
+
+[[release_index]]
+channel = "dev"
+version = "0.3.0-rc.1"
+url = "https://dl.example.invalid/meshlet-agent-0.3.0-rc.1.zip"
+sha256 = "0011223344556677889900aabbccddeeff0011223344556677889900aabbccdd"
+"#,
+        )
+        .unwrap();
+        assert_eq!(c.release_index.len(), 2);
+        assert_eq!(c.release_index[0].channel, "stable");
+        assert_eq!(c.release_index[0].version, "0.2.0");
+        // Uppercase hex is normalized to lowercase so the served document always
+        // matches the checker's strict 64-hex expectation.
+        assert!(c.release_index[0]
+            .sha256
+            .chars()
+            .all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(
+            c.release_index[0].sha256,
+            "abcd0123abcd4567abcd0123abcd4567abcd0123abcd4567abcd0123abcd4567"
+        );
+        assert_eq!(c.release_index[1].channel, "dev");
+        assert_eq!(c.release_index[1].version, "0.3.0-rc.1");
+    }
+
+    #[test]
+    fn release_index_rejects_bad_channel_version_url_and_sha() {
+        let base = |channel: &str, version: &str, url: &str, sha: &str| {
+            format!(
+                "[[release_index]]\nchannel = \"{channel}\"\nversion = \"{version}\"\nurl = \"{url}\"\nsha256 = \"{sha}\"\n"
+            )
+        };
+        let sha = "a".repeat(64);
+        let err = ServerConfig::from_toml(&base("beta", "0.2.0", "https://x.invalid/a", &sha))
+            .unwrap_err();
+        assert!(matches!(err, ConfigError::InvalidUpgrade(_)));
+        assert!(err.to_string().contains("channel"));
+
+        let err = ServerConfig::from_toml(&base(
+            "stable",
+            "not-a-version",
+            "https://x.invalid/a",
+            &sha,
+        ))
+        .unwrap_err();
+        assert!(matches!(err, ConfigError::InvalidUpgrade(_)));
+        assert!(err.to_string().contains("version"));
+
+        let err = ServerConfig::from_toml(&base("stable", "0.2.0", "  ", &sha)).unwrap_err();
+        assert!(matches!(err, ConfigError::InvalidUpgrade(_)));
+        assert!(err.to_string().contains("url"));
+
+        let short = "a".repeat(63);
+        let err = ServerConfig::from_toml(&base("stable", "0.2.0", "https://x.invalid/a", &short))
+            .unwrap_err();
+        assert!(matches!(err, ConfigError::InvalidUpgrade(_)));
+        assert!(err.to_string().contains("sha256"));
+
+        let err = ServerConfig::from_toml(&base(
+            "stable",
+            "0.2.0",
+            "https://x.invalid/a",
+            &"g".repeat(64),
+        ))
+        .unwrap_err();
+        assert!(matches!(err, ConfigError::InvalidUpgrade(_)));
     }
 }
