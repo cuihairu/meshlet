@@ -280,6 +280,18 @@ impl McpHandler {
         }
     }
 
+    /// Stability SLO snapshot (NET-STAB-01): direct/relay mix, per-path RTT/loss/jitter,
+    /// switch counts and the latest switch reason, handshake age, control-plane last-success
+    /// timing, promote/demote/backoff state, and config-recovery/restart counters
+    /// (from `{state_dir}/slo.json`, refreshed by the agent every reconcile round).
+    #[tool(
+        name = "slo",
+        description = "Stability SLO snapshot: link mix, path quality, switches, control-plane timing, gating"
+    )]
+    pub async fn slo(&self) -> String {
+        pretty_json(&read_json(&self.state_dir.join("slo.json")))
+    }
+
     /// Local routes: destination prefix, next hop, interface, source
     /// (from `last_good_plan.routes` in `{state_dir}/applied.json`, falling back to the
     /// ledger `routes` prefix, same pipeline as the local panel).

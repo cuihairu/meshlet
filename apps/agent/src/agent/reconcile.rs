@@ -289,6 +289,10 @@ impl super::Agent {
             if let Err(error) = hub_failover::save(&self.state_dir, &decision.ledger) {
                 tracing::warn!(error = %error, "hub-endpoint ledger not saved");
             }
+            // NET-STAB-01: a rotation is a path switch — count it for the SLO.
+            if decision.rotate {
+                self.slo.note_hub_rotation();
+            }
             tracing::info!(
                 index = decision.index,
                 endpoint = %decision.endpoint,
@@ -325,6 +329,10 @@ impl super::Agent {
                                 error = %transition_error,
                                 "restored the last successful device plan"
                             );
+                            // NET-STAB-01: count the restore (a failed transition
+                            // rolled back to the last-good plan and the readback
+                            // confirmed it).
+                            self.slo.note_last_good_restore();
                             format!("{transition_error}; restored last good plan")
                         }
                         Ok(false) => format!(

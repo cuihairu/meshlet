@@ -22,6 +22,7 @@ mod receipts;
 pub(super) mod reconcile;
 pub(super) mod rtt_source;
 pub(super) mod scope;
+mod slo;
 mod ssh;
 mod tasks;
 mod tray;
@@ -253,6 +254,11 @@ pub struct Agent {
     /// deliberately unread, hence `#[allow(dead_code)]`.
     #[allow(dead_code)]
     mcp_server: Option<crate::mcp::McpServer>,
+    /// NET-STAB-01 stability SLO runtime: persistent boot count (the
+    /// `{state_dir}/agent-runtime.json` ledger) + the per-boot counters the
+    /// snapshot reports. Observation only — a ledger/snapshot write failure
+    /// logs and never disturbs the data-plane loop.
+    slo: crate::slo::SloRuntime,
 }
 
 impl Agent {
@@ -397,6 +403,9 @@ impl Agent {
         } else {
             None
         };
+        // NET-STAB-01: record this boot in the persistent ledger (restart count)
+        // before the config is moved into the fields below.
+        let slo = crate::slo::SloRuntime::start(std::path::Path::new(&config.state_dir));
         Self {
             server_url: config.server_url,
             token: config.device_token.unwrap_or_default(),
@@ -457,6 +466,7 @@ impl Agent {
             ssh_config_sync: config.ssh_config_sync,
             ssh_sync_status_path: crate::ssh_sync::status_path(&config.state_dir),
             mcp_server,
+            slo,
         }
     }
 
@@ -509,6 +519,11 @@ impl Agent {
                     tracing::warn!(error = %e, retry_in_secs = backoff.as_secs(), "agent tick failed");
                 }
             }
+            // NET-STAB-01: publish the SLO snapshot once per round, whether the
+            // tick succeeded or not — a control-plane outage must stay visible in
+            // the snapshot instead of disappearing with the round that failed.
+            // Pure file write: never touches the data plane.
+            self.publish_slo();
             // A staged update requests a graceful exit so the updater can swap
             // the binary. `maybe_self_update` runs inside `tick()`, so checking
             // here (before the wait) needs no changes to the wait helpers.
@@ -570,13 +585,19 @@ impl Agent {
     pub fn tick(&mut self) -> Result<(), String> {
         self.flush_pending_receipts();
         let plan = match server::fetch_plan(&self.server_url, &self.token) {
-            Ok(plan) => plan,
+            Ok(plan) => {
+                self.slo.note_plan_fetch(true);
+                plan
+            }
             // Server contract: the desired endpoint of a Pending application
             // returns 404 with a message containing "pending approval"
             // (migration 008 trade-off: it does not enter the desired config
             // before approval).
             Err(e) if e.contains("pending approval") => {
-                self.report_heartbeat(None);
+                // The server answered: the control plane is reachable, the plan is
+                // just not ready yet — the SLO timing must not misclassify it.
+                self.slo.note_plan_fetch(true);
+                self.slo.note_heartbeat(self.report_heartbeat(None));
                 // Pending approval means no desired plan: tear down the publish
                 // listeners left over from the previous round; leave no local
                 // listener standing.
@@ -589,7 +610,10 @@ impl Agent {
                 self.publish_tray(TrayState::Offline, None);
                 return Ok(());
             }
-            Err(e) => return Err(e),
+            Err(e) => {
+                self.slo.note_plan_fetch(false);
+                return Err(e);
+            }
         };
         // AGENT-ISO-1: foreign-overlay isolation **runs every round** (not
         // waiting for a plan change — rules can be flushed externally, and the
@@ -602,6 +626,14 @@ impl Agent {
             tracing::warn!(%error, "foreign-overlay isolation not enforced");
         }
         let result = self.reconcile(&plan);
+        // NET-STAB-01: count the kernel replay outcome (actual applies only; a
+        // no-op round is not an apply). `reconcile` counts the failure here and
+        // the restore separately inside `fail_transition`.
+        match &result {
+            Ok(decision) if decision.needs_apply => self.slo.note_apply(true),
+            Err(_) => self.slo.note_apply(false),
+            _ => {}
+        }
         let error = result.as_ref().err().map(String::as_str);
         if let Err(error) = server::report_apply(&self.server_url, &self.token, &plan, error) {
             self.enqueue_receipt(plan.clone(), Some(error));
@@ -615,6 +647,7 @@ impl Agent {
         self.apply_ssh_sync(&plan);
         let decision = result?;
         let control_ok = self.report_heartbeat(Some(&plan));
+        self.slo.note_heartbeat(control_ok);
         // §12: probe direct only after the heartbeat (which carries this
         // machine's direct candidates) — the server sees our endpoints first, so
         // by the next round's candidate pull the data is already in place; a

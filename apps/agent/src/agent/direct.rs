@@ -702,6 +702,8 @@ impl super::Agent {
                     );
                     self.direct
                         .record_endpoint(public_key, endpoint.to_string());
+                    // NET-STAB-01: count only applies that reached the kernel.
+                    self.slo.note_promote();
                 }
             }
             DirectUpdate::Demote { public_key } => {
@@ -714,6 +716,8 @@ impl super::Agent {
                 } else {
                     tracing::info!(public_key = %public_key, "direct link demoted to hub relay");
                     self.direct.clear_endpoint(public_key);
+                    // NET-STAB-01: count only applies that reached the kernel.
+                    self.slo.note_demote();
                 }
             }
         }

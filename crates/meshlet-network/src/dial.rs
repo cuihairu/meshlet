@@ -195,10 +195,30 @@ pub fn write_direct_peers(state_dir: &Path, views: &[DirectPeerView]) -> std::io
     write_json(state_dir, &direct_peers_path(state_dir), views)
 }
 
-/// Append one SEL-002 switch event (JSON Lines append; events are queryable).
+/// Per-file size cap for the switch-event log (beyond it the file rolls to `.json.1`,
+/// overwriting the previous roll) — NET-STAB-01: the local event log must be bounded. One
+/// event per line is roughly 300–500B, so 4MiB covers thousands of roams/flips.
+pub const SWITCH_EVENTS_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Append one SEL-002 switch event (JSON Lines append; rolls when over the cap; events are queryable).
 pub fn append_switch_event(state_dir: &Path, event: &SwitchEvent) -> std::io::Result<()> {
+    append_switch_event_capped(state_dir, event, SWITCH_EVENTS_MAX_BYTES)
+}
+
+fn append_switch_event_capped(
+    state_dir: &Path,
+    event: &SwitchEvent,
+    max_bytes: u64,
+) -> std::io::Result<()> {
     std::fs::create_dir_all(state_dir)?;
     let path = direct_switch_events_path(state_dir);
+    if let Ok(meta) = std::fs::metadata(&path) {
+        if meta.len() > max_bytes {
+            let rotated = path.with_extension("json.1");
+            let _ = std::fs::remove_file(&rotated);
+            let _ = std::fs::rename(&path, &rotated);
+        }
+    }
     let mut line = serde_json::to_vec(event).map_err(io_err)?;
     line.push(b'\n');
     use std::io::Write;
@@ -446,6 +466,40 @@ mod tests {
         assert_eq!(parsed.detail, None);
         assert_eq!(parsed.ts, None);
         assert_eq!(parsed.correlation_id, None);
+    }
+
+    #[test]
+    fn switch_events_roll_over_when_over_the_size_cap() {
+        // NET-STAB-01: the event log must be bounded. With a tiny cap the append rolls the
+        // full file to `.json.1` (replacing the previous roll) and the current file holds
+        // only the events written after the roll.
+        let dir = std::env::temp_dir().join(format!("meshlet-switch-roll-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let event = |at_ms: &str| SwitchEvent {
+            public_key: "key-a".into(),
+            from: "192.168.1.50:51821".into(),
+            to: "192.168.1.60:51821".into(),
+            reason: "score".into(),
+            at_ms: at_ms.into(),
+            kind: None,
+            detail: None,
+            ts: None,
+            correlation_id: None,
+        };
+        append_switch_event_capped(&dir, &event("1000"), 10).unwrap();
+        append_switch_event_capped(&dir, &event("2000"), 10).unwrap();
+        // Second append pushed the file over the 10B cap: it rolled to `.json.1`.
+        let rotated = direct_switch_events_path(&dir).with_extension("json.1");
+        assert!(rotated.exists(), "over-cap file must roll to .json.1");
+        assert_eq!(load_switch_events(&dir), vec![event("2000")]);
+        // The roll replaces (not accumulates): append again, the old roll is discarded.
+        append_switch_event_capped(&dir, &event("3000"), 10).unwrap();
+        append_switch_event_capped(&dir, &event("4000"), 10).unwrap();
+        assert_eq!(load_switch_events(&dir), vec![event("4000")]);
+        // The production cap is far above one event: normal appends never roll.
+        append_switch_event(&dir, &event("5000")).unwrap();
+        assert!(load_switch_events(&dir).contains(&event("5000")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

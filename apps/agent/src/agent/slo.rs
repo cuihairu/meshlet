@@ -1,0 +1,73 @@
+//! NET-STAB-01: build and publish the stability SLO snapshot.
+//!
+//! This module only resolves the agent's state sources and hands them to the pure
+//! collector in [`crate::slo`]: no kernel reads here (the direct manager and the
+//! probe runtime already carry the latest readings), no network, and a write
+//! failure is logged only — the SLO is observation, never a dependency of the
+//! data-plane loop.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use meshlet_domain::EndpointCandidate;
+use meshlet_network::dial;
+
+use crate::reconcile::AgentState;
+use crate::slo::{self, SloInput};
+
+impl super::Agent {
+    /// Publish the SLO snapshot to `{state_dir}/slo.json` (atomic write).
+    ///
+    /// Inputs, all read-only projections of state the agent already maintains:
+    /// - **link mix / handshake / RTT**: the direct manager's link statuses;
+    /// - **probe RTT/loss/jitter**: the SEL-001 windows of the *active* path only
+    ///   (a backup face's window is not the path's quality);
+    /// - **switch reasons and outcomes**: the switch-event log (size-capped);
+    /// - **control plane / config recovery / restarts**: the runtime counters +
+    ///   the boot ledger + the applied ledger;
+    /// - **promote/demote/backoff**: the backoff table and the recovery gate.
+    ///
+    /// Labels stay bounded: per-peer rows are keyed by WireGuard public key
+    /// (authorized peers only). Endpoints appear only as the values of the single
+    /// latest switch event, never as labels.
+    pub fn publish_slo(&self) {
+        let now_ms = slo::now_ms();
+        let links = self.direct.link_statuses();
+        let mut active_faces: BTreeMap<String, EndpointCandidate> = BTreeMap::new();
+        for status in &links {
+            if status.endpoint.is_empty() {
+                continue;
+            }
+            if let Some(face) = crate::agent::endpoint::parse_endpoint_candidate_with_trust(
+                &status.endpoint,
+                &self.trusted_underlays,
+            ) {
+                active_faces.insert(status.public_key.clone(), face);
+            }
+        }
+        let windows = self.probe.snapshot();
+        let backoff = self.backoff.snapshot(now_ms);
+        let recovery_streaks = self.recovery.streaks().clone();
+        let events = dial::load_switch_events(Path::new(&self.state_dir));
+        let applied = AgentState::load(&self.state_path).ok();
+        let input = SloInput {
+            now_ms,
+            uptime_secs: self.slo.uptime_secs(),
+            boot_count: self.slo.boot_count(),
+            last_boot_at: self.slo.last_boot_at(),
+            counters: self.slo.counters(),
+            links: &links,
+            active_faces: &active_faces,
+            windows: &windows,
+            backoff: &backoff,
+            recovery_streaks: &recovery_streaks,
+            recovery_required: self.recovery.required(),
+            switch_events: &events,
+            applied: applied.as_ref(),
+        };
+        let snapshot = slo::collect_snapshot(&input);
+        if let Err(e) = slo::write_snapshot(Path::new(&self.state_dir), &snapshot) {
+            tracing::warn!(error = %e, "slo snapshot not written");
+        }
+    }
+}

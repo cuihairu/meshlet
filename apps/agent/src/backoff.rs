@@ -144,10 +144,44 @@ impl DemoteBackoff {
         self.state.retain(|key, _| live.contains(key.as_str()));
     }
 
+    /// Read-only per-peer view for diagnostics / SLO export (NET-STAB-01): consecutive
+    /// demotes, health streak, and whether the promote side is suppressed right now.
+    /// `cooling_secs` is `0` once the suppression deadline has passed.
+    pub fn snapshot(&self, now_ms: u64) -> Vec<BackoffPeerView> {
+        self.state
+            .iter()
+            .map(|(key, state)| BackoffPeerView {
+                public_key: key.clone(),
+                demotes: state.demotes,
+                health_streak: state.health_streak,
+                suppressed: now_ms < state.suppress_until_ms,
+                cooling_secs: state
+                    .suppress_until_ms
+                    .saturating_sub(now_ms)
+                    .div_ceil(1000),
+            })
+            .collect()
+    }
+
     /// Whether any backoff state exists (diagnostics / testing).
     pub fn is_empty(&self) -> bool {
         self.state.is_empty()
     }
+}
+
+/// Read-only per-peer backoff view (the SLO export face of [`DemoteBackoff`]).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BackoffPeerView {
+    /// Peer wg public key (a bounded label: authorized peers only, never endpoints).
+    pub public_key: String,
+    /// Consecutive demotes in the current chain.
+    pub demotes: u32,
+    /// Consecutive healthy rounds towards clearing the chain.
+    pub health_streak: u32,
+    /// Whether the promote side is suppressed at snapshot time.
+    pub suppressed: bool,
+    /// Remaining suppression time in seconds (`0` when not suppressed).
+    pub cooling_secs: u64,
 }
 
 #[cfg(test)]
@@ -272,5 +306,30 @@ mod tests {
         let b = DemoteBackoff::new(60_000, 30_000, 0);
         assert_eq!(b.delay_ms(1), 60_000, "cap raised to base");
         assert_eq!(b.delay_ms(2), 60_000, "cap == base means constant delay");
+    }
+
+    #[test]
+    fn snapshot_reports_demotes_and_the_remaining_suppression() {
+        // NET-STAB-01: the SLO export shows "demote 2 consecutive / cooling 60s" without
+        // exposing any endpoint or other unbounded label.
+        let mut b = backoff();
+        assert!(b.snapshot(0).is_empty(), "no state, no view");
+        b.on_demote("peer-a", 0);
+        b.on_demote("peer-a", 1_000);
+        let view = b.snapshot(1_000 + 10_000);
+        assert_eq!(view.len(), 1);
+        assert_eq!(view[0].public_key, "peer-a");
+        assert_eq!(view[0].demotes, 2);
+        assert_eq!(view[0].health_streak, 0);
+        assert!(view[0].suppressed, "still within the 60s window");
+        assert_eq!(view[0].cooling_secs, 50, "60s window minus the 10s elapsed");
+        let cooled = b.snapshot(1_000 + 61_000);
+        assert!(!cooled[0].suppressed, "the cooldown expired");
+        assert_eq!(cooled[0].cooling_secs, 0);
+        // A healthy round is visible in the view without clearing the chain yet.
+        let mut b = backoff();
+        b.on_demote("peer-a", 0);
+        b.note_health("peer-a", true, 1_000);
+        assert_eq!(b.snapshot(1_000)[0].health_streak, 1);
     }
 }

@@ -212,7 +212,7 @@ fn mcp_serves_read_only_facts_over_loopback_and_cleans_up() {
         "got {note_status}"
     );
 
-    // 2) tools/list -> all seven read-only tools
+    // 2) tools/list -> all eight read-only tools
     let list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#;
     let (status, _, payload) = rpc(port, Some(&session), list);
     assert_eq!(status, 200);
@@ -226,7 +226,7 @@ fn mcp_serves_read_only_facts_over_loopback_and_cleans_up() {
     names.sort();
     assert_eq!(
         names,
-        vec!["diag", "doctor", "info", "networks", "peers", "routes", "status"],
+        vec!["diag", "doctor", "info", "networks", "peers", "routes", "slo", "status",],
         "exactly the read-only tool set"
     );
 

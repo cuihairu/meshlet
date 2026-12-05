@@ -701,6 +701,13 @@ impl RecoveryGate {
         self.streaks.get(peer).is_some_and(|s| *s >= self.required)
     }
 
+    /// Read-only view of the recovery state (peer → consecutive healthy rounds), for
+    /// diagnostics / SLO export: a peer that is present but not yet `required` rounds in
+    /// is the one currently waiting on the gate. A pure read, never mutates the gate.
+    pub fn streaks(&self) -> &BTreeMap<String, usize> {
+        &self.streaks
+    }
+
     /// Forget peers that are no longer in the current peer set (their counters are reclaimed after
     /// going offline or being revoked).
     pub fn retain(&mut self, peers: &[String]) {
@@ -1550,5 +1557,19 @@ mod tests {
             !gate.is_ready("peer-b"),
             "removed peer's streak is reclaimed"
         );
+    }
+
+    #[test]
+    fn recovery_gate_streak_view_is_read_only() {
+        // The SLO collector reads the streak table to report which peers are still waiting
+        // on the recovery gate; reading it must not change the gate's verdicts.
+        let mut gate = RecoveryGate::new(3);
+        gate.record("peer-a", true);
+        gate.record("peer-b", true);
+        gate.record("peer-b", true);
+        assert_eq!(gate.streaks()["peer-a"], 1);
+        assert_eq!(gate.streaks()["peer-b"], 2);
+        assert!(!gate.is_ready("peer-a"), "waiting on the gate");
+        assert!(!gate.is_ready("peer-b"), "one round short");
     }
 }
