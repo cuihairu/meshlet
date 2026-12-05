@@ -311,6 +311,20 @@ impl super::Agent {
         match last_good {
             None => transition_error,
             Some(last_good) => {
+                // NET-STAB-03: an explicitly voided authorization (401/403/410)
+                // means the agent must not restart from local state alone —
+                // the last-good restore is exactly that. The void survives
+                // transient control-plane outages and is lifted only by a
+                // healthy contact (tick sets/clears `auth_voided`).
+                if self.auth_voided {
+                    tracing::warn!(
+                        error = %transition_error,
+                        "authorization voided: withholding last-good restore (no restart from local state)"
+                    );
+                    return format!(
+                        "{transition_error}; last good restore withheld: authorization voided"
+                    );
+                }
                 let direct_keys = self.direct.keep_keys();
                 match self.backend.apply_device_plan_sync(
                     last_good,

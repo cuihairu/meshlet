@@ -215,6 +215,15 @@ pub struct Agent {
     /// LAN scan (adds/re-stamps only; removal is TTL's job), and its live view
     /// drives the beacon advertisement (see `heartbeat::refresh_own_endpoints`).
     endpoint_ledger: std::cell::RefCell<meshlet_domain::EndpointLedger>,
+    /// NET-STAB-03: offline-autonomy ledger (in memory, since boot) — offline
+    /// windows, transient failures, explicit revocations, longest offline and
+    /// recovery durations (surfaced through the SLO snapshot).
+    autonomy: std::cell::RefCell<meshlet_domain::AutonomyLedger>,
+    /// NET-STAB-03: local authorization is explicitly voided (401/403/410).
+    /// The void survives transient control-plane outages and is lifted only by
+    /// a healthy contact; while set, the last-good restore — a restart from
+    /// local state — is withheld.
+    auth_voided: bool,
     /// MT-002 task channel: a background worker (its own thread pulls pending
     /// tasks and ack → execute → receipt). The main-loop tick only submits via
     /// [kick](crate::tasks::TaskRuntime::kick) and returns immediately, so a
@@ -461,6 +470,8 @@ impl Agent {
             direct_rtt,
             lan_discovery,
             endpoint_ledger,
+            autonomy: std::cell::RefCell::new(meshlet_domain::AutonomyLedger::new()),
+            auth_voided: false,
             task_runtime: crate::tasks::TaskRuntime::start(
                 server_url,
                 device_token,
@@ -609,21 +620,75 @@ impl Agent {
     /// approval (self-service registration, ZeroTier-style) no plan can be
     /// pulled: the heartbeat keeps the control center seeing the device as
     /// alive, and once approved it naturally moves into the normal loop.
+    /// NET-STAB-03: map one plan-fetch failure through the domain local-trust
+    /// boundary and record the effect. Transport/ambiguous statuses keep the
+    /// local state (offline autonomy: the last-good plan and authorization
+    /// stay trusted, the data plane keeps running — this round simply does not
+    /// reconcile); 401/403/410 explicitly void authorization: recorded,
+    /// logged, and the last-good restore withheld until a healthy contact
+    /// re-authorizes.
+    fn note_control_plane_contact(&mut self, err: &server::PlanFetchError) {
+        let effect = Self::plan_fetch_effect(err);
+        self.autonomy
+            .borrow_mut()
+            .record(effect, &Self::now_rfc3339());
+        if effect == meshlet_domain::ControlPlaneEffect::Revoked {
+            self.auth_voided = true;
+            tracing::warn!(
+                observation = %err,
+                "control plane explicitly voided local authorization; last-good restore withheld until a healthy contact"
+            );
+        }
+    }
+
+    /// The domain local-trust decision for one plan-fetch failure. The bearer
+    /// device token carries no local expiry today, so the credential-expiry
+    /// half of the boundary has no input (`None` is never treated as expired).
+    fn plan_fetch_effect(err: &server::PlanFetchError) -> meshlet_domain::ControlPlaneEffect {
+        let observation = match err {
+            server::PlanFetchError::Transport(_) => {
+                meshlet_domain::ControlPlaneObservation::Transport
+            }
+            server::PlanFetchError::Status(code, _) => {
+                meshlet_domain::ControlPlaneObservation::status(*code)
+            }
+        };
+        meshlet_domain::decide_local_trust(&meshlet_domain::LocalTrustInputs {
+            observation: &observation,
+            credential_expires_at: None,
+            now: &Self::now_rfc3339(),
+        })
+    }
+
+    fn now_rfc3339() -> String {
+        chrono::Utc::now().to_rfc3339()
+    }
+
     pub fn tick(&mut self) -> Result<(), String> {
         self.flush_pending_receipts();
-        let plan = match server::fetch_plan(&self.server_url, &self.token) {
+        let plan = match server::fetch_plan_classified(&self.server_url, &self.token) {
             Ok(plan) => {
                 self.slo.note_plan_fetch(true);
+                // NET-STAB-03: a healthy contact lifts an explicit void and
+                // closes any open offline window (the ledger measures it).
+                self.auth_voided = false;
+                self.autonomy.borrow_mut().record(
+                    meshlet_domain::ControlPlaneEffect::ReachableHealthy,
+                    &Self::now_rfc3339(),
+                );
                 plan
             }
             // Server contract: the desired endpoint of a Pending application
             // returns 404 with a message containing "pending approval"
             // (migration 008 trade-off: it does not enter the desired config
             // before approval).
-            Err(e) if e.contains("pending approval") => {
+            Err(e) if e.message().contains("pending approval") => {
                 // The server answered: the control plane is reachable, the plan is
                 // just not ready yet — the SLO timing must not misclassify it.
                 self.slo.note_plan_fetch(true);
+                // NET-STAB-03: an ambiguous 404 is no verdict — the ledger
+                // records it as the open offline window it is.
+                self.note_control_plane_contact(&e);
                 self.slo.note_heartbeat(self.report_heartbeat(None));
                 // Pending approval means no desired plan: tear down the publish
                 // listeners left over from the previous round; leave no local
@@ -639,7 +704,8 @@ impl Agent {
             }
             Err(e) => {
                 self.slo.note_plan_fetch(false);
-                return Err(e);
+                self.note_control_plane_contact(&e);
+                return Err(e.message());
             }
         };
         // AGENT-ISO-1: foreign-overlay isolation **runs every round** (not

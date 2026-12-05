@@ -408,6 +408,27 @@ pub struct ControlPlaneHealth {
     pub plan_fetch_failures_total: u64,
     /// Failed heartbeat deliveries since boot.
     pub heartbeat_failures_total: u64,
+    /// NET-STAB-03 offline-autonomy ledger (since boot, in memory).
+    pub autonomy: AutonomySummary,
+}
+
+/// NET-STAB-03 offline-autonomy bookkeeping: how long and how often the
+/// control plane went without a usable verdict, and whether authorization was
+/// ever explicitly voided (401/403/410).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AutonomySummary {
+    /// True while an offline window is open.
+    pub offline: bool,
+    /// Offline windows started since boot.
+    pub offline_windows: u32,
+    /// Transient control-plane failures observed while offline.
+    pub transient_failures: u32,
+    /// Explicit revocations/expiries observed since boot.
+    pub authorization_voided: u32,
+    /// Longest offline window so far (seconds).
+    pub max_offline_secs: Option<i64>,
+    /// Duration of the most recent offline window (seconds).
+    pub last_recovery_secs: Option<i64>,
 }
 
 /// Config-apply and last-good recovery state.
@@ -490,6 +511,8 @@ pub struct SloInput<'a> {
     pub recovery_required: usize,
     /// Switch-event log contents (already bounded by the append-side size cap).
     pub switch_events: &'a [SwitchEvent],
+    /// NET-STAB-03 offline-autonomy ledger view (since boot).
+    pub autonomy: AutonomySummary,
     /// The applied ledger (`None` = unreadable/absent: reported honestly, not guessed).
     pub applied: Option<&'a AgentState>,
 }
@@ -507,6 +530,7 @@ pub fn collect_snapshot(input: &SloInput) -> SloSnapshot {
         last_heartbeat_ok_age_secs: age_secs(input.counters.last_heartbeat_ok_ms, input.now_ms),
         plan_fetch_failures_total: input.counters.plan_fetch_failures_total,
         heartbeat_failures_total: input.counters.heartbeat_failures_total,
+        autonomy: input.autonomy.clone(),
     };
     let config = ConfigStats {
         last_good_plan_present: input
@@ -780,8 +804,35 @@ mod tests {
             recovery_streaks: &views.streaks,
             recovery_required: 3,
             switch_events: events,
+            autonomy: AutonomySummary::default(),
             applied,
         }
+    }
+
+    #[test]
+    fn snapshot_carries_the_autonomy_ledger() {
+        let faces = BTreeMap::new();
+        let windows = BTreeMap::new();
+        let events = Vec::new();
+        let counters = counters();
+        let views = TestViews::default();
+        let mut input = input(&[], &faces, &windows, &events, &counters, None, &views);
+        input.autonomy = AutonomySummary {
+            offline: true,
+            offline_windows: 2,
+            transient_failures: 7,
+            authorization_voided: 1,
+            max_offline_secs: Some(90),
+            last_recovery_secs: Some(31),
+        };
+        let snap = collect_snapshot(&input);
+        let autonomy = &snap.control_plane.autonomy;
+        assert!(autonomy.offline);
+        assert_eq!(autonomy.offline_windows, 2);
+        assert_eq!(autonomy.transient_failures, 7);
+        assert_eq!(autonomy.authorization_voided, 1);
+        assert_eq!(autonomy.max_offline_secs, Some(90));
+        assert_eq!(autonomy.last_recovery_secs, Some(31));
     }
 
     #[test]

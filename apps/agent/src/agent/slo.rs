@@ -50,6 +50,19 @@ impl super::Agent {
         let recovery_streaks = self.recovery.streaks().clone();
         let events = dial::load_switch_events(Path::new(&self.state_dir));
         let applied = AgentState::load(&self.state_path).ok();
+        // NET-STAB-03: the offline-autonomy ledger view (offline windows,
+        // transient failures, explicit revocations) rides in the snapshot.
+        let autonomy = {
+            let ledger = self.autonomy.borrow();
+            slo::AutonomySummary {
+                offline: ledger.is_offline(),
+                offline_windows: ledger.offline_windows,
+                transient_failures: ledger.transient_failures,
+                authorization_voided: ledger.authorization_voided,
+                max_offline_secs: ledger.max_offline_secs,
+                last_recovery_secs: ledger.last_recovery_secs,
+            }
+        };
         let input = SloInput {
             now_ms,
             uptime_secs: self.slo.uptime_secs(),
@@ -63,6 +76,7 @@ impl super::Agent {
             recovery_streaks: &recovery_streaks,
             recovery_required: self.recovery.required(),
             switch_events: &events,
+            autonomy,
             applied: applied.as_ref(),
         };
         let snapshot = slo::collect_snapshot(&input);

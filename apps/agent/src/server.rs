@@ -45,6 +45,39 @@ pub(crate) fn http_agent() -> &'static ureq::Agent {
 
 /// Fetch this device's desired dataplane plan.
 pub fn fetch_plan(server_url: &str, token: &str) -> Result<DevicePlan, String> {
+    fetch_plan_classified(server_url, token).map_err(|e| e.message())
+}
+
+/// NET-STAB-03: the plan fetch with its failure classified at the HTTP
+/// boundary — the status code survives only here, and the tick maps
+/// `Status`/`Transport` onto the domain local-trust decision (explicit
+/// denial vs no-verdict), which a flattened `String` cannot express.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanFetchError {
+    /// The server answered with a non-2xx status (body fragment bounded as before).
+    Status(u16, String),
+    /// No usable server verdict: DNS/connect/TLS/timeout — and contract parse
+    /// failures (a body we cannot trust is no verdict either).
+    Transport(String),
+}
+
+impl PlanFetchError {
+    /// The verbatim §12.2 error text (unchanged strings, so log expectations stay stable).
+    pub fn message(&self) -> String {
+        match self {
+            Self::Status(code, detail) => format!("server returned {code}: {detail}"),
+            Self::Transport(t) => format!("transport failure: {t}"),
+        }
+    }
+}
+
+impl std::fmt::Display for PlanFetchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message())
+    }
+}
+
+pub fn fetch_plan_classified(server_url: &str, token: &str) -> Result<DevicePlan, PlanFetchError> {
     let url = format!(
         "{}/api/v1/agent/device/desired",
         server_url.trim_end_matches('/')
@@ -52,10 +85,11 @@ pub fn fetch_plan(server_url: &str, token: &str) -> Result<DevicePlan, String> {
     let req = http_agent()
         .get(&url)
         .set("authorization", &format!("Bearer {token}"));
-    let body = read(req.call())?;
+    let body = read_classified(req.call())?;
     // The server contract is a structured configuration object. A parse failure must be reported
     // explicitly - never swallowed, and never substituted with an "empty plan" (an empty plan would wipe the existing tunnel configuration).
-    serde_json::from_str(&body).map_err(|e| format!("parse the desired plan: {e}"))
+    serde_json::from_str(&body)
+        .map_err(|e| PlanFetchError::Transport(format!("parse the desired plan: {e}")))
 }
 
 /// Fetch this device's directly-connectable peer candidate endpoints (§12 P2P).
@@ -212,21 +246,21 @@ pub fn report_publish_health(
 
 /// Read the response body (non-2xx -> categorized error).
 fn read(res: Result<ureq::Response, ureq::Error>) -> Result<String, String> {
-    let resp = res.map_err(describe)?;
-    resp.into_string()
-        .map_err(|e| format!("read response body: {e}"))
+    read_classified(res).map_err(|e| e.message())
 }
 
 /// Error categorization: non-2xx HTTP always reports with the status code and a body fragment (§12.2 failure visibility -
 /// the agent-side log shows at a glance whether it is a 401 credential problem or a 503 server dataplane not enabled).
-fn describe(e: ureq::Error) -> String {
-    match e {
+fn read_classified(res: Result<ureq::Response, ureq::Error>) -> Result<String, PlanFetchError> {
+    let resp = res.map_err(|e| match e {
         ureq::Error::Status(code, resp) => {
             let detail = resp.into_string().unwrap_or_default();
-            format!("server returned {code}: {}", truncate(&detail, 200))
+            PlanFetchError::Status(code, truncate(&detail, 200))
         }
-        ureq::Error::Transport(t) => format!("transport failure: {t}"),
-    }
+        ureq::Error::Transport(t) => PlanFetchError::Transport(t.to_string()),
+    })?;
+    resp.into_string()
+        .map_err(|e| PlanFetchError::Transport(format!("read response body: {e}")))
 }
 
 #[cfg(test)]
@@ -292,7 +326,9 @@ mod tests {
     #[test]
     fn non_2xx_responses_keep_status_and_a_bounded_body() {
         let body = "x".repeat(500);
-        let error = describe(status_error(401, &body));
+        let error = read_classified(Err(status_error(401, &body)))
+            .expect_err("classified")
+            .message();
         assert!(error.starts_with("server returned 401: "));
         assert!(error.ends_with('…'));
         assert_eq!(
@@ -300,10 +336,26 @@ mod tests {
             "server returned 401: ".chars().count() + 201
         );
 
-        let error = describe(ureq::Error::Status(
+        let error = read_classified(Err(ureq::Error::Status(
             503,
             ureq::Response::new(503, "error", "unavailable").expect("static response"),
-        ));
+        )))
+        .expect_err("classified")
+        .message();
         assert_eq!(error, "server returned 503: unavailable");
+    }
+
+    /// NET-STAB-03: the classification itself — a status answer keeps its code
+    /// (the tick maps 401/403/410 onto the explicit-denial branch), and the
+    /// transport rendering stays the §12.2 text.
+    #[test]
+    fn plan_fetch_failures_classify_into_status_and_transport() {
+        let e = read_classified(Err(status_error(403, "denied")))
+            .expect_err("classified");
+        assert_eq!(e, PlanFetchError::Status(403, "denied".to_string()));
+        assert_eq!(
+            PlanFetchError::Transport("dns lookup failed".to_string()).message(),
+            "transport failure: dns lookup failed"
+        );
     }
 }

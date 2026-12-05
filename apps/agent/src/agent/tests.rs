@@ -581,4 +581,39 @@ mod tests {
         enforce_hub_keepalive(&mut plan);
         assert!(plan.tunnel.peers.is_empty());
     }
+
+    /// NET-STAB-03: the plan-fetch failure → local-trust mapping. Transport
+    /// failures and ambiguous statuses keep local state (offline autonomy:
+    /// no verdict was received); only 401/403/410 explicitly void authorization.
+    #[test]
+    fn plan_fetch_effects_follow_the_local_trust_boundary() {
+        use crate::server::PlanFetchError;
+        use meshlet_domain::ControlPlaneEffect;
+
+        let keep = ControlPlaneEffect::KeepLocalState;
+        assert_eq!(
+            Agent::plan_fetch_effect(&PlanFetchError::Transport("timeout".into())),
+            keep,
+            "no server verdict is not a revocation"
+        );
+        for (code, what) in [
+            (404, "ambiguous"),
+            (408, "request timeout"),
+            (429, "rate limited"),
+            (503, "unavailable"),
+        ] {
+            assert_eq!(
+                Agent::plan_fetch_effect(&PlanFetchError::Status(code, what.into())),
+                keep,
+                "HTTP {code} keeps the local state"
+            );
+        }
+        for code in [401, 403, 410] {
+            assert_eq!(
+                Agent::plan_fetch_effect(&PlanFetchError::Status(code, "denied".into())),
+                ControlPlaneEffect::Revoked,
+                "HTTP {code} must void authorization"
+            );
+        }
+    }
 }
