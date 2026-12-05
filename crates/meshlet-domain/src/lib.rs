@@ -11,6 +11,7 @@ pub mod auth;
 pub mod cidr;
 pub mod config_state;
 pub mod conflict;
+pub mod egress;
 pub mod entities;
 pub mod health;
 pub mod invites;
