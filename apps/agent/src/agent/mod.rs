@@ -404,6 +404,26 @@ impl Agent {
         // Plan B: operator-trusted underlay CIDRs (e.g. a ZeroTier network) are
         // eligible direct faces. Extract before `config.dataplane` is moved below.
         let trusted_underlays = config.dataplane.direct_connect.trusted_underlays.clone();
+        // NET-STAB-11: literal `ipv4:port` STUN servers for the NAT-behavior
+        // evidence round. Only literal addresses parse here — hostnames would
+        // need resolver infrastructure this slice does not add, so they are
+        // dropped with a warn (empty list = the round never runs and the SLO
+        // snapshot carries no `nat` section).
+        let stun_servers: Vec<std::net::SocketAddrV4> = config
+            .dataplane
+            .direct_connect
+            .stun_servers
+            .iter()
+            .filter_map(|entry| match entry.parse::<std::net::SocketAddrV4>() {
+                Ok(addr) => Some(addr),
+                Err(_) => {
+                    tracing::warn!(
+                        "direct_connect.stun_servers: dropping non-literal entry {entry:?} (literal ipv4:port required)"
+                    );
+                    None
+                }
+            })
+            .collect();
         // Plan A: LAN neighbour discovery (opt-in). Derive our WireGuard public
         // key from the private key and announce our LAN addresses + wg listen
         // port. All of it is best-effort: no key / no addresses / bind failure
@@ -478,7 +498,8 @@ impl Agent {
             publish: PublishRuntime::new(),
             direct_ledger: direct_ledger_path(&config.state_dir),
             direct: DirectManager::load(&direct_ledger_path(&config.state_dir))
-                .with_trusted_underlays(trusted_underlays.clone()),
+                .with_trusted_underlays(trusted_underlays.clone())
+                .with_stun_servers(stun_servers),
             trusted_underlays,
             resolved_direct_port: None,
             direct_port_blocked: false,

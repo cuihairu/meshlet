@@ -24,7 +24,7 @@ use std::time::Instant;
 
 use meshlet_domain::{
     arbitrate_path_health, score_path, DirectLinkStatus, EndpointCandidate, HandshakeEvidence,
-    PathEvaluation, PathSignals, ProbeEvidence, QualityWindow, TrafficEvidence,
+    PathEvaluation, PathSignals, ProbeEvidence, PunchSuitability, QualityWindow, TrafficEvidence,
 };
 use meshlet_network::dial::SwitchEvent;
 use meshlet_network::probe::{ProbeTarget, ProbeWindow};
@@ -314,6 +314,9 @@ pub struct SloSnapshot {
     pub config: ConfigStats,
     /// Promotion/demotion gating: backoff and recovery-gate state per peer.
     pub gating: GatingSnapshot,
+    /// NET-STAB-11: NAT-behavior evidence from the STUN round (`None` = not
+    /// configured / no round yet; advisory only, never a candidate source).
+    pub nat: Option<NatEvidence>,
 }
 
 /// direct/relay usage mix over the managed peers (the heartbeat-reported set).
@@ -502,6 +505,68 @@ pub struct RecoveryPeerView {
     pub ready: bool,
 }
 
+/// NET-STAB-11: the NAT-behavior evidence section of the snapshot (`None` =
+/// no STUN servers configured, or the first evidence round has not run yet).
+/// Advisory measurement only — same surface as the relay-quality windows: it
+/// reports what the network does to our sockets, never names candidates (the
+/// hub observation stays the only candidate source) and has no path into a
+/// switching decision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NatEvidence {
+    /// How many STUN servers the evidence round probes.
+    pub servers: usize,
+    /// Punch-suitability verdict (`suitable` / `undetermined` / `costly` /
+    /// `no_evidence`).
+    pub verdict: String,
+    /// Derived RFC 4787 mapping behavior when the verdict rests on a
+    /// classification (`endpoint_independent` / `address_dependent` /
+    /// `address_and_port_dependent`).
+    pub behavior: Option<String>,
+    /// The observed public mapping (for `suitable` / `undetermined`).
+    pub mapped: Option<String>,
+    /// The real probe failure status when there is no evidence
+    /// (`timeout` / `unreachable` / `not_stun`); `None` elsewhere.
+    pub failure: Option<String>,
+    /// One-line diagnostic reason (the wording the decision log pairs with
+    /// probe backoff).
+    pub reason: String,
+}
+
+impl NatEvidence {
+    /// Flatten the domain's punch-suitability verdict for the snapshot surface.
+    /// `None` verdict (not configured / no round yet) maps to no section.
+    pub fn from_verdict(servers: usize, verdict: Option<&PunchSuitability>) -> Option<Self> {
+        let verdict = verdict?;
+        let (kind, behavior, mapped, failure) = match verdict {
+            // Suitable is endpoint-independent mapping by construction (≥2
+            // servers agreeing on one ip:port) — carry the classification.
+            PunchSuitability::Suitable { mapping } => (
+                "suitable",
+                Some(meshlet_domain::NatMappingBehavior::EndpointIndependent.as_str()),
+                Some(mapping.to_string()),
+                None,
+            ),
+            PunchSuitability::Undetermined { mapping } => {
+                ("undetermined", None, Some(mapping.to_string()), None)
+            }
+            PunchSuitability::Costly { behavior } => {
+                ("costly", Some(behavior.as_str()), None, None)
+            }
+            PunchSuitability::NoEvidence { failure } => {
+                ("no_evidence", None, None, failure.map(|f| f.as_str()))
+            }
+        };
+        Some(NatEvidence {
+            servers,
+            verdict: kind.to_string(),
+            behavior: behavior.map(str::to_string),
+            mapped,
+            failure: failure.map(str::to_string),
+            reason: verdict.reason(),
+        })
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Collector (pure: fixed inputs in, snapshot out)
 // ---------------------------------------------------------------------------
@@ -552,6 +617,9 @@ pub struct SloInput<'a> {
     pub relay_windows: &'a BTreeMap<String, ProbeWindow>,
     /// The applied ledger (`None` = unreadable/absent: reported honestly, not guessed).
     pub applied: Option<&'a AgentState>,
+    /// NET-STAB-11: the direct manager's cached NAT verdict (`None` = not
+    /// configured / no round yet).
+    pub nat: Option<NatEvidence>,
 }
 
 /// Derive the full SLO snapshot from the resolved state sources. Pure: no IO, no clocks —
@@ -611,6 +679,7 @@ pub fn collect_snapshot(input: &SloInput) -> SloSnapshot {
         control_plane,
         config,
         gating,
+        nat: input.nat.clone(),
     }
 }
 
@@ -813,6 +882,7 @@ pub fn write_snapshot(state_dir: &Path, snapshot: &SloSnapshot) -> Result<(), St
 mod tests {
     use super::*;
     use meshlet_network::probe::{ProbeSample, ProbeWindow};
+    use std::net::{Ipv4Addr, SocketAddrV4};
 
     const NOW_MS: u64 = 1_800_000_000_000; // arbitrary fixed instant
 
@@ -939,6 +1009,7 @@ mod tests {
             underlay_changed: false,
             relay_windows: &views.relay_windows,
             applied,
+            nat: None,
         }
     }
 
@@ -1285,5 +1356,53 @@ mod tests {
         // No tmp file left behind by the rename.
         assert!(!slo_path(&dir).with_extension("json.tmp").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    // ------------------------------------------------------------ nat ----
+
+    fn nat_suitable() -> PunchSuitability {
+        PunchSuitability::Suitable {
+            mapping: SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 7), 40000),
+        }
+    }
+
+    #[test]
+    fn nat_evidence_maps_the_suitable_verdict() {
+        let n = NatEvidence::from_verdict(2, Some(&nat_suitable())).unwrap();
+        assert_eq!(n.servers, 2);
+        assert_eq!(n.verdict, "suitable");
+        assert_eq!(n.behavior.as_deref(), Some("endpoint_independent"));
+        assert_eq!(n.mapped.as_deref(), Some("198.51.100.7:40000"));
+        assert_eq!(n.failure, None);
+        assert!(n.reason.contains("endpoint-independent"));
+    }
+
+    #[test]
+    fn nat_evidence_maps_the_symmetric_costly_verdict() {
+        let v = PunchSuitability::Costly {
+            behavior: meshlet_domain::NatMappingBehavior::AddressAndPortDependent,
+        };
+        let n = NatEvidence::from_verdict(2, Some(&v)).unwrap();
+        assert_eq!(n.verdict, "costly");
+        assert_eq!(n.behavior.as_deref(), Some("address_and_port_dependent"));
+        assert_eq!(n.mapped, None);
+        assert_eq!(n.failure, None);
+        assert!(n.reason.contains("symmetric nat"));
+    }
+
+    #[test]
+    fn nat_evidence_names_the_real_probe_failure() {
+        let v = PunchSuitability::NoEvidence {
+            failure: Some(meshlet_domain::StunFailure::Timeout),
+        };
+        let n = NatEvidence::from_verdict(2, Some(&v)).unwrap();
+        assert_eq!(n.verdict, "no_evidence");
+        assert_eq!(n.behavior, None);
+        assert_eq!(n.mapped, None);
+        assert_eq!(n.failure.as_deref(), Some("timeout"));
+    }
+
+    #[test]
+    fn nat_evidence_is_absent_without_a_verdict() {
+        assert_eq!(NatEvidence::from_verdict(0, None), None);
     }
 }

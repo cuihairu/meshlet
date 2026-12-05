@@ -99,7 +99,24 @@ pub struct DirectManager {
     /// evidence; frozen = silence, not failure; no previous sample = no
     /// counter evidence).
     traffic_evidence: BTreeMap<String, TrafficEvidence>,
+    /// NET-STAB-11: literal `ipv4:port` STUN servers (validated at assembly;
+    /// empty = the NAT evidence round never runs and the verdict stays `None`).
+    stun_servers: Vec<SocketAddrV4>,
+    /// NET-STAB-11: the latest punch-suitability verdict from the STUN evidence
+    /// round, cached for the SLO snapshot. `None` = not configured (or no round
+    /// ran yet).
+    nat_verdict: Option<meshlet_domain::PunchSuitability>,
+    /// NET-STAB-11: when the last STUN evidence round ran (the cadence gate).
+    last_nat_probe: Option<std::time::Instant>,
 }
+
+/// NET-STAB-11: STUN evidence cadence — one round per interval (NAT mappings
+/// move on network events, not per tick).
+const NAT_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+/// NET-STAB-11: per-server budget of one STUN exchange (single send, bounded
+/// wait; 500ms keeps a 2-server round ≈1s worst case, same order as the
+/// SEL-001 ping cycle).
+const NAT_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// NET-STAB-06: the per-path evidence the direct manager cannot sample itself,
 /// handed in once per reconcile round. Traffic evidence is manager-owned
@@ -167,6 +184,45 @@ impl DirectManager {
     pub fn with_trusted_underlays(mut self, trusted: Vec<Ipv4Cidr>) -> Self {
         self.trusted_underlays = trusted;
         self
+    }
+
+    /// Attach literal STUN server addresses for the NAT-behavior evidence
+    /// round (builder, called once at agent construction — the caller parsed
+    /// `dataplane.direct_connect.stun_servers` and warned about every dropped
+    /// non-literal entry).
+    pub fn with_stun_servers(mut self, servers: Vec<SocketAddrV4>) -> Self {
+        self.stun_servers = servers;
+        self
+    }
+
+    /// NET-STAB-11: at most one STUN evidence round per [`NAT_PROBE_INTERVAL`];
+    /// the outcomes go straight to the domain's punch-suitability verdict and
+    /// are cached for the SLO snapshot. Advisory only — no candidate, no
+    /// switch, no peer state is touched (zero new switch sources).
+    pub fn record_nat_evidence(&mut self) {
+        if self.stun_servers.is_empty() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if self
+            .last_nat_probe
+            .is_some_and(|at| now.duration_since(at) < NAT_PROBE_INTERVAL)
+        {
+            return;
+        }
+        self.last_nat_probe = Some(now);
+        let outcomes = meshlet_network::stun::probe_all(&self.stun_servers, NAT_PROBE_TIMEOUT);
+        self.nat_verdict = Some(meshlet_domain::punch_suitability(&outcomes));
+    }
+
+    /// NET-STAB-11: the cached NAT verdict (`None` = not configured / no round yet).
+    pub fn nat_verdict(&self) -> Option<&meshlet_domain::PunchSuitability> {
+        self.nat_verdict.as_ref()
+    }
+
+    /// NET-STAB-11: how many STUN servers the NAT evidence round uses.
+    pub fn stun_server_count(&self) -> usize {
+        self.stun_servers.len()
     }
 
     /// Public keys of direct peers that should survive a plan replay

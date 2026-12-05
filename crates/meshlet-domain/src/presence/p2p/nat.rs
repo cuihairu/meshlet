@@ -60,6 +60,17 @@ pub enum StunFailure {
     NotStun,
 }
 
+impl StunFailure {
+    /// Lowercase snake_case label for SLO / log surfaces.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StunFailure::Timeout => "timeout",
+            StunFailure::Unreachable => "unreachable",
+            StunFailure::NotStun => "not_stun",
+        }
+    }
+}
+
 /// RFC 4787 NAT mapping behavior, derived from ≥2 server observations of the
 /// same local socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +85,17 @@ pub enum NatMappingBehavior {
     /// A blind punch almost never lands; only coordinated simultaneous sends have
     /// a chance. Evidence for reducing wasteful hole-punch attempts.
     AddressAndPortDependent,
+}
+
+impl NatMappingBehavior {
+    /// Lowercase snake_case label for SLO / log surfaces.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NatMappingBehavior::EndpointIndependent => "endpoint_independent",
+            NatMappingBehavior::AddressDependent => "address_dependent",
+            NatMappingBehavior::AddressAndPortDependent => "address_and_port_dependent",
+        }
+    }
 }
 
 /// Punch-suitability verdict for one local socket — advisory evidence only.
@@ -360,6 +382,25 @@ mod tests {
             mapped("203.0.113.1", 3478, "198.51.100.7", 40000),
         ];
         assert_eq!(punch_suitability(&a), punch_suitability(&b));
+    }
+
+    #[test]
+    fn labels_are_snake_case_for_snapshot_surfaces() {
+        assert_eq!(
+            NatMappingBehavior::EndpointIndependent.as_str(),
+            "endpoint_independent"
+        );
+        assert_eq!(
+            NatMappingBehavior::AddressDependent.as_str(),
+            "address_dependent"
+        );
+        assert_eq!(
+            NatMappingBehavior::AddressAndPortDependent.as_str(),
+            "address_and_port_dependent"
+        );
+        assert_eq!(StunFailure::Timeout.as_str(), "timeout");
+        assert_eq!(StunFailure::Unreachable.as_str(), "unreachable");
+        assert_eq!(StunFailure::NotStun.as_str(), "not_stun");
     }
 
     #[test]

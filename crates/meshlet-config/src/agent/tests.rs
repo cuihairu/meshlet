@@ -287,6 +287,34 @@ lan_discovery_port = 51829
 }
 
 #[test]
+fn agent_direct_connect_parses_stun_servers() {
+    // NET-STAB-11: literal ipv4:port entries ride through the config layer
+    // untouched (validation happens at agent assembly, where a warn names any
+    // non-literal entry it drops).
+    let c = AgentConfig::from_toml(
+        r#"
+[dataplane.direct_connect]
+stun_servers = ["203.0.113.1:3478", "198.51.100.9:3478"]
+"#,
+    )
+    .unwrap();
+    let d = c.dataplane.direct_connect;
+    assert_eq!(
+        d.stun_servers,
+        vec![
+            "203.0.113.1:3478".to_string(),
+            "198.51.100.9:3478".to_string()
+        ]
+    );
+    // default: empty (the agent never probes, slo.json carries no nat section)
+    assert!(AgentConfig::default()
+        .dataplane
+        .direct_connect
+        .stun_servers
+        .is_empty());
+}
+
+#[test]
 fn agent_direct_connect_rejects_invalid_underlay_cidr() {
     let err =
         AgentConfig::from_toml("[dataplane.direct_connect]\ntrusted_underlays = [\"not-a-cidr\"]")

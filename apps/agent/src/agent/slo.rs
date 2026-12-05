@@ -75,6 +75,12 @@ impl super::Agent {
         // path's probe window (already snapshotted above) and the two context
         // signals (ledger + net watcher).
         let traffic = self.direct.traffic_evidences();
+        // NET-STAB-11: the NAT-behavior evidence rides the snapshot like the
+        // relay-quality windows — measurement only, never a decision input.
+        let nat = slo::NatEvidence::from_verdict(
+            self.direct.stun_server_count(),
+            self.direct.nat_verdict(),
+        );
         let underlay_changed = self.last_net_wake.is_some_and(|at| {
             at.elapsed() < std::time::Duration::from_secs(meshlet_domain::DIRECT_HEALTH_WINDOW_SECS)
         });
@@ -97,6 +103,7 @@ impl super::Agent {
             underlay_changed,
             relay_windows,
             applied: applied.as_ref(),
+            nat,
         };
         let snapshot = slo::collect_snapshot(&input);
         if let Err(e) = slo::write_snapshot(Path::new(&self.state_dir), &snapshot) {

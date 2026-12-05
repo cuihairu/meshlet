@@ -2,6 +2,8 @@
 //! self-healing, and the record_*/clear_endpoint enrichment boundary (R-DIAG-2).
 
 use super::*;
+use std::net::{SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
 fn link_statuses_report_active_direct_links_only() {
@@ -593,4 +595,119 @@ fn managed_vips_cover_relay_peers_direct_candidates_do_not() {
         manager.managed_vips(),
         vec![("peer-a".to_string(), "10.240.0.3".parse().unwrap())]
     );
+}
+
+// ------------------------------------------------------ nat evidence ----
+
+/// XOR-MAPPED-ADDRESS framing for a fixed mapped address: echoes the request's
+/// type/cookie/txid so the client accepts the answer (NET-STAB-11).
+fn binding_response(req: &[u8], mapped: SocketAddrV4) -> Vec<u8> {
+    const COOKIE: [u8; 4] = [0x21, 0x12, 0xA4, 0x42];
+    const PORT_KEY: u16 = 0x2112;
+    let mut m = Vec::with_capacity(32);
+    m.extend_from_slice(&0x0101u16.to_be_bytes());
+    m.extend_from_slice(&12u16.to_be_bytes());
+    m.extend_from_slice(&req[4..8]); // cookie echo
+    m.extend_from_slice(&req[8..20]); // txid echo
+    m.extend_from_slice(&0x0020u16.to_be_bytes());
+    m.extend_from_slice(&8u16.to_be_bytes());
+    m.push(0x00);
+    m.push(0x01); // IPv4 family
+    m.extend_from_slice(&(mapped.port() ^ PORT_KEY).to_be_bytes());
+    for (i, octet) in mapped.ip().octets().into_iter().enumerate() {
+        m.push(octet ^ COOKIE[i]);
+    }
+    m
+}
+
+/// A loopback STUN-ish server: every entry of `reply` is its own datagram
+/// (UDP keeps message boundaries); an empty list is real silence.
+fn spawn_stun_mock(
+    reply: impl Fn(&[u8], SocketAddr) -> Vec<Vec<u8>> + Send + 'static,
+) -> SocketAddrV4 {
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 64];
+        while let Ok((len, from)) = socket.recv_from(&mut buf) {
+            for bytes in reply(&buf[..len], from) {
+                if socket.send_to(&bytes, from).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    SocketAddrV4::new(Ipv4Addr::LOCALHOST, addr.port())
+}
+
+/// The fixed public mapping the mocks report (TEST-NET-3, never a real packet).
+fn fixed_mapped() -> SocketAddrV4 {
+    SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 50), 41000)
+}
+
+fn answering_mock() -> SocketAddrV4 {
+    spawn_stun_mock(|req, _from| vec![binding_response(req, fixed_mapped())])
+}
+
+#[test]
+fn nat_evidence_round_caches_a_suitable_verdict() {
+    let mut manager =
+        DirectManager::new().with_stun_servers(vec![answering_mock(), answering_mock()]);
+    assert_eq!(manager.stun_server_count(), 2);
+    manager.record_nat_evidence();
+    assert_eq!(
+        manager.nat_verdict(),
+        Some(&meshlet_domain::PunchSuitability::Suitable {
+            mapping: fixed_mapped()
+        })
+    );
+}
+
+#[test]
+fn nat_evidence_cadence_gate_skips_the_immediate_reprobe() {
+    // Answer only the first request, then fall silent: an ungated second round
+    // would turn the verdict into NoEvidence(Timeout).
+    let asked = AtomicUsize::new(0);
+    let server = spawn_stun_mock(move |req, _from| {
+        if asked.fetch_add(1, Ordering::Relaxed) == 0 {
+            vec![binding_response(req, fixed_mapped())]
+        } else {
+            Vec::new()
+        }
+    });
+    let mut manager = DirectManager::new().with_stun_servers(vec![server, server]);
+    manager.record_nat_evidence();
+    assert!(matches!(
+        manager.nat_verdict(),
+        Some(&meshlet_domain::PunchSuitability::Undetermined { .. })
+    ));
+    manager.record_nat_evidence(); // inside the cadence window: no re-probe
+    assert!(
+        matches!(
+            manager.nat_verdict(),
+            Some(&meshlet_domain::PunchSuitability::Undetermined { .. })
+        ),
+        "the cadence gate must keep the cached verdict, not re-probe into NoEvidence"
+    );
+}
+
+#[test]
+fn nat_evidence_with_silent_servers_names_the_timeout() {
+    let silent = spawn_stun_mock(|_req, _from| Vec::new());
+    let mut manager = DirectManager::new().with_stun_servers(vec![silent]);
+    manager.record_nat_evidence();
+    assert_eq!(
+        manager.nat_verdict(),
+        Some(&meshlet_domain::PunchSuitability::NoEvidence {
+            failure: Some(meshlet_domain::StunFailure::Timeout)
+        })
+    );
+}
+
+#[test]
+fn nat_evidence_without_servers_never_probes() {
+    let mut manager = DirectManager::new();
+    manager.record_nat_evidence();
+    assert_eq!(manager.nat_verdict(), None);
+    assert_eq!(manager.stun_server_count(), 0);
 }

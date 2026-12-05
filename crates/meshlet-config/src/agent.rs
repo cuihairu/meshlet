@@ -51,6 +51,8 @@ struct RawDirectConnectConfig {
     /// beacons. All nodes in one L2 segment must use the SAME value. Empty /
     /// unset = legacy unsigned beacons (source-address check only).
     lan_discovery_psk: Option<String>,
+    /// NET-STAB-11: literal `ipv4:port` STUN servers (see DirectConnectConfig).
+    stun_servers: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -340,6 +342,13 @@ pub struct DirectConnectConfig {
     pub lan_discovery_port: u16,
     /// Shared secret for HMAC-authenticating LAN beacons (bytes). Empty = legacy.
     pub lan_discovery_psk: Vec<u8>,
+    /// NET-STAB-11: STUN servers for the NAT-behavior evidence round, as
+    /// literal `ipv4:port` entries (e.g. `["203.0.113.1:3478"]`). Hostnames are
+    /// not resolved in this slice — non-literal entries are dropped with a
+    /// warning at agent assembly. Empty = the agent never probes and the NAT
+    /// evidence stays absent from slo.json. Evidence is advisory only: it can
+    /// never mint or withdraw a public candidate (see the domain nat module).
+    pub stun_servers: Vec<String>,
 }
 
 impl Default for DirectConnectConfig {
@@ -351,6 +360,7 @@ impl Default for DirectConnectConfig {
             lan_discovery: false,
             lan_discovery_port: 51821,
             lan_discovery_psk: Vec::new(),
+            stun_servers: Vec::new(),
         }
     }
 }
@@ -661,6 +671,7 @@ impl AgentConfig {
                 .clone()
                 .unwrap_or_default()
                 .into_bytes(),
+            stun_servers: raw_dc.stun_servers.clone().unwrap_or_default(),
         };
         if direct_connect.listen_port == 0 {
             return Err(ConfigError::InvalidDataPlane(
