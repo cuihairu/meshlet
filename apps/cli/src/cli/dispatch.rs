@@ -76,6 +76,7 @@ pub(crate) fn dispatch(args: Vec<String>) {
         "networks" => cmd_networks(),
         "join" => cmd_join(args.get(1).map(String::as_str)),
         "config" => cmd_config(),
+        "update" => crate::cli::update::cmd_update(&args[1..]),
         "version" | "--version" | "-V" => {
             println!("meshlet-cli {}", env!("CARGO_PKG_VERSION"));
         }

@@ -2539,8 +2539,10 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "meshlet-commands",
+ "meshlet-config",
  "meshlet-network",
  "meshlet-updater",
+ "semver",
  "serde_json",
  "ureq",
  "windows-sys 0.59.0",

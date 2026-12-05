@@ -13,6 +13,7 @@
 //!   meshlet task retry <id>      Reject and re-run (new generation task)
 //!   meshlet networks         Subnet/route list
 //!   meshlet config           Show configuration
+//!   meshlet update           Check the configured release channel for updates (status face)
 //!   meshlet version          Version number
 
 mod cli;
