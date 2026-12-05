@@ -19,7 +19,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use meshlet_config::ProbeConfig;
-use meshlet_domain::{EndpointCandidate, PeerEndpoints};
+use meshlet_domain::{EndpointCandidate, PeerEndpoints, ProbeEvidence};
 use meshlet_network::probe::{
     default_transport, is_degraded, probe_round, ProbeSample, ProbeTarget, ProbeTracker,
     ProbeWindow, SwitchDecision, SwitchGate, LAST_LOST_TOLERANCE,
@@ -170,6 +170,39 @@ impl ProbeRuntime {
         current: &BTreeMap<String, EndpointCandidate>,
     ) -> BTreeMap<String, bool> {
         self.degraded_map_at(current, now_ms())
+    }
+
+    /// NET-STAB-06: per-peer active-path probe evidence for the path health
+    /// arbitration. Same active-path scope as [`Self::degraded_map`] (only the
+    /// currently issued endpoint's window counts), but raw evidence rather
+    /// than a degraded verdict: a completed window becomes
+    /// [`ProbeEvidence::Window`] (loss rate + sample count), while probing
+    /// off / no window / an empty window stays `NotProbed` — no evidence,
+    /// never a fabricated failure.
+    pub fn probe_evidence(
+        &self,
+        current: &BTreeMap<String, EndpointCandidate>,
+    ) -> BTreeMap<String, ProbeEvidence> {
+        let snapshot = self.snapshot();
+        let mut map = BTreeMap::new();
+        for (public_key, candidate) in current {
+            let evidence = match snapshot.get(&(public_key.clone(), *candidate)) {
+                Some(window) => {
+                    let samples = window.samples().len() as u32;
+                    if samples == 0 {
+                        ProbeEvidence::NotProbed
+                    } else {
+                        ProbeEvidence::Window {
+                            loss_rate: window.loss_rate(),
+                            samples,
+                        }
+                    }
+                }
+                None => ProbeEvidence::NotProbed,
+            };
+            map.insert(public_key.clone(), evidence);
+        }
+        map
     }
 
     /// Clock-injected variant of [`Self::degraded_map`] (virtual time for
@@ -917,5 +950,37 @@ mod tests {
             rt.switch_rollback_at("dev-b", c2, 35_001).is_none(),
             "no rollback outside grace"
         );
+    }
+
+    /// NET-STAB-06: probe evidence extraction — a completed window becomes a
+    /// Window{loss, samples} observation, a missing or empty window stays
+    /// NotProbed (no evidence, never a fabricated failure).
+    #[test]
+    fn probe_evidence_extracts_windows_and_leaves_gaps_honest() {
+        let rt = ProbeRuntime::start(&config());
+        let c1 = EndpointCandidate::lan("192.168.1.50".parse().unwrap(), 51821);
+        let c2 = EndpointCandidate::lan("192.168.1.60".parse().unwrap(), 51821);
+        let mut current = BTreeMap::new();
+        current.insert("dev-a".to_string(), c1);
+        current.insert("dev-b".to_string(), c2);
+        {
+            let mut tracker = lock(&rt.tracker);
+            for _ in 0..4 {
+                tracker.record("dev-a", c1, ProbeSample::Rtt(10));
+            }
+            tracker.record("dev-a", c1, ProbeSample::Lost);
+        }
+        let evidence = rt.probe_evidence(&current);
+        assert_eq!(
+            evidence.get("dev-a"),
+            Some(&ProbeEvidence::Window {
+                loss_rate: 0.2,
+                samples: 5
+            })
+        );
+        // Never probed: no evidence, not a failure.
+        assert_eq!(evidence.get("dev-b"), Some(&ProbeEvidence::NotProbed));
+        // A peer with no active path is absent from the map entirely.
+        assert!(!evidence.contains_key("dev-ghost"));
     }
 }

@@ -28,9 +28,10 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::Path;
 
 use meshlet_domain::{
-    classify_probe, classify_promote_probe, decide_direct_path_with_trust, direct_peer_allowed_ips,
-    is_lan_reachable, is_trusted_underlay, on_probe, DirectDecision, DirectLinkStatus,
-    EndpointCandidate, EndpointKind, Ipv4Cidr, PeerEndpoints, PeerLinkAction, PeerLinkState,
+    arbitrate_path_health, classify_probe, classify_promote_probe, decide_direct_path_with_trust,
+    direct_peer_allowed_ips, is_lan_reachable, is_trusted_underlay, on_probe, DirectDecision,
+    DirectLinkStatus, EndpointCandidate, EndpointKind, HandshakeEvidence, Ipv4Cidr, PathSignals,
+    PathVerdict, PeerEndpoints, PeerLinkAction, PeerLinkState, ProbeEvidence, TrafficEvidence,
     DIRECT_HEALTH_WINDOW_SECS, DIRECT_PERSISTENT_KEEPALIVE_SECS, DIRECT_PROMOTE_FRESH_SECS,
     MAX_PROMOTE_ATTEMPTS,
 };
@@ -90,6 +91,50 @@ pub struct DirectManager {
     /// only when their address falls inside one of these (AGENT-ISO-2 still
     /// absolutely excludes the meshlet overlay itself). Set once at construction.
     trusted_underlays: Vec<Ipv4Cidr>,
+    /// NET-STAB-06: previous wg-dump byte counters per peer (the delta source
+    /// for the traffic evidence below; the first sample has no delta yet).
+    traffic_prev: BTreeMap<String, (u64, u64)>,
+    /// NET-STAB-06: per-peer overlay traffic evidence derived from consecutive
+    /// `record_peer_status` samples (advancing bytes = strongest liveness
+    /// evidence; frozen = silence, not failure; no previous sample = no
+    /// counter evidence).
+    traffic_evidence: BTreeMap<String, TrafficEvidence>,
+}
+
+/// NET-STAB-06: the per-path evidence the direct manager cannot sample itself,
+/// handed in once per reconcile round. Traffic evidence is manager-owned
+/// (sampled by [`DirectManager::record_peer_status`]) and added inside
+/// [`DirectManager::apply_plan`].
+pub struct PathHealthContext<'a> {
+    /// Peer → active-path probe evidence (the current endpoint's window only;
+    /// same active-path scope as the SEL-003 degraded map; absent = not probed).
+    pub probe: &'a BTreeMap<String, ProbeEvidence>,
+    /// Peer → overlay traffic evidence (manager-owned; merged in apply_plan).
+    pub traffic: &'a BTreeMap<String, TrafficEvidence>,
+    /// `Some(false)` = the control plane is offline in the autonomy ledger's
+    /// view. Context only — never a data-plane verdict input.
+    pub control_plane_online: Option<bool>,
+    /// The underlay changed recently (route/NIC event). Context only —
+    /// explains *why* a path went quiet, never decides the verdict.
+    pub underlay_changed: bool,
+}
+
+impl PathHealthContext<'_> {
+    /// Evidence-free context (legacy callers / tests): nothing probed, no
+    /// context. The arbitration can never produce an `Up` verdict from it, so
+    /// the demote guard is a no-op — exactly the pre-wiring behavior.
+    pub fn inert() -> Self {
+        static EMPTY: std::sync::OnceLock<BTreeMap<String, ProbeEvidence>> =
+            std::sync::OnceLock::new();
+        static EMPTY_TRAFFIC: std::sync::OnceLock<BTreeMap<String, TrafficEvidence>> =
+            std::sync::OnceLock::new();
+        Self {
+            probe: EMPTY.get_or_init(BTreeMap::new),
+            traffic: EMPTY_TRAFFIC.get_or_init(BTreeMap::new),
+            control_plane_online: None,
+            underlay_changed: false,
+        }
+    }
 }
 
 /// Direct actions for one cycle (the executor issues `wg set` from these).
@@ -166,7 +211,16 @@ impl DirectManager {
         unhealthy_faces: &BTreeSet<(String, EndpointCandidate)>,
         hold_relay: &BTreeSet<String>,
         suppress_promote: &BTreeMap<String, String>,
+        health: &PathHealthContext,
     ) -> (Vec<DirectUpdate>, Vec<PeerDecisionRecord>) {
+        // NET-STAB-06: the traffic evidence is manager-owned (sampled by
+        // record_peer_status); the probe/context evidence arrives per round.
+        let health = PathHealthContext {
+            probe: health.probe,
+            control_plane_online: health.control_plane_online,
+            underlay_changed: health.underlay_changed,
+            traffic: &self.traffic_evidence,
+        };
         plan_updates_logged_with_trust(
             wanted,
             my_lan_subnets,
@@ -179,6 +233,7 @@ impl DirectManager {
             unhealthy_faces,
             hold_relay,
             suppress_promote,
+            &health,
         )
     }
 
@@ -363,8 +418,41 @@ impl DirectManager {
                 peer.last_handshake_at = last_handshake_at;
                 peer.rx_bytes = rx_bytes;
                 peer.tx_bytes = tx_bytes;
+                // NET-STAB-06: compare against the previous wg-dump sample to
+                // turn cumulative counters into an advancing/frozen verdict.
+                // Silence is *not* failure (it only removes a supporting signal),
+                // and the first sample has no delta yet, so it carries no
+                // traffic evidence at all.
+                let evidence = match self.traffic_prev.get(public_key) {
+                    Some(&(prev_rx, prev_tx))
+                        if rx_bytes.saturating_add(tx_bytes) > prev_rx.saturating_add(prev_tx) =>
+                    {
+                        TrafficEvidence::Advancing { rx_bytes, tx_bytes }
+                    }
+                    Some(_) => TrafficEvidence::Frozen { rx_bytes, tx_bytes },
+                    None => TrafficEvidence::NoCounters,
+                };
+                self.traffic_prev
+                    .insert(public_key.to_string(), (rx_bytes, tx_bytes));
+                self.traffic_evidence
+                    .insert(public_key.to_string(), evidence);
             }
         }
+    }
+
+    /// NET-STAB-06: this peer's overlay traffic evidence (the latest
+    /// sample-delta verdict; `NoCounters` when it has never been sampled).
+    pub fn traffic_evidence(&self, public_key: &str) -> TrafficEvidence {
+        self.traffic_evidence
+            .get(public_key)
+            .copied()
+            .unwrap_or(TrafficEvidence::NoCounters)
+    }
+
+    /// NET-STAB-06: every peer's traffic evidence (the SLO snapshot collects
+    /// one row per managed link).
+    pub fn traffic_evidences(&self) -> BTreeMap<String, TrafficEvidence> {
+        self.traffic_evidence.clone()
     }
 }
 
@@ -461,6 +549,7 @@ pub fn plan_updates_logged(
         unhealthy_faces,
         hold_relay,
         suppress_promote,
+        &PathHealthContext::inert(),
     )
 }
 
@@ -478,6 +567,7 @@ pub fn plan_updates_logged_with_trust(
     unhealthy_faces: &BTreeSet<(String, EndpointCandidate)>,
     hold_relay: &BTreeSet<String>,
     suppress_promote: &BTreeMap<String, String>,
+    health: &PathHealthContext,
 ) -> (Vec<DirectUpdate>, Vec<PeerDecisionRecord>) {
     let mut updates = Vec::new();
     let mut records = Vec::new();
@@ -797,6 +887,68 @@ pub fn plan_updates_logged_with_trust(
             _ => classify_probe(state, handshake_age, DIRECT_HEALTH_WINDOW_SECS),
         };
         let (next_state, mut action) = on_probe(state, decision, probe, MAX_PROMOTE_ATTEMPTS);
+        // NET-STAB-06: an **established** direct link judged dead by handshake
+        // age alone still goes through the full multi-signal arbitration before
+        // falling back. Advancing overlay traffic is the strongest liveness
+        // evidence and withholds the demote (a path carrying real application
+        // data is demonstrably not dead). Everything else (frozen/no counters,
+        // unknown) keeps the legacy handshake-only demote: SEL-001-off
+        // deployments must not lose their true-death fallback, and "unknown"
+        // only means the arbitration refuses to *confirm* the death — it does
+        // not overturn the classifier either. Only the health-window demote is
+        // guarded: the SEL-003 degradation fallback above stays byte-blind by
+        // design (a lossy-but-flowing path is degraded, not alive).
+        let mut arbitration_note = String::new();
+        if matches!(action, PeerLinkAction::Demote) && state == PeerLinkState::Direct {
+            let signals = PathSignals {
+                handshake: match handshake_age {
+                    Some(age_secs) => HandshakeEvidence::Observed { age_secs },
+                    // An established link lost its reading: unreadable, never
+                    // "never" (the link was verified when it was promoted).
+                    None => HandshakeEvidence::Unreadable,
+                },
+                probe: health
+                    .probe
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(ProbeEvidence::NotProbed),
+                traffic: health
+                    .traffic
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(TrafficEvidence::NoCounters),
+                control_plane_online: health.control_plane_online,
+                underlay_changed: health.underlay_changed,
+            };
+            let verdict = arbitrate_path_health(&signals);
+            match verdict {
+                PathVerdict::Up { on } => {
+                    tracing::info!(
+                        public_key = %key,
+                        evidence = %on,
+                        "demote withheld: path health arbitration holds the direct link up"
+                    );
+                    records.push(PeerDecisionRecord {
+                        public_key: key.clone(),
+                        peer_name: peer.name.clone(),
+                        from_mode: mode_str(state),
+                        to_mode: mode_str(state),
+                        action: "keep",
+                        reason: format!("demote withheld by path health arbitration: {on}"),
+                        handshake_age_secs: handshake_age,
+                        degraded: degraded.get(&key).copied().unwrap_or(false),
+                        endpoint: current
+                            .get(&key)
+                            .map(|e| e.endpoint.clone())
+                            .unwrap_or_default(),
+                    });
+                    continue;
+                }
+                ref v => {
+                    arbitration_note = format!("; path arbitration: {}", v.reason());
+                }
+            }
+        }
         // AGENT-ISO-3: force re-selection when the active face is unqualified.
         // A bad face left by history / kernel roaming (the peer's ZeroTier
         // // address, self-overlay hairpin) stays `Keep`ed by the state machine // as long as its handshake is healthy —
@@ -911,7 +1063,7 @@ pub fn plan_updates_logged_with_trust(
                     "demote",
                     match state {
                         PeerLinkState::Direct => {
-                            format!("handshake stale beyond health window (probe {probe:?})")
+                            format!("handshake stale beyond health window (probe {probe:?}){arbitration_note}")
                         }
                         PeerLinkState::DirectPending { attempts } => {
                             format!("pending attempts exhausted after {attempts} rounds (probe {probe:?})")

@@ -22,7 +22,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use meshlet_domain::{DirectLinkStatus, EndpointCandidate};
+use meshlet_domain::{
+    arbitrate_path_health, DirectLinkStatus, EndpointCandidate, HandshakeEvidence, PathSignals,
+    ProbeEvidence, TrafficEvidence,
+};
 use meshlet_network::dial::SwitchEvent;
 use meshlet_network::probe::{ProbeTarget, ProbeWindow};
 use serde::{Deserialize, Serialize};
@@ -358,6 +361,12 @@ pub struct PathQuality {
     pub rx_bytes: u64,
     /// Cumulative sent bytes on the direct peer (kernel reading; 0 when relaying).
     pub tx_bytes: u64,
+    /// NET-STAB-06 multi-signal health verdict (`up` / `unknown` / `down`);
+    /// `None` = relaying (no direct path to arbitrate).
+    pub verdict: Option<String>,
+    /// The evidence behind that verdict (traffic/handshake/probe observations;
+    /// missing-signal lists for unknown, converging-failure evidence for down).
+    pub verdict_reason: Option<String>,
 }
 
 /// Switch statistics from the switch-event log (bounded file; the roll drops the oldest
@@ -513,6 +522,15 @@ pub struct SloInput<'a> {
     pub switch_events: &'a [SwitchEvent],
     /// NET-STAB-03 offline-autonomy ledger view (since boot).
     pub autonomy: AutonomySummary,
+    /// NET-STAB-06: per-peer overlay traffic evidence (sample deltas from the
+    /// direct manager; absent = never sampled).
+    pub traffic: &'a BTreeMap<String, TrafficEvidence>,
+    /// NET-STAB-06: control-plane online view (`Some(false)` = the autonomy
+    /// ledger holds an open offline window). Context only in the arbitration.
+    pub control_plane_online: Option<bool>,
+    /// NET-STAB-06: the underlay changed recently (route/NIC event). Context
+    /// only in the arbitration.
+    pub underlay_changed: bool,
     /// The applied ledger (`None` = unreadable/absent: reported honestly, not guessed).
     pub applied: Option<&'a AgentState>,
 }
@@ -617,6 +635,39 @@ fn collect_paths(input: &SloInput) -> Vec<PathQuality> {
                 ),
                 _ => (None, None, None),
             };
+            // NET-STAB-06: the multi-signal verdict for this peer's direct
+            // path. Relay links have no direct path to arbitrate — the fields
+            // stay absent rather than carrying a fabricated label.
+            let (verdict, verdict_reason) = if link.link_state == "relay" {
+                (None, None)
+            } else {
+                let probe_evidence = match window {
+                    Some(w) if !w.is_empty() => ProbeEvidence::Window {
+                        loss_rate: w.loss_rate(),
+                        samples: w.samples().len() as u32,
+                    },
+                    _ => ProbeEvidence::NotProbed,
+                };
+                let signals = PathSignals {
+                    handshake: match link.last_handshake_age_secs {
+                        Some(age_secs) => HandshakeEvidence::Observed { age_secs },
+                        // An established direct link lost its reading:
+                        // unreadable. A pending link simply never handshook.
+                        None if link.link_state == "direct" => HandshakeEvidence::Unreadable,
+                        None => HandshakeEvidence::Never,
+                    },
+                    probe: probe_evidence,
+                    traffic: input
+                        .traffic
+                        .get(&link.public_key)
+                        .copied()
+                        .unwrap_or(TrafficEvidence::NoCounters),
+                    control_plane_online: input.control_plane_online,
+                    underlay_changed: input.underlay_changed,
+                };
+                let v = arbitrate_path_health(&signals);
+                (Some(v.as_str().to_string()), Some(v.reason().to_string()))
+            };
             PathQuality {
                 public_key: link.public_key.clone(),
                 peer_name: link.peer_name.clone(),
@@ -629,6 +680,8 @@ fn collect_paths(input: &SloInput) -> Vec<PathQuality> {
                 probe_jitter_ms,
                 rx_bytes: link.rx_bytes,
                 tx_bytes: link.tx_bytes,
+                verdict,
+                verdict_reason,
             }
         })
         .collect()
@@ -763,6 +816,7 @@ mod tests {
     struct TestViews {
         backoff: Vec<BackoffPeerView>,
         streaks: BTreeMap<String, usize>,
+        traffic: BTreeMap<String, TrafficEvidence>,
     }
 
     impl TestViews {
@@ -770,6 +824,7 @@ mod tests {
         /// healthy recovery rounds of the three required.
         fn with_gating() -> Self {
             Self {
+                traffic: BTreeMap::new(),
                 backoff: vec![BackoffPeerView {
                     public_key: "peer-c".into(),
                     demotes: 2,
@@ -791,6 +846,14 @@ mod tests {
         applied: Option<&'a AgentState>,
         views: &'a TestViews,
     ) -> SloInput<'a> {
+        static EMPTY_TRAFFIC: std::sync::OnceLock<BTreeMap<String, TrafficEvidence>> =
+            std::sync::OnceLock::new();
+        let empty = EMPTY_TRAFFIC.get_or_init(BTreeMap::new);
+        let traffic = if views.traffic.is_empty() {
+            empty
+        } else {
+            &views.traffic
+        };
         SloInput {
             now_ms: NOW_MS,
             uptime_secs: 3600,
@@ -805,6 +868,9 @@ mod tests {
             recovery_required: 3,
             switch_events: events,
             autonomy: AutonomySummary::default(),
+            traffic,
+            control_plane_online: None,
+            underlay_changed: false,
             applied,
         }
     }
@@ -833,6 +899,70 @@ mod tests {
         assert_eq!(autonomy.authorization_voided, 1);
         assert_eq!(autonomy.max_offline_secs, Some(90));
         assert_eq!(autonomy.last_recovery_secs, Some(31));
+    }
+
+    #[test]
+    fn snapshot_arbitrates_path_verdicts() {
+        let mut stale_direct = link("peer-a", "direct");
+        stale_direct.last_handshake_age_secs = Some(meshlet_domain::DIRECT_HEALTH_WINDOW_SECS + 60);
+        let relay = link("peer-z", "relay");
+        let links = vec![stale_direct, relay];
+        let mut faces = BTreeMap::new();
+        faces.insert("peer-a".to_string(), lan_face("192.168.1.50"));
+        let windows = BTreeMap::new(); // probe off / no window: NotProbed
+        let events = Vec::new();
+        let counters = counters();
+        let mut views = TestViews::default();
+        // Real application traffic flowing: the strongest liveness evidence
+        // holds the path up even with a stale handshake and no probe window.
+        views.traffic.insert(
+            "peer-a".to_string(),
+            TrafficEvidence::Advancing {
+                rx_bytes: 1024,
+                tx_bytes: 512,
+            },
+        );
+        let snap = collect_snapshot(&input(
+            &links, &faces, &windows, &events, &counters, None, &views,
+        ));
+        let paths = &snap.paths;
+        assert_eq!(paths.len(), 2);
+        let direct = paths.iter().find(|p| p.public_key == "peer-a").unwrap();
+        assert_eq!(direct.verdict.as_deref(), Some("up"));
+        assert!(direct
+            .verdict_reason
+            .as_deref()
+            .unwrap()
+            .contains("traffic advancing"));
+        let relay_row = paths.iter().find(|p| p.public_key == "peer-z").unwrap();
+        assert_eq!(
+            relay_row.verdict, None,
+            "relay links have no direct path to arbitrate"
+        );
+
+        // Silence (frozen counters) is not failure, but it also supports
+        // nothing: stale handshake + no probe window stays unknown.
+        views.traffic.insert(
+            "peer-a".to_string(),
+            TrafficEvidence::Frozen {
+                rx_bytes: 1024,
+                tx_bytes: 512,
+            },
+        );
+        let snap = collect_snapshot(&input(
+            &links, &faces, &windows, &events, &counters, None, &views,
+        ));
+        let direct = snap
+            .paths
+            .iter()
+            .find(|p| p.public_key == "peer-a")
+            .unwrap();
+        assert_eq!(direct.verdict.as_deref(), Some("unknown"));
+        assert!(direct
+            .verdict_reason
+            .as_deref()
+            .unwrap()
+            .contains("no probe window"));
     }
 
     #[test]

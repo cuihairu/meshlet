@@ -224,6 +224,11 @@ pub struct Agent {
     /// a healthy contact; while set, the last-good restore — a restart from
     /// local state — is withheld.
     auth_voided: bool,
+    /// NET-STAB-06: the last route/NIC-change wake from the net watcher
+    /// (`None` = none since boot). Diagnostic context for the path health
+    /// arbitration — an underlay change explains *why* a path went quiet; it
+    /// never flips a verdict.
+    last_net_wake: Option<std::time::Instant>,
     /// MT-002 task channel: a background worker (its own thread pulls pending
     /// tasks and ack → execute → receipt). The main-loop tick only submits via
     /// [kick](crate::tasks::TaskRuntime::kick) and returns immediately, so a
@@ -472,6 +477,7 @@ impl Agent {
             endpoint_ledger,
             autonomy: std::cell::RefCell::new(meshlet_domain::AutonomyLedger::new()),
             auth_voided: false,
+            last_net_wake: None,
             task_runtime: crate::tasks::TaskRuntime::start(
                 server_url,
                 device_token,
@@ -542,7 +548,6 @@ impl Agent {
     fn run_loop(&mut self, shutdown: Option<Arc<AtomicBool>>) {
         let mut backoff = Duration::from_secs(BACKOFF_MIN_SECS);
         let net_events = crate::net_event::watch();
-        let mut last_net_wake: Option<Instant> = None;
         loop {
             if shutdown
                 .as_ref()
@@ -584,14 +589,14 @@ impl Agent {
                     // before the next one (real-machine evidence: one DHCP-like
                     // action fired 17 messages within 400ms; without the floor
                     // that would be a tick flood).
-                    if let Some(last) = last_net_wake {
+                    if let Some(last) = self.last_net_wake {
                         let since = last.elapsed();
                         if since < NET_WAKE_FLOOR {
                             sleep_or_stopped(NET_WAKE_FLOOR - since, shutdown.as_deref());
                             while net_events.try_recv().is_ok() {}
                         }
                     }
-                    last_net_wake = Some(Instant::now());
+                    self.last_net_wake = Some(Instant::now());
                     // FLIP-001: a network-change event → refresh the direct
                     // candidate table + probe immediately. Reset the 30s
                     // throttle so the next tick (right after this round's

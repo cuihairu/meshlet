@@ -298,6 +298,23 @@ impl super::Agent {
         let live_keys: Vec<String> = wanted.iter().map(|p| p.public_key.clone()).collect();
         self.recovery.retain(&live_keys);
         self.backoff.retain(&live_keys);
+        // NET-STAB-06: per-path multi-signal evidence. The probe half mirrors
+        // the degraded map's active-path scope; the control-plane half comes
+        // from the autonomy ledger (context only, never a verdict input) and
+        // the underlay half from the net watcher's last wake (recent = within
+        // the direct health window). Traffic evidence is manager-owned and
+        // merged inside apply_plan.
+        let probe_evidence = self.probe.probe_evidence(&current_paths);
+        let traffic_evidence = self.direct.traffic_evidences();
+        let health = crate::direct::PathHealthContext {
+            probe: &probe_evidence,
+            traffic: &traffic_evidence,
+            control_plane_online: Some(!self.autonomy.borrow().is_offline()),
+            underlay_changed: self.last_net_wake.is_some_and(|at| {
+                at.elapsed()
+                    < std::time::Duration::from_secs(meshlet_domain::DIRECT_HEALTH_WINDOW_SECS)
+            }),
+        };
         let (updates, decisions) = self.direct.apply_plan(
             &effective,
             &ctx.lan_subnets,
@@ -308,6 +325,7 @@ impl super::Agent {
             &unhealthy_faces,
             &hold_relay,
             &suppress_promote,
+            &health,
         );
         if !updates.is_empty() {
             for update in &updates {

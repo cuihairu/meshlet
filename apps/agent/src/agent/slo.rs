@@ -52,6 +52,10 @@ impl super::Agent {
         let applied = AgentState::load(&self.state_path).ok();
         // NET-STAB-03: the offline-autonomy ledger view (offline windows,
         // transient failures, explicit revocations) rides in the snapshot.
+        let control_plane_online = {
+            let ledger = self.autonomy.borrow();
+            Some(!ledger.is_offline())
+        };
         let autonomy = {
             let ledger = self.autonomy.borrow();
             slo::AutonomySummary {
@@ -63,6 +67,14 @@ impl super::Agent {
                 last_recovery_secs: ledger.last_recovery_secs,
             }
         };
+        // NET-STAB-06: the per-path verdicts arbitrate from the same evidence
+        // the state machine sees — traffic deltas (direct manager), the active
+        // path's probe window (already snapshotted above) and the two context
+        // signals (ledger + net watcher).
+        let traffic = self.direct.traffic_evidences();
+        let underlay_changed = self.last_net_wake.is_some_and(|at| {
+            at.elapsed() < std::time::Duration::from_secs(meshlet_domain::DIRECT_HEALTH_WINDOW_SECS)
+        });
         let input = SloInput {
             now_ms,
             uptime_secs: self.slo.uptime_secs(),
@@ -77,6 +89,9 @@ impl super::Agent {
             recovery_required: self.recovery.required(),
             switch_events: &events,
             autonomy,
+            traffic: &traffic,
+            control_plane_online,
+            underlay_changed,
             applied: applied.as_ref(),
         };
         let snapshot = slo::collect_snapshot(&input);

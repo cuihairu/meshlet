@@ -73,6 +73,7 @@ fn filter_and_plan(
         &BTreeSet::new(),
         &BTreeSet::new(),
         &BTreeMap::new(),
+        &crate::direct::PathHealthContext::inert(),
     )
     .0
 }

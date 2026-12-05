@@ -21,6 +21,7 @@ fn link_statuses_report_active_direct_links_only() {
         &BTreeSet::new(),
         &BTreeSet::new(),
         &BTreeMap::new(),
+        &PathHealthContext::inert(),
     );
     assert_eq!(
         manager.link_statuses(),
@@ -54,6 +55,7 @@ fn link_statuses_report_active_direct_links_only() {
         &BTreeSet::new(),
         &BTreeSet::new(),
         &BTreeMap::new(),
+        &PathHealthContext::inert(),
     );
     assert_eq!(
         manager.link_statuses(),
@@ -85,6 +87,7 @@ fn link_statuses_report_active_direct_links_only() {
         &BTreeSet::new(),
         &BTreeSet::new(),
         &BTreeMap::new(),
+        &PathHealthContext::inert(),
     );
     assert!(manager.link_statuses().is_empty());
 }
@@ -105,6 +108,7 @@ fn configured_underlay_reaches_the_manager_and_promotes() {
         &BTreeSet::new(),
         &BTreeSet::new(),
         &BTreeMap::new(),
+        &PathHealthContext::inert(),
     );
 
     assert_eq!(updates.len(), 1, "{updates:?}");
@@ -132,6 +136,7 @@ fn ledger_round_trips_the_keep_set_and_restores_as_direct() {
         &BTreeSet::new(),
         &BTreeSet::new(),
         &BTreeMap::new(),
+        &PathHealthContext::inert(),
     );
     manager.save(&path).expect("ledger write");
 
@@ -241,4 +246,276 @@ fn record_endpoint_refreshes_memory_and_clear_keeps_it() {
     );
     manager.record_endpoint("peer-b", "192.168.5.11:51820".into());
     assert_eq!(manager.peers["peer-b"].last_direct, None);
+}
+
+/// NET-STAB-06: cumulative wg-dump byte counters turn into per-sample traffic
+/// evidence — the first sample has no delta (no evidence), an advancing total
+/// is the strongest liveness evidence, an unchanged total is silence (not
+/// failure).
+#[test]
+fn traffic_evidence_tracks_sample_deltas() {
+    let mut manager = DirectManager::new();
+    manager.apply_plan(
+        &[peer("peer-a", "10.240.0.3", &[lan("192.168.1.50", 51821)])],
+        &[cidr(HOME)],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::from([("peer-a".to_string(), 5u64)]),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    // First sample: no previous delta, no traffic evidence.
+    manager.record_peer_status("peer-a", None, None, Some(1), 100, 200);
+    assert_eq!(
+        manager.traffic_evidence("peer-a"),
+        TrafficEvidence::NoCounters
+    );
+    // Counters moved: real application data flowed.
+    manager.record_peer_status("peer-a", None, None, Some(1), 1100, 700);
+    assert_eq!(
+        manager.traffic_evidence("peer-a"),
+        TrafficEvidence::Advancing {
+            rx_bytes: 1100,
+            tx_bytes: 700
+        }
+    );
+    // Counters unchanged: silence, not failure.
+    manager.record_peer_status("peer-a", None, None, Some(1), 1100, 700);
+    assert_eq!(
+        manager.traffic_evidence("peer-a"),
+        TrafficEvidence::Frozen {
+            rx_bytes: 1100,
+            tx_bytes: 700
+        }
+    );
+    // An unmanaged peer has no evidence at all.
+    assert_eq!(
+        manager.traffic_evidence("peer-ghost"),
+        TrafficEvidence::NoCounters
+    );
+}
+
+/// NET-STAB-06 demote guard, alive case: an established direct link whose
+/// handshake went stale but whose overlay counters keep advancing must NOT
+/// fall back — real traffic is the strongest liveness evidence and the demote
+/// is withheld with a diagnosable record.
+#[test]
+fn advancing_traffic_withholds_the_handshake_stale_demote() {
+    let mut manager = DirectManager::new();
+    let wanted = vec![peer("peer-a", "10.240.0.3", &[lan("192.168.1.50", 51821)])];
+    // Establish: fresh handshake -> Direct.
+    manager.apply_plan(
+        &wanted,
+        &[cidr(HOME)],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::from([("peer-a".to_string(), 5u64)]),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    // Second cycle: the fresh handshake verifies -> Direct (Relay ->
+    // DirectPending -> Direct is one cycle each).
+    manager.apply_plan(
+        &wanted,
+        &[cidr(HOME)],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::from([("peer-a".to_string(), 5u64)]),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    // Two samples with advancing bytes, then the handshake goes stale while
+    // the probe window is all-lost (middlebox swallows ICMP) — the evidence
+    // converges on "the path demonstrably works".
+    manager.record_peer_status("peer-a", None, None, Some(1), 100, 100);
+    manager.record_peer_status("peer-a", None, None, Some(1), 900, 900);
+    let stale = BTreeMap::from([(
+        "peer-a".to_string(),
+        meshlet_domain::DIRECT_HEALTH_WINDOW_SECS + 60,
+    )]);
+    let probe = BTreeMap::from([(
+        "peer-a".to_string(),
+        ProbeEvidence::Window {
+            loss_rate: 1.0,
+            samples: 12,
+        },
+    )]);
+    let traffic = manager.traffic_evidences();
+    let health = PathHealthContext {
+        probe: &probe,
+        traffic: &traffic,
+        control_plane_online: Some(true),
+        underlay_changed: false,
+    };
+    let (updates, records) = manager.apply_plan(
+        &wanted,
+        &[cidr(HOME)],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &stale,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &health,
+    );
+    assert!(
+        !updates
+            .iter()
+            .any(|u| matches!(u, DirectUpdate::Demote { .. })),
+        "advancing traffic must withhold the demote: {updates:?}"
+    );
+    assert!(manager.is_direct("peer-a"));
+    let kept = records
+        .iter()
+        .find(|r| r.action == "keep" && r.reason.contains("demote withheld"))
+        .expect("withheld demote leaves a diagnosable record");
+    assert!(kept.reason.contains("traffic advancing"), "{}", kept.reason);
+}
+
+/// NET-STAB-06 demote guard, dead case: stale handshake + total probe loss +
+/// frozen counters converge on down — the demote proceeds and the decision
+/// record carries the arbitration evidence. Without any probe window (SEL-001
+/// off) the legacy handshake-only fallback is untouched.
+#[test]
+fn silent_path_demote_proceeds_with_arbitration_evidence() {
+    let mut manager = DirectManager::new();
+    let wanted = vec![peer("peer-a", "10.240.0.3", &[lan("192.168.1.50", 51821)])];
+    manager.apply_plan(
+        &wanted,
+        &[cidr(HOME)],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::from([("peer-a".to_string(), 5u64)]),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    // Second cycle: the fresh handshake verifies -> Direct (Relay ->
+    // DirectPending -> Direct is one cycle each).
+    manager.apply_plan(
+        &wanted,
+        &[cidr(HOME)],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::from([("peer-a".to_string(), 5u64)]),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    manager.record_peer_status("peer-a", None, None, Some(1), 100, 100);
+    manager.record_peer_status("peer-a", None, None, Some(1), 100, 100); // frozen
+    let stale = BTreeMap::from([(
+        "peer-a".to_string(),
+        meshlet_domain::DIRECT_HEALTH_WINDOW_SECS + 120,
+    )]);
+    let probe = BTreeMap::from([(
+        "peer-a".to_string(),
+        ProbeEvidence::Window {
+            loss_rate: 1.0,
+            samples: 12,
+        },
+    )]);
+    let traffic = manager.traffic_evidences();
+    let health = PathHealthContext {
+        probe: &probe,
+        traffic: &traffic,
+        control_plane_online: Some(false),
+        underlay_changed: true,
+    };
+    let (updates, records) = manager.apply_plan(
+        &wanted,
+        &[cidr(HOME)],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &stale,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &health,
+    );
+    assert!(matches!(
+        updates.as_slice(),
+        [DirectUpdate::Demote { public_key }] if public_key == "peer-a"
+    ));
+    let demoted = records.last().expect("demote record");
+    assert!(
+        demoted.reason.contains("path arbitration"),
+        "{}",
+        demoted.reason
+    );
+    assert!(
+        demoted.reason.contains("control plane offline"),
+        "context rides in the reason: {}",
+        demoted.reason
+    );
+    assert!(demoted.reason.contains("underlay path changed"));
+
+    // SEL-001 off (no probe evidence at all): the legacy handshake-only
+    // demote is kept — unknown never *confirms* a death, but it also does
+    // not overturn the classifier, so probe-off deployments keep true-death
+    // fallback.
+    let mut manager = DirectManager::new();
+    manager.apply_plan(
+        &wanted,
+        &[cidr(HOME)],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::from([("peer-a".to_string(), 5u64)]),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    // Second cycle: the fresh handshake verifies -> Direct (Relay ->
+    // DirectPending -> Direct is one cycle each).
+    manager.apply_plan(
+        &wanted,
+        &[cidr(HOME)],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::from([("peer-a".to_string(), 5u64)]),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    let (updates, records) = manager.apply_plan(
+        &wanted,
+        &[cidr(HOME)],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &stale,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    assert!(matches!(
+        updates.as_slice(),
+        [DirectUpdate::Demote { public_key }] if public_key == "peer-a"
+    ));
+    let demoted = records.last().expect("legacy demote record");
+    assert!(
+        demoted.reason.contains("path arbitration"),
+        "{}",
+        demoted.reason
+    );
 }
