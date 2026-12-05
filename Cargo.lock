@@ -2604,6 +2604,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "meshlet-netdriver"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "meshlet-domain",
+ "meshlet-publish",
+ "rand_core 0.6.4",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "x25519-dalek",
+]
+
+[[package]]
 name = "meshlet-network"
 version = "0.1.0"
 dependencies = [
@@ -2611,6 +2627,7 @@ dependencies = [
  "chrono",
  "ipnet",
  "meshlet-domain",
+ "meshlet-netdriver",
  "meshlet-publish",
  "rand_core 0.6.4",
  "serde",

@@ -6,6 +6,7 @@ members = [
     "crates/meshlet-operations",
     "crates/meshlet-config",
     "crates/meshlet-network",
+    "crates/meshlet-netdriver",
     "crates/meshlet-planner",
     "crates/meshlet-store",
     "crates/meshlet-publish",
@@ -57,6 +58,7 @@ meshlet-api-types = { path = "crates/meshlet-api-types" }
 meshlet-operations = { path = "crates/meshlet-operations" }
 meshlet-config = { path = "crates/meshlet-config" }
 meshlet-network = { path = "crates/meshlet-network" }
+meshlet-netdriver = { path = "crates/meshlet-netdriver" }
 meshlet-commands = { path = "crates/meshlet-commands" }
 meshlet-local-ipc = { path = "crates/meshlet-local-ipc" }
 meshlet-updater = { path = "crates/meshlet-updater" }

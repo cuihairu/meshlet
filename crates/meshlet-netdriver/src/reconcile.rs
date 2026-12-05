@@ -14,10 +14,7 @@ use crate::{DevicePlan, NetworkSnapshot};
 /// module): this is **pure parsing logic** shared by both platforms, and the Windows execution layer
 /// (the `windows` module, `#[cfg(windows)]`) and the Linux execution layer each take what they need —
 /// parsing itself is platform-independent and the wire format matches on both sides.
-pub(crate) fn parse_handshake_ages(
-    text: &str,
-    now_secs: u64,
-) -> std::collections::BTreeMap<String, u64> {
+pub fn parse_handshake_ages(text: &str, now_secs: u64) -> std::collections::BTreeMap<String, u64> {
     text.lines()
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
@@ -81,7 +78,7 @@ pub fn parse_wg_dump_listen_port(dump: &str) -> Option<u16> {
 /// convention it is exempted from dead_code via cfg_attr so a Linux box can run these reconciliation
 /// tests.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(crate) fn device_plan_matches(
+pub fn device_plan_matches(
     plan: &DevicePlan,
     extra_peer_keys: &std::collections::BTreeSet<String>,
     snapshot: &NetworkSnapshot,
