@@ -20,8 +20,13 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub mod channel;
+pub mod check;
 
 pub use channel::{decide_update, ChannelRelease, ReleaseChannel, ReleaseIndex, UpdateDecision};
+pub use check::{
+    check_state_path, read_check_state, verify_sha256, write_check_state, CheckStatus,
+    PendingStage, PendingUpdate, UpdateCheckState, CHECK_STATE_FILENAME, CHECK_STATE_SCHEMA,
+};
 
 /// Marker schema version. Bump when fields change incompatibly; readers must
 /// refuse markers with a newer schema so a rolled-back agent never applies an
