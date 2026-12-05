@@ -211,6 +211,10 @@ pub struct Agent {
     /// bind failed): broadcasts our direct face on the LAN and caches beacons
     /// from neighbours. Beacons only enrich peers already authorized by the hub.
     lan_discovery: Option<crate::lan_discovery::LanDiscoveryRuntime>,
+    /// NET-STAB-05: own-endpoint refresh ledger — fed with every heartbeat's
+    /// LAN scan (adds/re-stamps only; removal is TTL's job), and its live view
+    /// drives the beacon advertisement (see `heartbeat::refresh_own_endpoints`).
+    endpoint_ledger: std::cell::RefCell<meshlet_domain::EndpointLedger>,
     /// MT-002 task channel: a background worker (its own thread pulls pending
     /// tasks and ack → execute → receipt). The main-loop tick only submits via
     /// [kick](crate::tasks::TaskRuntime::kick) and returns immediately, so a
@@ -380,7 +384,7 @@ impl Agent {
         // port. All of it is best-effort: no key / no addresses / bind failure
         // simply leaves discovery disabled.
         let dc = &config.dataplane.direct_connect;
-        let lan_discovery = if dc.enabled && dc.lan_discovery {
+        let (lan_discovery, endpoint_ledger) = if dc.enabled && dc.lan_discovery {
             let pubkey = private_key
                 .as_deref()
                 .and_then(|k| meshlet_network::keys::public_from_private(k).ok());
@@ -390,7 +394,25 @@ impl Agent {
                 .into_iter()
                 .filter(|ip| meshlet_domain::is_private_ip(*ip))
                 .collect::<Vec<_>>();
-            match pubkey {
+            // NET-STAB-05: seed the refresh ledger with the startup scan so the
+            // first rounds keep serving these addresses even when a later scan
+            // fails (DiscoveryFailed keeps the last-known set; removal stays
+            // TTL's job — never the absence in one scan).
+            let mut ledger = meshlet_domain::EndpointLedger::new();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            ledger.refresh(
+                meshlet_domain::RefreshInput::Observation(
+                    addrs
+                        .iter()
+                        .map(|ip| meshlet_domain::EndpointCandidate::lan(*ip, dc.listen_port))
+                        .collect(),
+                ),
+                now,
+            );
+            let runtime = match pubkey {
                 Some(key) => crate::lan_discovery::LanDiscoveryRuntime::start(
                     dc.lan_discovery_port,
                     key,
@@ -399,9 +421,13 @@ impl Agent {
                     dc.lan_discovery_psk.clone(),
                 ),
                 None => None,
-            }
+            };
+            (runtime, std::cell::RefCell::new(ledger))
         } else {
-            None
+            (
+                None,
+                std::cell::RefCell::new(meshlet_domain::EndpointLedger::new()),
+            )
         };
         // NET-STAB-01: record this boot in the persistent ledger (restart count)
         // before the config is moved into the fields below.
@@ -434,6 +460,7 @@ impl Agent {
             last_direct_probe: None,
             direct_rtt,
             lan_discovery,
+            endpoint_ledger,
             task_runtime: crate::tasks::TaskRuntime::start(
                 server_url,
                 device_token,

@@ -317,12 +317,9 @@ impl LanDiscoveryRuntime {
                             let target = SocketAddrV4::new(Ipv4Addr::BROADCAST, port);
                             let payload = {
                                 let mut guard = beacon.lock().unwrap_or_else(|e| e.into_inner());
-                                if !psk_for_thread.is_empty() {
-                                    guard.sign(&psk_for_thread, now);
-                                }
-                                guard.encode()
+                                broadcast_payload(&mut guard, &psk_for_thread, now)
                             };
-                            if let Ok(payload) = payload {
+                            if let Some(payload) = payload {
                                 let _ = sock.send_to(&payload, target);
                             }
                             last_send = Instant::now();
@@ -367,12 +364,66 @@ impl LanDiscoveryRuntime {
             beacon.listen_port = listen_port;
         }
     }
+
+    /// Replace the advertised address set with the endpoint refresh ledger's
+    /// live view (NET-STAB-05 wiring). Sorted + deduped for a deterministic
+    /// wire form and capped at [`MAX_BEACON_ADDRESSES`]. An empty set quiets
+    /// the beacon: per the refresh-ledger rule a stale address must not stay
+    /// advertised past its TTL, and with no live address there is nothing to
+    /// announce.
+    pub fn set_addresses(&self, addresses: Vec<Ipv4Addr>) {
+        let mut addrs = addresses;
+        addrs.sort_unstable();
+        addrs.dedup();
+        addrs.truncate(MAX_BEACON_ADDRESSES);
+        let mut beacon = self.beacon.lock().unwrap_or_else(|e| e.into_inner());
+        if beacon.addresses != addrs {
+            beacon.addresses = addrs;
+        }
+    }
+}
+
+/// One broadcast tick's payload: sign when a PSK is configured; `None` when the
+/// live address set is empty (quiet beacon — nothing to advertise, and peers
+/// reject empty-address beacons on decode anyway).
+fn broadcast_payload(beacon: &mut LanBeacon, psk: &[u8], now: u64) -> Option<Vec<u8>> {
+    if beacon.addresses.is_empty() {
+        return None;
+    }
+    if !psk.is_empty() {
+        beacon.sign(psk, now);
+    }
+    beacon.encode().ok()
 }
 
 impl Drop for LanDiscoveryRuntime {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         drop(self.handle.take());
+    }
+}
+
+#[cfg(test)]
+impl LanDiscoveryRuntime {
+    /// Test-only runtime without the socket thread: just the shared beacon,
+    /// so `set_addresses` can be exercised without binding a UDP port (the
+    /// broadcast loop itself is covered by the `broadcast_payload` tests).
+    fn start_for_tests(
+        public_key: String,
+        listen_port: u16,
+        addresses: Vec<Ipv4Addr>,
+    ) -> Option<Self> {
+        Some(Self {
+            cache: Arc::new(Mutex::new(BTreeMap::new())),
+            beacon: Arc::new(Mutex::new(LanBeacon::new(
+                public_key,
+                listen_port,
+                addresses,
+            ))),
+            stop: Arc::new(AtomicBool::new(false)),
+            handle: None,
+            port: 0,
+        })
     }
 }
 
@@ -600,5 +651,60 @@ mod tests {
         ));
         assert!(cache.contains_key("PEER"));
         assert!(!cache.contains_key("OLD"), "expired entries must be pruned");
+    }
+
+    /// NET-STAB-05 wiring: the advertised set comes from the refresh ledger's
+    /// live view — sorted, deduped, capped, and replaced wholesale on each push.
+    #[test]
+    fn set_addresses_sorts_dedups_and_replaces() {
+        let runtime = LanDiscoveryRuntime::start_for_tests(
+            "SELF".into(),
+            51820,
+            vec!["192.168.1.50".parse().unwrap()],
+        )
+        .expect("test runtime");
+        runtime.set_addresses(vec![
+            "192.168.1.9".parse().unwrap(),
+            "192.168.1.2".parse().unwrap(),
+            "192.168.1.9".parse().unwrap(),
+        ]);
+        {
+            let beacon = runtime.beacon.lock().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(
+                beacon.addresses,
+                vec![Ipv4Addr::new(192, 168, 1, 2), Ipv4Addr::new(192, 168, 1, 9)]
+            );
+        }
+        // Over the wire cap: truncated, never an unbounded advertisement
+        // (distinct addresses — duplicates are already deduped away).
+        let many: Vec<Ipv4Addr> = (0..MAX_BEACON_ADDRESSES + 5)
+            .map(|i| Ipv4Addr::new(172, 16, (i / 256) as u8, (i % 256) as u8))
+            .collect();
+        runtime.set_addresses(many);
+        let beacon = runtime.beacon.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(beacon.addresses.len(), MAX_BEACON_ADDRESSES);
+    }
+
+    /// Empty live set = quiet beacon: with nothing alive to advertise the tick
+    /// sends no datagram at all (and never signs one).
+    #[test]
+    fn broadcast_payload_goes_quiet_when_no_addresses_are_live() {
+        let now = 1_700_000_000u64;
+        let mut beacon = LanBeacon::new("K".into(), 51820, Vec::new());
+        assert_eq!(broadcast_payload(&mut beacon, b"psk", now), None);
+
+        let mut beacon = LanBeacon::new("K".into(), 51820, vec!["192.168.1.5".parse().unwrap()]);
+        let unsigned = broadcast_payload(&mut beacon, b"", now).expect("non-empty broadcasts");
+        assert_eq!(beacon.ts, 0, "no PSK: unsigned legacy form");
+        assert!(!unsigned.is_empty());
+
+        let mut beacon = LanBeacon::new("K".into(), 51820, vec!["192.168.1.5".parse().unwrap()]);
+        let signed = broadcast_payload(&mut beacon, b"psk", now).expect("non-empty broadcasts");
+        assert!(
+            beacon.ts == now && !beacon.sig.is_empty(),
+            "signed for the MAC"
+        );
+        let decoded = LanBeacon::decode(&signed).unwrap();
+        assert!(decoded.verify(b"psk", now));
     }
 }

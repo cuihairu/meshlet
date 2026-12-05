@@ -1,11 +1,51 @@
 //! Heartbeat and publish reporting.
 
-use meshlet_domain::{DataplaneEvidence, DirectEndpointReport, DirectLinkStatus};
+use std::net::Ipv4Addr;
+
+use meshlet_domain::{
+    DataplaneEvidence, DirectEndpointReport, DirectLinkStatus, EndpointCandidate, EndpointKind,
+    EndpointLedger, RefreshInput,
+};
 use meshlet_network::DevicePlan;
 
 use crate::agent::direct_report::direct_report_from;
 use crate::agent::evidence::probe_decision;
 use crate::server;
+
+/// NET-STAB-05: absorb one heartbeat's LAN scan into the own-endpoint refresh
+/// ledger. A successful scan only adds or re-stamps entries — an address that
+/// vanished from this scan is *not* removed by that fact (removal is always
+/// TTL's job, [`meshlet_domain::ENDPOINT_TTL_SECS`]); a failed scan is
+/// [`RefreshInput::DiscoveryFailed`] and touches nothing, so a transient
+/// enumeration error never wipes the beacon relay peers still dial.
+/// Non-private addresses never enter the ledger (the beacon advertises the
+/// RFC1918/underlay-private set only, same filter as the startup scan).
+fn feed_endpoint_ledger<E>(
+    ledger: &mut EndpointLedger,
+    scan: &Result<Vec<Ipv4Addr>, E>,
+    listen_port: u16,
+    now_secs: u64,
+) {
+    let candidates = match scan {
+        Err(_) => {
+            ledger.refresh(RefreshInput::DiscoveryFailed, now_secs);
+            return;
+        }
+        Ok(addrs) => addrs
+            .iter()
+            .filter(|ip| meshlet_domain::is_private_ip(**ip))
+            .map(|ip| EndpointCandidate::lan(*ip, listen_port))
+            .collect::<Vec<_>>(),
+    };
+    ledger.refresh(RefreshInput::Observation(candidates), now_secs);
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
 
 impl super::Agent {
     /// Report the heartbeat and return whether it was delivered (a failure only logs; it must not make the dataplane loop back off).
@@ -59,11 +99,39 @@ impl super::Agent {
             .backend
             .underlay_addresses_sync(trusted)
             .unwrap_or_default();
-        direct_report_from(
-            self.resolved_direct_port,
-            self.backend.lan_addresses_sync().unwrap_or_default(),
-            underlay_addrs,
-        )
+        let lan_scan = self.backend.lan_addresses_sync();
+        let lan_addrs = self.refresh_own_endpoints(&lan_scan);
+        direct_report_from(self.resolved_direct_port, lan_addrs, underlay_addrs)
+    }
+
+    /// NET-STAB-05 wiring: feed this scan cycle into the endpoint refresh
+    /// ledger, then hand the ledger's live view to the LAN beacon. The beacon
+    /// stops advertising frozen startup addresses — DHCP/Wi-Fi/NIC and listen
+    /// port changes flow through on the next heartbeat, and stale entries age
+    /// out via [`meshlet_domain::ENDPOINT_TTL_SECS`] (an empty live view
+    /// quiets the beacon instead of selling dead faces). Returns the fresh
+    /// scan result: the report always carries the truth of *this* scan, not
+    /// the TTL-extended ledger view.
+    fn refresh_own_endpoints<E>(&self, scan: &Result<Vec<Ipv4Addr>, E>) -> Vec<Ipv4Addr> {
+        let now = now_secs();
+        let port = self
+            .resolved_direct_port
+            .unwrap_or(self.dataplane.direct_connect.listen_port);
+        let mut ledger = self.endpoint_ledger.borrow_mut();
+        feed_endpoint_ledger(&mut ledger, scan, port, now);
+        if let Some(runtime) = &self.lan_discovery {
+            let live = ledger
+                .live(now)
+                .iter()
+                .filter(|c| c.kind == EndpointKind::Lan)
+                .map(|c| c.ip)
+                .collect::<Vec<_>>();
+            runtime.set_addresses(live);
+        }
+        match scan {
+            Ok(addrs) => addrs.clone(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// §12.3: this device's current direct link statuses per peer (for the heartbeat report and diagnostics export).
@@ -117,5 +185,119 @@ impl super::Agent {
             .filter(|t| *t > 0)
             .max()?;
         chrono::DateTime::from_timestamp(ts, 0).map(|d| d.to_rfc3339())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use meshlet_domain::ENDPOINT_TTL_SECS;
+
+    const T0: u64 = 1_000_000;
+    const PORT: u16 = 51820;
+
+    fn scan(addrs: &[&str]) -> Result<Vec<Ipv4Addr>, String> {
+        Ok(addrs.iter().map(|a| a.parse().unwrap()).collect())
+    }
+
+    fn lan(ip: &str) -> EndpointCandidate {
+        EndpointCandidate::lan(ip.parse().unwrap(), PORT)
+    }
+
+    #[test]
+    fn scan_feeds_ledger_and_new_addresses_are_live_immediately() {
+        let mut ledger = EndpointLedger::new();
+        feed_endpoint_ledger(&mut ledger, &scan(&["192.168.1.20"]), PORT, T0);
+        feed_endpoint_ledger(
+            &mut ledger,
+            &scan(&["192.168.1.20", "192.168.1.21"]),
+            PORT,
+            T0 + 30,
+        );
+        // DHCP handed out .21: advertised on the very next beacon without a restart.
+        assert_eq!(
+            ledger.live(T0 + 30),
+            vec![lan("192.168.1.20"), lan("192.168.1.21")]
+        );
+    }
+
+    #[test]
+    fn failed_scan_keeps_serving_and_never_restamps() {
+        let mut ledger = EndpointLedger::new();
+        feed_endpoint_ledger(&mut ledger, &scan(&["192.168.1.20"]), PORT, T0);
+        for i in 1..4u64 {
+            feed_endpoint_ledger(
+                &mut ledger,
+                &Err("enumerate failed".to_string()),
+                PORT,
+                T0 + i * 100,
+            );
+        }
+        // Inside the TTL the last-known set still serves the beacon.
+        assert_eq!(
+            ledger.live(T0 + ENDPOINT_TTL_SECS - 1),
+            vec![lan("192.168.1.20")]
+        );
+        // Failures never re-stamp: past the TTL with no successful scan, quiet.
+        assert!(ledger.live(T0 + ENDPOINT_TTL_SECS).is_empty());
+    }
+
+    #[test]
+    fn absent_address_survives_by_ttl_not_by_absence() {
+        let mut ledger = EndpointLedger::new();
+        feed_endpoint_ledger(
+            &mut ledger,
+            &scan(&["192.168.1.20", "192.168.1.21"]),
+            PORT,
+            T0,
+        );
+        // The NIC holding .21 disappeared: this scan no longer lists it, yet the
+        // beacon must not drop it on that fact alone.
+        feed_endpoint_ledger(&mut ledger, &scan(&["192.168.1.20"]), PORT, T0 + 30);
+        assert_eq!(
+            ledger.live(T0 + 30),
+            vec![lan("192.168.1.20"), lan("192.168.1.21")]
+        );
+        assert!(ledger
+            .live(T0 + ENDPOINT_TTL_SECS - 1)
+            .contains(&lan("192.168.1.21")));
+        assert!(!ledger
+            .live(T0 + ENDPOINT_TTL_SECS)
+            .contains(&lan("192.168.1.21")));
+    }
+
+    #[test]
+    fn listen_port_change_swaps_candidates_within_one_ttl() {
+        let mut ledger = EndpointLedger::new();
+        feed_endpoint_ledger(&mut ledger, &scan(&["192.168.1.20"]), PORT, T0);
+        // The effective port moved (probe-bind fallback): the new-port entry is
+        // served immediately, the old one lingers only until its own TTL.
+        feed_endpoint_ledger(&mut ledger, &scan(&["192.168.1.20"]), 52931, T0 + 60);
+        let live = ledger.live(T0 + 60);
+        assert!(live.contains(&EndpointCandidate::lan(
+            "192.168.1.20".parse().unwrap(),
+            52931
+        )));
+        assert!(live.contains(&lan("192.168.1.20")));
+        assert_eq!(ledger.expire(T0 + ENDPOINT_TTL_SECS), 1);
+        assert_eq!(
+            ledger.live(T0 + ENDPOINT_TTL_SECS),
+            vec![EndpointCandidate::lan(
+                "192.168.1.20".parse().unwrap(),
+                52931
+            )]
+        );
+    }
+
+    #[test]
+    fn non_private_addresses_never_enter_the_ledger() {
+        let mut ledger = EndpointLedger::new();
+        feed_endpoint_ledger(
+            &mut ledger,
+            &scan(&["127.0.0.1", "8.8.8.8", "192.168.1.20"]),
+            PORT,
+            T0,
+        );
+        assert_eq!(ledger.live(T0), vec![lan("192.168.1.20")]);
     }
 }
