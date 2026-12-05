@@ -4,5 +4,7 @@
 mod common;
 #[path = "agent_reconcile/direct_connect.rs"]
 mod direct_connect;
+#[path = "agent_reconcile/netstab06_arbitration.rs"]
+mod netstab06_arbitration;
 #[path = "agent_reconcile/plan_replay.rs"]
 mod plan_replay;
