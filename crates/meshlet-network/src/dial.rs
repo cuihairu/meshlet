@@ -257,7 +257,8 @@ pub struct DecisionEvent {
     pub public_key: String,
     /// The peer's name (the display name read from the candidate list).
     pub peer_name: String,
-    /// The action: `promote` / `demote` / `hold_relay` / `probe` / `defer`.
+    /// The action: `promote` / `demote` / `hold_relay` / `probe` / `defer` /
+    /// `shadow` (NET-STAB-04 policy rehearsal; log-only, `from_mode` = `to_mode`).
     pub action: String,
     /// The mode before the verdict (`p2p_direct` / `direct_pending` / `hub_relay`).
     pub from_mode: String,

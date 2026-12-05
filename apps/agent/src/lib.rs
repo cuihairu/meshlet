@@ -31,6 +31,7 @@ pub mod lan_discovery;
 pub mod local_ipc;
 pub mod mcp;
 pub mod net_event;
+pub mod path_policy;
 pub mod probe;
 pub mod reconcile;
 pub mod relay_quality;

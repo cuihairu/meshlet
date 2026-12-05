@@ -5,8 +5,11 @@ use std::net::Ipv4Addr;
 use std::path::Path;
 use std::time::Instant;
 
-use meshlet_domain::PeerLinkState;
-use meshlet_domain::DIRECT_PROBE_INTERVAL_SECS;
+use crate::path_policy;
+use meshlet_domain::{
+    PathKind, PeerLinkState, ProbeEvidence, QualityWindow, TrafficEvidence,
+    DIRECT_PROBE_INTERVAL_SECS,
+};
 use meshlet_network::dial::{self, DirectDialRequest, DirectDialResult};
 use meshlet_network::{DevicePlan, NetworkDiagnostics};
 
@@ -45,6 +48,7 @@ impl super::Agent {
             // (probe thread no-ops next round; roaming evidence dropped, rebuilt from the server view once re-enabled).
             self.probe.update_candidates(&[]);
             self.relay_quality.retain(&[]);
+            self.path_policies.retain(&[]);
             self.candidates = crate::candidates::CandidateTable::new();
             let updates = self.direct.demote_all();
             if !updates.is_empty() {
@@ -355,6 +359,21 @@ impl super::Agent {
         // R-DIAG-2: refresh readings (wg endpoint/handshake/traffic) for peers in the direct state +
         // measured direct-path RTT — refreshed even when this cycle takes no action, for heartbeat and console/CLI display.
         self.enrich_direct_peers(net.as_ref(), now_secs);
+        // NET-STAB-04: shadow round of the domain direct/relay switching policy —
+        // per-peer PathSwitchPolicy fed with this round's real evidence; the
+        // decision goes to the decision journal (action `shadow`) and nothing
+        // else. Zero new switch sources: an executor-caused flip surfaces as a
+        // resync in the same line.
+        self.record_shadow_policy_rounds(
+            &effective,
+            &live_keys,
+            &handshake_ages,
+            &probe_evidence,
+            &current_paths,
+            &degraded,
+            &correlation_id,
+            now_secs,
+        );
         // SEL-002: hysteresis switching. For a peer with an established direct link, if another
         // path in its candidate window is better for N consecutive samples and ≥30% better than the
         // current path, roam via `wg set endpoint` (zero disconnection) and append a switch event
@@ -690,6 +709,135 @@ impl super::Agent {
             };
             if let Err(e) = dial::append_decision_event(state_dir, &event) {
                 tracing::warn!(error = %e, "bypass decision log not written");
+            }
+        }
+    }
+
+    /// NET-STAB-04: one shadow round of the domain [`PathSwitchPolicy`] per
+    /// managed peer, then the decision is appended to the decision journal
+    /// (`agent-decisions.jsonl`, action `shadow`; `from_mode` = `to_mode`, so
+    /// no switch event is ever produced). **Log only** — nothing here touches
+    /// the data plane; the executor's gates stay the only switch sources. The
+    /// per-path evidence mirrors the SLO collector's path rows (see
+    /// [`crate::path_policy`]): while riding relay the direct path has no peer
+    /// entry to read (its readings are `Never`/`NotProbed`/`NoCounters` →
+    /// `Unknown`, and `Unknown` never switches — the log names the gap), while
+    /// a pending peer's recorded endpoint face and handshake ARE real direct
+    /// evidence (the peer entry exists), so the shadow policy can show what it
+    /// would decide about promotion. Write failures are logged only —
+    /// observation is a gain and never disturbs the data-plane loop.
+    #[allow(clippy::too_many_arguments)]
+    fn record_shadow_policy_rounds(
+        &mut self,
+        peers: &[meshlet_domain::PeerEndpoints],
+        live_keys: &[String],
+        handshake_ages: &BTreeMap<String, u64>,
+        probe_evidence: &BTreeMap<String, ProbeEvidence>,
+        current_paths: &BTreeMap<String, meshlet_domain::EndpointCandidate>,
+        degraded: &BTreeMap<String, bool>,
+        correlation_id: &str,
+        now_secs: u64,
+    ) {
+        self.path_policies.retain(live_keys);
+        let windows = self.probe.snapshot();
+        let traffic_evidence = self.direct.traffic_evidences();
+        let control_plane_online = Some(!self.autonomy.borrow().is_offline());
+        let underlay_changed = self.last_net_wake.is_some_and(|at| {
+            at.elapsed() < std::time::Duration::from_secs(meshlet_domain::DIRECT_HEALTH_WINDOW_SECS)
+        });
+        for peer in peers {
+            let Some(status) = self.direct.status_of(&peer.public_key) else {
+                continue;
+            };
+            // Manager reality this round: verified direct links ride direct;
+            // relay AND pending ride the hub route (a pending peer carries no
+            // AllowedIPs until verified — the hub full route still carries it).
+            let (state_str, actual) = match status.state {
+                PeerLinkState::Direct => ("direct", PathKind::Direct),
+                PeerLinkState::DirectPending { .. } => ("direct_pending", PathKind::Relay),
+                PeerLinkState::Relay => ("relay", PathKind::Relay),
+            };
+            let peer_name = status.peer_name.clone();
+            let endpoint = status.endpoint.clone();
+            // The direct path's issued face: the active endpoint for verified
+            // links (same scope as SEL-003), the recorded pending endpoint for
+            // pending links (its peer entry exists and that face is probed);
+            // none for relay — no peer entry to read, and picking a face is
+            // the executor's promotion decision, not the shadow's.
+            let face = match status.state {
+                PeerLinkState::Direct => current_paths.get(&peer.public_key).copied(),
+                PeerLinkState::DirectPending { .. } => {
+                    parse_endpoint_candidate_with_trust(&status.endpoint, &self.trusted_underlays)
+                }
+                PeerLinkState::Relay => None,
+            };
+            let handshake_age_secs = handshake_ages.get(&peer.public_key).copied();
+            let degraded = degraded.get(&peer.public_key).copied().unwrap_or(false);
+            // Active-path probe evidence (verified links), else the issued
+            // face's window (pending links); a missing/empty window stays
+            // NotProbed — never a fabricated reading.
+            let probe = match (probe_evidence.get(&peer.public_key), face) {
+                (Some(evidence), _) => *evidence,
+                (None, Some(face)) => match windows.get(&(peer.public_key.clone(), face)) {
+                    Some(w) if !w.samples().is_empty() => ProbeEvidence::Window {
+                        loss_rate: w.loss_rate(),
+                        samples: w.samples().len() as u32,
+                    },
+                    _ => ProbeEvidence::NotProbed,
+                },
+                (None, None) => ProbeEvidence::NotProbed,
+            };
+            let direct = path_policy::direct_evaluation(
+                state_str,
+                handshake_age_secs,
+                probe,
+                traffic_evidence
+                    .get(&peer.public_key)
+                    .copied()
+                    .unwrap_or(TrafficEvidence::NoCounters),
+                face.and_then(|face| windows.get(&(peer.public_key.clone(), face)))
+                    .map(path_policy::quality_window)
+                    .unwrap_or_else(QualityWindow::none),
+                control_plane_online,
+                underlay_changed,
+            );
+            let relay = path_policy::relay_evaluation(
+                actual == PathKind::Relay,
+                self.relay_quality.window(&peer.public_key),
+                control_plane_online,
+                underlay_changed,
+            );
+            let shadow =
+                self.path_policies
+                    .evaluate(&peer.public_key, actual, &direct, &relay, now_secs);
+            let mut reason = format!(
+                "shadow policy: {} ({})",
+                shadow.decision.action.as_str(),
+                shadow.decision.reason
+            );
+            if shadow.resynced {
+                reason = format!(
+                    "policy resynced to {} after an external flip; {reason}",
+                    actual.as_str()
+                );
+            }
+            let event = dial::DecisionEvent {
+                ts: dial::rfc3339_now(),
+                public_key: peer.public_key.clone(),
+                peer_name,
+                action: "shadow".into(),
+                from_mode: state_str.into(),
+                to_mode: state_str.into(),
+                reason,
+                handshake_age_secs,
+                degraded,
+                endpoint,
+                probe_window: face
+                    .and_then(|face| self.probe.window_summary(&peer.public_key, face)),
+                correlation_id: Some(correlation_id.to_string()),
+            };
+            if let Err(e) = dial::append_decision_event(Path::new(&self.state_dir), &event) {
+                tracing::warn!(error = %e, "shadow policy decision not logged");
             }
         }
     }

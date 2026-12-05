@@ -210,6 +210,10 @@ pub struct Agent {
     /// NET-STAB-04: per-peer sliding windows of measured relay-path outcomes
     /// (the overlay VIP ping rides the active path = relay while relaying).
     relay_quality: crate::relay_quality::RelayQualityWindows,
+    /// NET-STAB-04: per-peer shadow home of the domain switching policy —
+    /// advanced once per direct reconcile round, decisions logged only
+    /// (zero new switch sources; executor flips resync it).
+    path_policies: crate::path_policy::ShadowPathPolicies,
     /// Plan A LAN neighbour discovery runtime (`None` when disabled or socket
     /// bind failed): broadcasts our direct face on the LAN and caches beacons
     /// from neighbours. Beacons only enrich peers already authorized by the hub.
@@ -481,6 +485,7 @@ impl Agent {
             last_direct_probe: None,
             direct_rtt,
             relay_quality,
+            path_policies: crate::path_policy::ShadowPathPolicies::new(),
             lan_discovery,
             endpoint_ledger,
             autonomy: std::cell::RefCell::new(meshlet_domain::AutonomyLedger::new()),
