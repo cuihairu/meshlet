@@ -24,6 +24,7 @@
 mod allowed_ips;
 mod endpoint;
 mod link;
+mod nat;
 mod report;
 
 #[cfg(test)]
@@ -39,6 +40,9 @@ pub use link::{
     PeerLinkAction, PeerLinkState, ProbeResult, DIRECT_HEALTH_WINDOW_SECS,
     DIRECT_PERSISTENT_KEEPALIVE_SECS, DIRECT_PROBE_INTERVAL_SECS, DIRECT_PROMOTE_FRESH_SECS,
     MAX_PROMOTE_ATTEMPTS,
+};
+pub use nat::{
+    punch_suitability, NatMappingBehavior, PunchSuitability, StunFailure, StunProbeOutcome,
 };
 pub use report::{
     endpoint_candidates, peer_endpoints_for, public_candidate, DeviceDirectState,

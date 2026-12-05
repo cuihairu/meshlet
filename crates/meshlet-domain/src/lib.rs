@@ -52,9 +52,10 @@ pub use ipam::{Ipam, IpamError};
 pub use p2p::{
     classify_probe, classify_promote_probe, decide_direct_path, decide_direct_path_with_trust,
     direct_peer_allowed_ips, endpoint_candidates, is_lan_reachable, is_private_ip,
-    is_trusted_underlay, on_probe, peer_endpoints_for, DeviceDirectState, DirectCandidateStatus,
-    DirectDecision, DirectEndpointReport, DirectLinkStatus, DirectPeerError, EndpointCandidate,
-    EndpointKind, PeerEndpoints, PeerLinkAction, PeerLinkState, ProbeResult,
+    is_trusted_underlay, on_probe, peer_endpoints_for, punch_suitability, DeviceDirectState,
+    DirectCandidateStatus, DirectDecision, DirectEndpointReport, DirectLinkStatus, DirectPeerError,
+    EndpointCandidate, EndpointKind, NatMappingBehavior, PeerEndpoints, PeerLinkAction,
+    PeerLinkState, ProbeResult, PunchSuitability, StunFailure, StunProbeOutcome,
     DIRECT_HEALTH_WINDOW_SECS, DIRECT_PERSISTENT_KEEPALIVE_SECS, DIRECT_PROBE_INTERVAL_SECS,
     DIRECT_PROMOTE_FRESH_SECS, MAX_PROMOTE_ATTEMPTS,
 };
