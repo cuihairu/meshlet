@@ -368,6 +368,18 @@ impl DirectManager {
             .collect()
     }
 
+    /// NET-STAB-04: overlay VIPs of **all** managed peers regardless of link
+    /// state. Relay-state peers stay in the RTT candidate set so the
+    /// background ping keeps measuring the path they actually ride — the
+    /// overlay reading is the relay path's quality while relaying (no
+    /// per-spoke wg peer entry exists to read counters from).
+    pub fn managed_vips(&self) -> Vec<(String, Ipv4Addr)> {
+        self.peers
+            .iter()
+            .map(|(key, peer)| (key.clone(), peer.virtual_ipv4))
+            .collect()
+    }
+
     /// Record the established direct endpoint (called by the executor after a
     /// successful Promote and on kernel-reading refreshes; §12.3 status
     /// report and console/CLI display). No-op when the peer is unmanaged or

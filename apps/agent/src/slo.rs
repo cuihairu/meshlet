@@ -23,8 +23,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use meshlet_domain::{
-    arbitrate_path_health, DirectLinkStatus, EndpointCandidate, HandshakeEvidence, PathSignals,
-    ProbeEvidence, TrafficEvidence,
+    arbitrate_path_health, score_path, DirectLinkStatus, EndpointCandidate, HandshakeEvidence,
+    PathEvaluation, PathSignals, ProbeEvidence, QualityWindow, TrafficEvidence,
 };
 use meshlet_network::dial::SwitchEvent;
 use meshlet_network::probe::{ProbeTarget, ProbeWindow};
@@ -367,6 +367,21 @@ pub struct PathQuality {
     /// The evidence behind that verdict (traffic/handshake/probe observations;
     /// missing-signal lists for unknown, converging-failure evidence for down).
     pub verdict_reason: Option<String>,
+    /// NET-STAB-04: relay-path window median RTT (ms). Relay-mode rows only —
+    /// the window accumulates while the peer rides the relay (the overlay VIP
+    /// ping rides the active path), so a relay-mode row's window is fresh by
+    /// construction; other modes carry no relay reading (a stale direct-era
+    /// window is not a live measurement). `None` = no measured relay window.
+    pub relay_rtt_ms: Option<u64>,
+    /// Relay-path window loss (percent, one decimal); relay-mode rows only.
+    pub relay_loss_pct: Option<f64>,
+    /// Relay-path window jitter (ms, one decimal); relay-mode rows only.
+    pub relay_jitter_ms: Option<f64>,
+    /// NET-STAB-04: the unified quality score of the path this row actually
+    /// rides (`score_path`: `rtt * (1 + loss * 4) + jitter`, lower is better).
+    /// Direct/direct_pending rows score the active-path probe window; relay
+    /// rows score the relay window. `None` = no comparable reading.
+    pub effective_ms: Option<f64>,
 }
 
 /// Switch statistics from the switch-event log (bounded file; the roll drops the oldest
@@ -531,6 +546,10 @@ pub struct SloInput<'a> {
     /// NET-STAB-06: the underlay changed recently (route/NIC event). Context
     /// only in the arbitration.
     pub underlay_changed: bool,
+    /// NET-STAB-04: measured relay-path windows keyed by public key (the
+    /// overlay VIP ping rides the active path = relay while relaying; recording
+    /// happens only in Relay state and only for measured outcomes).
+    pub relay_windows: &'a BTreeMap<String, ProbeWindow>,
     /// The applied ledger (`None` = unreadable/absent: reported honestly, not guessed).
     pub applied: Option<&'a AgentState>,
 }
@@ -635,6 +654,47 @@ fn collect_paths(input: &SloInput) -> Vec<PathQuality> {
                 ),
                 _ => (None, None, None),
             };
+            // NET-STAB-04: the relay path's measured window. The window only
+            // accumulates while the peer rides the relay, so a relay-mode
+            // row's window is fresh by construction; other modes show no
+            // relay reading (a stale direct-era window is not a live
+            // measurement).
+            let relay_window = if link.link_state == "relay" {
+                input.relay_windows.get(&link.public_key)
+            } else {
+                None
+            };
+            let (relay_rtt_ms, relay_loss_pct, relay_jitter_ms) = match relay_window {
+                Some(w) if !w.is_empty() => (
+                    w.rtt_ms(),
+                    Some(round1(w.loss_rate() * 100.0)),
+                    w.jitter_ms().map(round1),
+                ),
+                _ => (None, None, None),
+            };
+            // NET-STAB-04: the unified quality score over the path this row
+            // actually rides — the active-path probe window for direct faces,
+            // the relay window for relay rows (no SEL-001 candidate faces are
+            // recorded in relay state, so the probe window is absent there).
+            let scored = if link.link_state == "relay" {
+                relay_window
+            } else {
+                window
+            };
+            let quality = match scored {
+                Some(w) if !w.is_empty() => QualityWindow {
+                    rtt_median_ms: w.rtt_ms().map(|ms| ms as f64),
+                    jitter_ms: w.jitter_ms(),
+                    loss_rate: w.loss_rate(),
+                    samples: w.samples().len() as u32,
+                },
+                _ => QualityWindow::none(),
+            };
+            let effective_ms = score_path(&PathEvaluation {
+                signals: PathSignals::quiet(),
+                quality,
+            })
+            .map(|score| round1(score.effective_ms));
             // NET-STAB-06: the multi-signal verdict for this peer's direct
             // path. Relay links have no direct path to arbitrate — the fields
             // stay absent rather than carrying a fabricated label.
@@ -682,6 +742,10 @@ fn collect_paths(input: &SloInput) -> Vec<PathQuality> {
                 tx_bytes: link.tx_bytes,
                 verdict,
                 verdict_reason,
+                relay_rtt_ms,
+                relay_loss_pct,
+                relay_jitter_ms,
+                effective_ms,
             }
         })
         .collect()
@@ -817,6 +881,7 @@ mod tests {
         backoff: Vec<BackoffPeerView>,
         streaks: BTreeMap<String, usize>,
         traffic: BTreeMap<String, TrafficEvidence>,
+        relay_windows: BTreeMap<String, ProbeWindow>,
     }
 
     impl TestViews {
@@ -825,6 +890,7 @@ mod tests {
         fn with_gating() -> Self {
             Self {
                 traffic: BTreeMap::new(),
+                relay_windows: BTreeMap::new(),
                 backoff: vec![BackoffPeerView {
                     public_key: "peer-c".into(),
                     demotes: 2,
@@ -871,6 +937,7 @@ mod tests {
             traffic,
             control_plane_online: None,
             underlay_changed: false,
+            relay_windows: &views.relay_windows,
             applied,
         }
     }
@@ -963,6 +1030,65 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("no probe window"));
+    }
+
+    #[test]
+    fn snapshot_scores_the_measured_path() {
+        // A direct peer with an active-path probe window: the unified score
+        // derives from that window (rtt * (1 + loss*4) + jitter).
+        let direct = link("peer-a", "direct");
+        let mut faces = BTreeMap::new();
+        faces.insert("peer-a".to_string(), lan_face("192.168.1.50"));
+        let mut windows = BTreeMap::new();
+        windows.insert(
+            ("peer-a".to_string(), lan_face("192.168.1.50")),
+            window(&[ProbeSample::Rtt(10), ProbeSample::Rtt(30)]),
+        );
+        // A relay peer with a measured relay window (overlay VIP ping rides
+        // the active path = relay), plus a relay peer with no window yet.
+        let relay = link("peer-z", "relay");
+        let unmeasured = link("peer-q", "relay");
+        let mut views = TestViews::default();
+        views.relay_windows.insert(
+            "peer-z".to_string(),
+            window(&[
+                ProbeSample::Rtt(10),
+                ProbeSample::Rtt(30),
+                ProbeSample::Lost,
+            ]),
+        );
+        let links = vec![direct, relay, unmeasured];
+        let events = Vec::new();
+        let counters = counters();
+        let snap = collect_snapshot(&input(
+            &links, &faces, &windows, &events, &counters, None, &views,
+        ));
+        let paths = &snap.paths;
+
+        // Direct row: score over the active-path window — median 20, loss 0,
+        // jitter |10-30| = 20 → 20 * 1.0 + 20 = 40. No relay reading (the
+        // window only accumulates while relaying).
+        let direct = paths.iter().find(|p| p.public_key == "peer-a").unwrap();
+        assert_eq!(direct.probe_rtt_ms, Some(20));
+        assert_eq!(direct.effective_ms, Some(40.0));
+        assert_eq!(direct.relay_rtt_ms, None);
+        assert_eq!(direct.relay_loss_pct, None);
+
+        // Relay row: score over the relay window — median 20, loss 1/3,
+        // jitter |10-30| / 1 = 20 → 20 * (1 + (1/3)*4) + 20 = 66.7.
+        let relay_row = paths.iter().find(|p| p.public_key == "peer-z").unwrap();
+        assert_eq!(relay_row.relay_rtt_ms, Some(20));
+        assert!((relay_row.relay_loss_pct.unwrap() - 33.3).abs() < 0.05);
+        assert_eq!(relay_row.relay_jitter_ms, Some(20.0));
+        assert!((relay_row.effective_ms.unwrap() - 66.7).abs() < 0.05);
+        // The SEL-001 window is absent in relay state (no candidate faces).
+        assert_eq!(relay_row.probe_rtt_ms, None);
+
+        // An unmeasured relay peer stays honest: no fabricated zeros.
+        let unmeasured_row = paths.iter().find(|p| p.public_key == "peer-q").unwrap();
+        assert_eq!(unmeasured_row.relay_rtt_ms, None);
+        assert_eq!(unmeasured_row.relay_loss_pct, None);
+        assert_eq!(unmeasured_row.effective_ms, None);
     }
 
     #[test]

@@ -207,6 +207,9 @@ pub struct Agent {
     /// R-DIAG-2 direct-RTT background runtime: pings direct peers on its own
     /// thread (does not block the tick).
     direct_rtt: crate::direct_rtt::DirectRttRuntime,
+    /// NET-STAB-04: per-peer sliding windows of measured relay-path outcomes
+    /// (the overlay VIP ping rides the active path = relay while relaying).
+    relay_quality: crate::relay_quality::RelayQualityWindows,
     /// Plan A LAN neighbour discovery runtime (`None` when disabled or socket
     /// bind failed): broadcasts our direct face on the LAN and caches beacons
     /// from neighbours. Beacons only enrich peers already authorized by the hub.
@@ -390,6 +393,10 @@ impl Agent {
         // config), so `ping_rtt_ms` inside the worker thread does not drag on
         // the main loop.
         let direct_rtt = crate::direct_rtt::DirectRttRuntime::start(backend.clone());
+        // NET-STAB-04: relay-path quality windows share the probe window
+        // capacity (the last N measured outcomes per peer).
+        let relay_quality =
+            crate::relay_quality::RelayQualityWindows::new(config.dataplane.probe.window);
         // Plan B: operator-trusted underlay CIDRs (e.g. a ZeroTier network) are
         // eligible direct faces. Extract before `config.dataplane` is moved below.
         let trusted_underlays = config.dataplane.direct_connect.trusted_underlays.clone();
@@ -473,6 +480,7 @@ impl Agent {
             direct_port_blocked: false,
             last_direct_probe: None,
             direct_rtt,
+            relay_quality,
             lan_discovery,
             endpoint_ledger,
             autonomy: std::cell::RefCell::new(meshlet_domain::AutonomyLedger::new()),

@@ -46,6 +46,9 @@ impl super::Agent {
             }
         }
         let windows = self.probe.snapshot();
+        // NET-STAB-04: the measured relay-path windows (the overlay VIP ping
+        // rides the active path = relay while relaying).
+        let relay_windows = self.relay_quality.windows();
         let backoff = self.backoff.snapshot(now_ms);
         let recovery_streaks = self.recovery.streaks().clone();
         let events = dial::load_switch_events(Path::new(&self.state_dir));
@@ -92,6 +95,7 @@ impl super::Agent {
             traffic: &traffic,
             control_plane_online,
             underlay_changed,
+            relay_windows,
             applied: applied.as_ref(),
         };
         let snapshot = slo::collect_snapshot(&input);

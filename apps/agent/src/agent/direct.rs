@@ -44,6 +44,7 @@ impl super::Agent {
             // Direct off → nothing to probe: clear the probe candidate cache and candidate table
             // (probe thread no-ops next round; roaming evidence dropped, rebuilt from the server view once re-enabled).
             self.probe.update_candidates(&[]);
+            self.relay_quality.retain(&[]);
             self.candidates = crate::candidates::CandidateTable::new();
             let updates = self.direct.demote_all();
             if !updates.is_empty() {
@@ -298,6 +299,8 @@ impl super::Agent {
         let live_keys: Vec<String> = wanted.iter().map(|p| p.public_key.clone()).collect();
         self.recovery.retain(&live_keys);
         self.backoff.retain(&live_keys);
+        // NET-STAB-04: relay quality windows only track managed peers.
+        self.relay_quality.retain(&live_keys);
         // NET-STAB-06: per-path multi-signal evidence. The probe half mirrors
         // the degraded map's active-path scope; the control-plane half comes
         // from the autonomy ledger (context only, never a verdict input) and
@@ -408,8 +411,12 @@ impl super::Agent {
     ///
     /// Read failures are logged only — the display data source is "last known state", never letting
     /// diagnostics disturb the data plane; each record_* no-ops once the peer is no longer managed (demoted this cycle).
+    ///
+    /// NET-STAB-04: relay-state peers keep their overlay VIP in the RTT
+    /// candidate set (the ping rides the active path = relay while relaying),
+    /// and each measured outcome lands in their relay quality window.
     fn enrich_direct_peers(&mut self, net: Option<&NetworkDiagnostics>, now_secs: u64) {
-        let candidates = self.direct.direct_candidates();
+        let candidates = self.direct.managed_vips();
         if candidates.is_empty() {
             // No direct peers: clear the RTT candidates (the background thread no-ops next round).
             self.direct_rtt.update_candidates(Vec::new());
@@ -450,6 +457,20 @@ impl super::Agent {
                 .copied()
                 .unwrap_or_else(RttProbe::unknown);
             let _ = vip;
+            if self
+                .direct
+                .status_of(&public_key)
+                .is_some_and(|peer| peer.state == PeerLinkState::Relay)
+            {
+                // The overlay reading rides the active path — in Relay state
+                // that IS the relay path, so the measured outcome feeds the
+                // relay quality window (unprobed rounds record nothing). The
+                // direct-only faces below would all be no-ops / empty here:
+                // no wg peer entry exists to read endpoint/handshake/counters
+                // from (the spoke's peer was removed on demote).
+                self.relay_quality.record_probe(&public_key, probe);
+                continue;
+            }
             self.direct.record_peer_status(
                 &public_key,
                 probe.rtt_ms,

@@ -519,3 +519,78 @@ fn silent_path_demote_proceeds_with_arbitration_evidence() {
         demoted.reason
     );
 }
+
+#[test]
+fn managed_vips_cover_relay_peers_direct_candidates_do_not() {
+    let mut manager = DirectManager::new();
+    let wanted = vec![peer("peer-a", "10.240.0.3", &[lan("192.168.1.50", 51821)])];
+    // Two cycles: Relay -> DirectPending -> Direct (one step per cycle).
+    for _ in 0..2 {
+        manager.apply_plan(
+            &wanted,
+            &[cidr(HOME)],
+            cidr(OVERLAY),
+            "10.240.0.2".parse().unwrap(),
+            &BTreeMap::from([("peer-a".to_string(), 5u64)]),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &PathHealthContext::inert(),
+        );
+    }
+    assert_eq!(
+        manager.direct_candidates(),
+        vec![(
+            "peer-a".to_string(),
+            "10.240.0.3".parse::<std::net::Ipv4Addr>().unwrap()
+        )]
+    );
+
+    // A silent path demotes (handshake dead, probe dead, traffic frozen) —
+    // the peer stays managed in the Relay state with its VIP kept.
+    manager.record_peer_status("peer-a", None, None, Some(1), 100, 100);
+    manager.record_peer_status("peer-a", None, None, Some(1), 100, 100);
+    let stale = BTreeMap::from([(
+        "peer-a".to_string(),
+        meshlet_domain::DIRECT_HEALTH_WINDOW_SECS + 120,
+    )]);
+    let probe = BTreeMap::from([(
+        "peer-a".to_string(),
+        ProbeEvidence::Window {
+            loss_rate: 1.0,
+            samples: 12,
+        },
+    )]);
+    let traffic = manager.traffic_evidences();
+    let health = PathHealthContext {
+        probe: &probe,
+        traffic: &traffic,
+        control_plane_online: None,
+        underlay_changed: false,
+    };
+    manager.apply_plan(
+        &wanted,
+        &[cidr(HOME)],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &stale,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &health,
+    );
+    assert_eq!(
+        manager.status_of("peer-a").map(|peer| peer.state),
+        Some(PeerLinkState::Relay)
+    );
+
+    // NET-STAB-04: the RTT candidate set must keep covering the relayed peer
+    // (the overlay ping is the only relay-path measurement there is).
+    assert!(manager.direct_candidates().is_empty());
+    assert_eq!(
+        manager.managed_vips(),
+        vec![("peer-a".to_string(), "10.240.0.3".parse().unwrap())]
+    );
+}

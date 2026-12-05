@@ -33,6 +33,7 @@ pub mod mcp;
 pub mod net_event;
 pub mod probe;
 pub mod reconcile;
+pub mod relay_quality;
 pub mod runner;
 pub mod self_update;
 pub mod server;
