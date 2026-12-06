@@ -526,9 +526,7 @@ impl Agent {
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         let egress: Option<crate::egress::EgressManager> = {
             if !config.dataplane.egress.active_backup.is_empty() {
-                tracing::warn!(
-                    "dataplane.egress.active_backup is Linux/Windows-only; ignoring"
-                );
+                tracing::warn!("dataplane.egress.active_backup is Linux/Windows-only; ignoring");
             }
             None
         };

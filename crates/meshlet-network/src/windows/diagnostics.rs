@@ -5,8 +5,8 @@ use super::parsing::{
 use crate::windows_console::NoWindowCommand;
 use crate::{NetworkDiagnostics, NetworkError, WgPeerDiagnostic};
 use meshlet_netdriver::{
-    classify_media, detect_tunnels, parse_wifi_interfaces, InterfaceErrorCounters,
-    InterfaceMedia, LinkDiagnostics,
+    classify_media, detect_tunnels, parse_wifi_interfaces, InterfaceErrorCounters, InterfaceMedia,
+    LinkDiagnostics,
 };
 use std::net::Ipv4Addr;
 

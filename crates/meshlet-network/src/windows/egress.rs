@@ -484,9 +484,7 @@ impl super::backend::WindowsNetworkBackend {
             .no_window()
             .output()
             .ok()?;
-        crate::windows_probe::parse_ping_rtt_ms(&crate::windows_console::decode_output(
-            &out.stdout,
-        ))
+        crate::windows_probe::parse_ping_rtt_ms(&crate::windows_console::decode_output(&out.stdout))
     }
 }
 
@@ -557,7 +555,11 @@ mod tests {
     fn plan_rejects_virtual_overlay_in_order() {
         let outlets = vec![
             wifi_outlet("WLAN 7", Some("192.168.88.1"), 35),
-            virtual_outlet("ZeroTier One [db64858fedb29f06]", Some("25.255.255.254"), 10034),
+            virtual_outlet(
+                "ZeroTier One [db64858fedb29f06]",
+                Some("25.255.255.254"),
+                10034,
+            ),
         ];
         let metrics = vec![
             ("WLAN 7".to_string(), 25),
@@ -566,7 +568,10 @@ mod tests {
         let err = plan_interface_metrics(
             &outlets,
             &metrics,
-            &["WLAN 7".to_string(), "ZeroTier One [db64858fedb29f06]".to_string()],
+            &[
+                "WLAN 7".to_string(),
+                "ZeroTier One [db64858fedb29f06]".to_string(),
+            ],
         )
         .unwrap_err();
         // The overlay rides on the Wi-Fi uplink: failing the Wi-Fi fails the
@@ -580,14 +585,17 @@ mod tests {
     fn plan_leaves_unnamed_virtual_metrics_untouched() {
         let outlets = vec![
             wifi_outlet("WLAN 7", Some("192.168.88.1"), 35),
-            virtual_outlet("ZeroTier One [db64858fedb29f06]", Some("25.255.255.254"), 10034),
+            virtual_outlet(
+                "ZeroTier One [db64858fedb29f06]",
+                Some("25.255.255.254"),
+                10034,
+            ),
         ];
         let metrics = vec![
             ("WLAN 7".to_string(), 25),
             ("ZeroTier One [db64858fedb29f06]".to_string(), 9999),
         ];
-        let deltas =
-            plan_interface_metrics(&outlets, &metrics, &["WLAN 7".to_string()]).unwrap();
+        let deltas = plan_interface_metrics(&outlets, &metrics, &["WLAN 7".to_string()]).unwrap();
         // WLAN 7 moves to 100; the overlay's own metric is never touched.
         assert_eq!(deltas, vec![("WLAN 7".to_string(), 100)]);
     }
@@ -599,9 +607,11 @@ mod tests {
             outlet("stray", Some("172.16.0.1"), 4000),
         ];
         let if_metrics = vec![("wan".to_string(), 25), ("stray".to_string(), 9999)];
-        let deltas =
-            plan_interface_metrics(&outlets, &if_metrics, &["wan".to_string()]).unwrap();
-        assert_eq!(deltas, vec![("wan".to_string(), 100), ("stray".to_string(), 1000)]);
+        let deltas = plan_interface_metrics(&outlets, &if_metrics, &["wan".to_string()]).unwrap();
+        assert_eq!(
+            deltas,
+            vec![("wan".to_string(), 100), ("stray".to_string(), 1000)]
+        );
     }
 
     #[test]
@@ -616,7 +626,10 @@ mod tests {
         )
         .is_err());
         let err = plan_interface_metrics(&outlets, &metrics, &["lte".to_string()]).unwrap_err();
-        assert!(format!("{err}").contains("no kernel default route"), "{err}");
+        assert!(
+            format!("{err}").contains("no kernel default route"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -625,10 +638,7 @@ mod tests {
         let err = plan_interface_metrics(&outlets, &[], &["wan".to_string()]).unwrap_err();
         // An ordered uplink whose interface metrics cannot be read cannot be
         // re-weighted: named failure, kernel untouched.
-        assert!(
-            format!("{err}").contains("cannot be read"),
-            "{err}"
-        );
+        assert!(format!("{err}").contains("cannot be read"), "{err}");
     }
 
     #[test]
@@ -674,9 +684,21 @@ mod tests {
     #[test]
     fn outlets_sort_by_metric_and_classify_gateways() {
         let routes = vec![
-            DefaultRoute { via: "0.0.0.0".into(), interface: "onlink".into(), metric: 10 },
-            DefaultRoute { via: "25.255.255.254".into(), interface: "ZeroTier".into(), metric: 10034 },
-            DefaultRoute { via: "192.168.88.1".into(), interface: "WLAN 7".into(), metric: 35 },
+            DefaultRoute {
+                via: "0.0.0.0".into(),
+                interface: "onlink".into(),
+                metric: 10,
+            },
+            DefaultRoute {
+                via: "25.255.255.254".into(),
+                interface: "ZeroTier".into(),
+                metric: 10034,
+            },
+            DefaultRoute {
+                via: "192.168.88.1".into(),
+                interface: "WLAN 7".into(),
+                metric: 35,
+            },
         ];
         let outlets = outlets_from_default_routes(&routes, &[]);
         assert_eq!(outlets.len(), 3);
@@ -684,23 +706,29 @@ mod tests {
         assert_eq!(outlets[0].interface, "onlink");
         assert_eq!(outlets[0].gateway, None, "0.0.0.0 is an on-link default");
         assert_eq!(outlets[1].interface, "WLAN 7");
-        assert_eq!(
-            outlets[1].gateway,
-            Some("192.168.88.1".parse().unwrap())
-        );
+        assert_eq!(outlets[1].gateway, Some("192.168.88.1".parse().unwrap()));
         assert_eq!(outlets[2].interface, "ZeroTier");
-        assert_eq!(
-            outlets[2].gateway,
-            Some("25.255.255.254".parse().unwrap())
-        );
+        assert_eq!(outlets[2].gateway, Some("25.255.255.254".parse().unwrap()));
     }
 
     #[test]
     fn outlets_join_physical_media_with_name_fallback() {
         let routes = vec![
-            DefaultRoute { via: "192.168.88.1".into(), interface: "WLAN 7".into(), metric: 100 },
-            DefaultRoute { via: "192.168.1.1".into(), interface: "以太网".into(), metric: 200 },
-            DefaultRoute { via: "25.255.255.254".into(), interface: "ZeroTier One [x]".into(), metric: 300 },
+            DefaultRoute {
+                via: "192.168.88.1".into(),
+                interface: "WLAN 7".into(),
+                metric: 100,
+            },
+            DefaultRoute {
+                via: "192.168.1.1".into(),
+                interface: "以太网".into(),
+                metric: 200,
+            },
+            DefaultRoute {
+                via: "25.255.255.254".into(),
+                interface: "ZeroTier One [x]".into(),
+                metric: 300,
+            },
         ];
         // Adapter readings for Wi-Fi and Ethernet; ZeroTier has no row, so
         // the name classifier must catch it (never upgraded to physical).
@@ -719,9 +747,18 @@ mod tests {
         assert_eq!(media_from_physical("Native802.11", "any"), MediaType::Wifi);
         assert_eq!(media_from_physical("802.3", "any"), MediaType::Ethernet);
         // Unspecified/empty: the name classifier decides.
-        assert_eq!(media_from_physical("Unspecified", "ZeroTier One [x]"), MediaType::Virtual);
-        assert_eq!(media_from_physical("", "vEthernet (WSL)"), MediaType::Virtual);
-        assert_eq!(media_from_physical("Unspecified", "WLAN 7"), MediaType::Wifi);
+        assert_eq!(
+            media_from_physical("Unspecified", "ZeroTier One [x]"),
+            MediaType::Virtual
+        );
+        assert_eq!(
+            media_from_physical("", "vEthernet (WSL)"),
+            MediaType::Virtual
+        );
+        assert_eq!(
+            media_from_physical("Unspecified", "WLAN 7"),
+            MediaType::Wifi
+        );
         // An exotic medium is never treated as an independent uplink.
         assert_eq!(media_from_physical("Tunnel", "any"), MediaType::Virtual);
     }
