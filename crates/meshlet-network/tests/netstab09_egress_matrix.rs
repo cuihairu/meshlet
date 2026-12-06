@@ -14,6 +14,17 @@
 //! | active-backup flip | apply `[up2, up1]`                                | metrics re-weighted, `route get` + ping follow up2     |
 //! | partial order      | apply `[up2]` only                                | up2 active, up1 parked at 1000 (never wins by stale metric) |
 //! | failback           | apply `[up1, up2]` again                          | traffic returns to up1                                 |
+//! | WG two-phase       | WG pair through the default; flip; force a rekey  | new handshake completes through the new egress; the freshest-handshake reading advances |
+//!
+//! The WG row is the todo's "WireGuard 两阶段验证" second phase: the route
+//! flip moves the FIB (phase one, proven above); a WireGuard handshake
+//! *after* the flip is the only proof the new egress carries the overlay
+//! (phase two). The tunnel endpoint rides `203.0.113.9` (host loopback), so
+//! the WG UDP flow follows the active default route; the rekey is forced by
+//! removing and re-adding the peer (a live session would otherwise keep
+//! riding its pre-flip keys for up to 3 minutes). Prerequisites extend the
+//! rows above with `wg` (wireguard-tools) and the `wireguard` kernel module;
+//! missing either skips the whole test with `SKIP:` like the other rows.
 //!
 //! The flip is driven through the real `LinuxNetworkBackend` bound to the
 //! netns (`with_netns`), not through shell mocks — the executor's del+add
@@ -35,7 +46,7 @@
 #![cfg(target_os = "linux")]
 
 use std::net::Ipv4Addr;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use meshlet_network::linux::{EgressRoute, LinuxNetworkBackend};
 
@@ -52,6 +63,10 @@ const NS_B: Ipv4Addr = Ipv4Addr::new(10, 199, 9, 2);
 const TRANSIT: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 9);
 /// Endpoint pin: a /32 route over up1 must survive every default re-weight.
 const PINNED: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 10);
+/// WG two-phase row: the host-side tunnel address (inside the WG pair).
+const TUN_HOST: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 1);
+/// WG two-phase row: the netns-side tunnel address.
+const TUN_NS: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 2);
 
 // ---------------------------------------------------------------- process helpers
 
@@ -147,6 +162,28 @@ fn prerequisites() -> Option<()> {
         eprintln!("SKIP: iproute2 / ping unavailable");
         return None;
     }
+    match Command::new("wg").arg("--version").output() {
+        Ok(o) if o.status.success() => {}
+        _ => {
+            assert!(
+                std::env::var_os("MESHLET_REQUIRE_DATAPLANE").is_none(),
+                "required dataplane prerequisite failed"
+            );
+            eprintln!("SKIP: wireguard-tools (wg) unavailable");
+            return None;
+        }
+    }
+    // Already-loaded modules make modprobe error out; accept either signal.
+    if !sudo_ok(&["modprobe", "wireguard"])
+        && !std::path::Path::new("/sys/module/wireguard").exists()
+    {
+        assert!(
+            std::env::var_os("MESHLET_REQUIRE_DATAPLANE").is_none(),
+            "required dataplane prerequisite failed"
+        );
+        eprintln!("SKIP: wireguard kernel module unavailable");
+        return None;
+    }
     Some(())
 }
 
@@ -156,6 +193,9 @@ struct Topology {
     ns: String,
     veth_host_a: String,
     veth_host_b: String,
+    /// Host-side WireGuard link of the two-phase row (created only when the
+    /// WG row runs; deleted unconditionally — absent link deletes are no-ops).
+    wg_host: String,
 }
 
 impl Drop for Topology {
@@ -163,6 +203,7 @@ impl Drop for Topology {
         let _ = sudo(&["ip", "netns", "del", &self.ns]);
         let _ = sudo(&["ip", "link", "del", &self.veth_host_a]);
         let _ = sudo(&["ip", "link", "del", &self.veth_host_b]);
+        let _ = sudo(&["ip", "link", "del", &self.wg_host]);
         // The transit address is ours by convention (TEST-NET-3 never routes);
         // remove it so repeated runs stay clean.
         let _ = sudo(&["ip", "addr", "del", "203.0.113.9/32", "dev", "lo"]);
@@ -267,6 +308,7 @@ fn setup() -> Option<Topology> {
         ns,
         veth_host_a,
         veth_host_b,
+        wg_host: format!("{PREFIX}{pid}w", pid = std::process::id()),
     })
 }
 
@@ -323,6 +365,59 @@ fn pin_route_get_args() -> Vec<String> {
 fn netns_exec_owned(ns: &str, args: &[String]) -> Output {
     let owned: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     netns_exec(ns, &owned)
+}
+
+/// Fresh WireGuard private key (`wg genkey`).
+fn wg_genkey() -> String {
+    let out = Command::new("wg")
+        .arg("genkey")
+        .output()
+        .expect("spawn wg genkey");
+    assert!(out.status.success(), "wg genkey failed");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// Public key derived from a WireGuard private key (stdin, never argv).
+fn wg_pubkey(private: &str) -> String {
+    use std::io::Write;
+    let mut child = Command::new("wg")
+        .arg("pubkey")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn wg pubkey");
+    child
+        .stdin
+        .as_mut()
+        .expect("piped stdin")
+        .write_all(private.as_bytes())
+        .expect("write pubkey stdin");
+    let out = child.wait_with_output().expect("wg pubkey");
+    assert!(out.status.success(), "wg pubkey failed");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// First peer's absolute handshake timestamp (unix secs) from
+/// `wg show <if> latest-handshakes` inside the netns.
+fn latest_handshake_ts(ns: &str, iface: &str) -> u64 {
+    let out = stdout(&netns_exec(ns, &["wg", "show", iface, "latest-handshakes"]));
+    out.lines()
+        .next()
+        .and_then(|line| line.split_whitespace().next_back())
+        .and_then(|ts| ts.parse().ok())
+        .unwrap_or(0)
+}
+
+/// Tunnel ping with handshake-retry headroom: a fresh WireGuard session can
+/// need a retransmission round (the first initiation on a cold pair measured
+/// ~2.7s in one run), so `-c 2 -W 5` — two attempts, five seconds each —
+/// instead of the transit rows' tight `-c 1 -W 3`.
+fn ping_tunnel(ns: &str, what: &str) {
+    let tun = TUN_HOST.to_string();
+    require_ok(
+        &netns_exec(ns, &["ping", "-c", "2", "-W", "5", tun.as_str()]),
+        what,
+    );
 }
 
 // ---------------------------------------------------------------- the matrix
@@ -432,4 +527,142 @@ fn egress_active_backup_matrix() {
     assert_active(&t.ns, "up1");
     ping_transit(&t.ns);
     eprintln!("row failback: up1 active again, transit verified");
+
+    // Row: WireGuard two-phase verification — the tunnel re-keys through the
+    // new egress, and the freshest-handshake reading advances (phase two of
+    // the todo's 切换验证; the flip rows above are phase one).
+    let wg_host = &t.wg_host;
+    let wg_ns = "wg0";
+    let host_port = 21_000 + (std::process::id() % 20_000);
+    let ns_port = host_port + 1;
+    let host_priv = wg_genkey();
+    let host_pub = wg_pubkey(&host_priv);
+    let ns_priv = wg_genkey();
+    let ns_pub = wg_pubkey(&ns_priv);
+    let host = TUN_HOST.to_string();
+    let ns_addr = TUN_NS.to_string();
+
+    // Host-side link (keys travel via process substitution inside bash, never
+    // as a file path — KB #19: `wg set private-key <path>` fails EACCES under
+    // sudo in this sandbox). A missing module/`ip link add` failure skips the
+    // row (a bare `wg` binary without the module is a legitimate layout).
+    let up = sudo(&[
+        "bash",
+        "-c",
+        &format!(
+            "ip link add {wg_host} type wireguard && wg set {wg_host} listen-port {host_port} \
+             private-key <(echo {host_priv}) && ip address add {host}/32 dev {wg_host} && \
+             ip link set {wg_host} up && ip route add {ns_addr}/32 dev {wg_host}"
+        ),
+    ]);
+    if !up.status.success() {
+        assert!(
+            std::env::var_os("MESHLET_REQUIRE_DATAPLANE").is_none(),
+            "required dataplane prerequisite failed: wireguard link add"
+        );
+        eprintln!("SKIP row: wireguard link add failed (module unavailable)");
+        return;
+    }
+    require_ok(
+        &netns_exec(
+            &t.ns,
+            &[
+                "bash",
+                "-c",
+                &format!(
+                    "ip link add {wg_ns} type wireguard && wg set {wg_ns} listen-port {ns_port} \
+                     private-key <(echo {ns_priv}) && ip address add {ns_addr}/32 dev {wg_ns} && \
+                     ip link set {wg_ns} up && ip route add {host}/32 dev {wg_ns}"
+                ),
+            ],
+        ),
+        "netns wg link",
+    );
+    // Peers in separate `wg set` calls (combining them drops the peer), each
+    // endpoint riding the default route: the netns reaches the host over
+    // whichever uplink is active; the host replies over its connected leg.
+    require_ok(
+        &sudo(&[
+            "wg",
+            "set",
+            wg_host,
+            "peer",
+            &ns_pub,
+            "endpoint",
+            &format!("{NS_A}:{ns_port}"),
+            "allowed-ips",
+            &format!("{ns_addr}/32"),
+        ]),
+        "host wg peer",
+    );
+    require_ok(
+        &netns_exec(
+            &t.ns,
+            &[
+                "wg",
+                "set",
+                wg_ns,
+                "peer",
+                &host_pub,
+                "endpoint",
+                &format!("{TRANSIT}:{host_port}"),
+                "allowed-ips",
+                &format!("{host}/32"),
+            ],
+        ),
+        "netns wg peer",
+    );
+
+    // Phase-zero sanity: a handshake completes on the initial (up1) egress.
+    ping_tunnel(&t.ns, "wg tunnel ping (up1 egress)");
+    let ages = backend.handshake_ages_sync().expect("handshake ages read");
+    assert!(
+        !ages.is_empty() && ages.values().all(|age| *age < 30),
+        "fresh handshake on the up1 egress: {ages:?}"
+    );
+    let ts_before_flip = latest_handshake_ts(&t.ns, wg_ns);
+    assert!(ts_before_flip > 0, "handshake recorded pre-flip");
+
+    // Flip to up2 and force a rekey (a live session would ride its pre-flip
+    // keys for up to 3 minutes; remove+re-add the peer to demand a fresh
+    // handshake *now*, through the new egress).
+    backend
+        .apply_active_backup_sync(&["up2".to_string(), "up1".to_string()])
+        .expect("flip for the WG row applies");
+    assert_active(&t.ns, "up2");
+    require_ok(
+        &netns_exec(&t.ns, &["wg", "set", wg_ns, "peer", &host_pub, "remove"]),
+        "wg peer removal (force rekey)",
+    );
+    require_ok(
+        &netns_exec(
+            &t.ns,
+            &[
+                "wg",
+                "set",
+                wg_ns,
+                "peer",
+                &host_pub,
+                "endpoint",
+                &format!("{TRANSIT}:{host_port}"),
+                "allowed-ips",
+                &format!("{host}/32"),
+            ],
+        ),
+        "wg peer re-add",
+    );
+    // The new handshake must complete with up2 as the active egress — this
+    // ping is the end-to-end proof the WG UDP flow followed the new default.
+    ping_tunnel(&t.ns, "wg tunnel ping (up2 egress, fresh session)");
+    let ts_after_flip = latest_handshake_ts(&t.ns, wg_ns);
+    assert!(
+        ts_after_flip > ts_before_flip,
+        "handshake advanced across the flip: {ts_before_flip} -> {ts_after_flip}"
+    );
+    let ages = backend.handshake_ages_sync().expect("handshake ages read");
+    assert!(
+        !ages.is_empty() && ages.values().all(|age| *age < 30),
+        "freshest-handshake reading advances through the new egress: {ages:?}"
+    );
+    eprintln!("row wg two-phase: rekey completed through up2, handshake age advanced");
 }

@@ -326,6 +326,59 @@ pub enum SwitchDecision {
     Switch { to: String, reason: SwitchReason },
 }
 
+/// How long WireGuard tolerates a missing handshake before the session is
+/// dead (the kernel discards session keys after 3 minutes without a
+/// successful rekey). This is the deadline that turns "no handshake since
+/// the switch" from pending into broken.
+pub const WG_SESSION_STALE_SECS: u64 = 180;
+
+/// Two-phase verification state for one applied switch. Phase one is the
+/// route layer (the FIB moved — the executor's read-back gate); phase two is
+/// the tunnel itself: a WireGuard handshake completing *after* the switch is
+/// the only proof the new egress actually carries the overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchVerification {
+    /// No post-switch handshake yet, and the pre-switch session is still
+    /// inside its freshness window — the tunnel may simply be riding the old
+    /// session without having needed a rekey, which proves nothing either way.
+    Pending,
+    /// The freshest handshake is newer than the switch: the tunnel re-keyed
+    /// through the new egress. Monotone — once verified, always verified (the
+    /// handshake age and the switch age grow at the same rate).
+    Verified,
+    /// No peer handshake has advanced within [`WG_SESSION_STALE_SECS`] of the
+    /// switch — WireGuard re-keys continuously under keepalive traffic, so a
+    /// session that never re-keyed across the window did not survive the
+    /// switch on this egress. On a tunnel without persistent keepalive and
+    /// idle traffic this can fire without the path actually being broken;
+    /// consumers treat it as observation, not alarm.
+    Broken,
+}
+
+/// Judge one applied switch from handshake ages. `switch_age_secs` is how
+/// long ago the route flip was applied; `freshest_handshake_age_secs` is the
+/// smallest age across the tunnel's peers (`None` = no peer has ever
+/// handshaken). Pure function; the caller reads the ages each round and
+/// applies this. Precedence:
+///
+/// 1. a handshake **strictly newer** than the switch (`age < switch_age`)
+///    verifies, even if that handshake has since gone stale — it proved the
+///    path once, and later staleness is the tunnel's own lifecycle;
+/// 2. otherwise a handshake at or beyond [`WG_SESSION_STALE_SECS`], or no
+///    handshake ever once the window has passed, breaks;
+/// 3. anything else is pending.
+pub fn verify_switch(
+    switch_age_secs: u64,
+    freshest_handshake_age_secs: Option<u64>,
+) -> SwitchVerification {
+    match freshest_handshake_age_secs {
+        Some(age) if age < switch_age_secs => SwitchVerification::Verified,
+        Some(age) if age >= WG_SESSION_STALE_SECS => SwitchVerification::Broken,
+        None if switch_age_secs >= WG_SESSION_STALE_SECS => SwitchVerification::Broken,
+        _ => SwitchVerification::Pending,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -608,5 +661,28 @@ mod tests {
         let d = t.decide_switch(2_000);
         assert_eq!(d, SwitchDecision::Hold); // two healthy backups ≠ merge; active stays primary
         assert_eq!(t.active.as_deref(), Some("wan"));
+    }
+
+    #[test]
+    fn switch_verification_judges_handshake_against_the_switch() {
+        // Right after the flip nothing can be verified yet (the freshest
+        // handshake, however young, is older than a zero-age switch).
+        assert_eq!(verify_switch(0, Some(0)), SwitchVerification::Pending);
+        // A pre-switch session inside its freshness window stays pending —
+        // riding the old session is not proof the new path carries traffic.
+        assert_eq!(verify_switch(50, Some(60)), SwitchVerification::Pending);
+        // Handshake completed after the switch → verified…
+        assert_eq!(verify_switch(50, Some(5)), SwitchVerification::Verified);
+        // …and monotone: both ages grow together, so it stays verified even
+        // once that handshake has itself gone stale.
+        assert_eq!(verify_switch(400, Some(200)), SwitchVerification::Verified);
+        // Same-second boundary reads as pre-switch (strict <).
+        assert_eq!(verify_switch(50, Some(50)), SwitchVerification::Pending);
+        // No rekey inside the freshness window → broken…
+        assert_eq!(verify_switch(200, Some(200)), SwitchVerification::Broken);
+        assert_eq!(verify_switch(50, Some(180)), SwitchVerification::Broken);
+        // …including never-handshaken tunnels once the window has passed.
+        assert_eq!(verify_switch(100, None), SwitchVerification::Pending);
+        assert_eq!(verify_switch(180, None), SwitchVerification::Broken);
     }
 }

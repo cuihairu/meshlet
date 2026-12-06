@@ -17,6 +17,13 @@
 //!    gated — see the netdriver `linux::egress` module doc). A failed apply
 //!    resets the table's active slot so the next round re-attempts; the error
 //!    is surfaced, never swallowed.
+//! 5. **Verify (two-phase, WireGuard)** — the FIB moving is only phase one.
+//!    Every round reads the tunnel's freshest handshake age and judges the
+//!    last applied switch with [`meshlet_domain::egress::verify_switch`]:
+//!    a handshake completing after the flip is the proof the new egress
+//!    carries the overlay (`verified`); none inside the WG session window
+//!    (`180s`) is `broken`; before that it stays `pending`. Evidence only —
+//!    the verdict never feeds back into switching (no new switch source).
 //!
 //! Evidence discipline: an outlet with an interface-scoped default (no
 //! gateway) has **no probe source by design** — it registers without probe
@@ -58,6 +65,10 @@ pub trait EgressKernel: Send {
     fn apply_order(&self, order: &[String]) -> Result<(), meshlet_network::NetworkError>;
     /// One interface-pinned probe (`ping -I iface gw`); `None` = no reply.
     fn probe(&self, interface: &str, gateway: Ipv4Addr) -> Option<u128>;
+    /// Smallest handshake age (seconds) across the managed tunnel's peers
+    /// (`wg show <if> latest-handshakes`); `None` = no peer has ever
+    /// handshaken. The two-phase switch verifier consumes this.
+    fn freshest_handshake_age(&self) -> Result<Option<u64>, meshlet_network::NetworkError>;
 }
 
 /// Production kernel face: the agent's Linux network backend (a `Clone`, so
@@ -85,6 +96,10 @@ impl EgressKernel for LinuxEgressKernel {
 
     fn probe(&self, interface: &str, gateway: Ipv4Addr) -> Option<u128> {
         meshlet_network::linux::run_ping_rtt_on_interface(gateway, interface)
+    }
+
+    fn freshest_handshake_age(&self) -> Result<Option<u64>, meshlet_network::NetworkError> {
+        Ok(self.0.handshake_ages_sync()?.values().min().copied())
     }
 }
 
@@ -118,6 +133,14 @@ pub struct EgressEvidence {
     pub last_error: Option<String>,
     /// How many switch orders the executor accepted.
     pub applied_switches: u32,
+    /// Two-phase verification of the last applied switch
+    /// (`pending` / `verified` / `broken`, the domain's
+    /// [`meshlet_domain::egress::SwitchVerification`] labels); `None` while
+    /// no switch is armed or the last apply failed.
+    pub verification: Option<String>,
+    /// Smallest handshake age across the tunnel's peers from the last round;
+    /// `None` = no peer has ever handshaken (or the read failed).
+    pub freshest_handshake_age_secs: Option<u64>,
     pub outlets: Vec<OutletHealth>,
 }
 
@@ -137,6 +160,14 @@ fn reason_label(r: SwitchReason) -> &'static str {
     }
 }
 
+fn verification_label(v: meshlet_domain::egress::SwitchVerification) -> &'static str {
+    match v {
+        meshlet_domain::egress::SwitchVerification::Pending => "pending",
+        meshlet_domain::egress::SwitchVerification::Verified => "verified",
+        meshlet_domain::egress::SwitchVerification::Broken => "broken",
+    }
+}
+
 fn now_unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -151,6 +182,9 @@ pub struct EgressManager {
     order: Vec<String>,
     table: EgressTable,
     last_round: Option<Instant>,
+    /// Absolute unix seconds of the switch awaiting two-phase verification
+    /// (`None` = nothing armed — no apply yet, or the last apply failed).
+    verify_switch_at: Option<u64>,
     evidence: EgressEvidence,
 }
 
@@ -175,12 +209,15 @@ impl EgressManager {
             order: order.clone(),
             table: EgressTable::new(ActiveBackupPlan::new(order.clone())),
             last_round: None,
+            verify_switch_at: None,
             evidence: EgressEvidence {
                 order,
                 active: None,
                 last_decision: "no round yet".to_string(),
                 last_error: None,
                 applied_switches: 0,
+                verification: None,
+                freshest_handshake_age_secs: None,
                 outlets: Vec::new(),
             },
         })
@@ -283,6 +320,10 @@ impl EgressManager {
                         self.evidence.applied_switches += 1;
                         self.evidence.last_decision = format!("{} -> {}", reason_label(reason), to);
                         self.evidence.last_error = None;
+                        // Arm two-phase verification: the FIB moved (phase
+                        // one); the tunnel's next handshake is phase two.
+                        self.verify_switch_at = Some(now_secs);
+                        self.evidence.verification = Some("pending".to_string());
                     }
                     Err(e) => {
                         // The kernel may be mid-way through the del+add
@@ -293,11 +334,34 @@ impl EgressManager {
                         self.table.active_since_secs = None;
                         self.evidence.last_decision = format!("switch to {to} failed");
                         self.evidence.last_error = Some(format!("egress apply failed: {e}"));
+                        // Nothing was applied — no switch to verify.
+                        self.verify_switch_at = None;
+                        self.evidence.verification = None;
                     }
                 }
             }
         }
         self.evidence.active = self.table.active.clone();
+
+        // 5. Two-phase verification: judge the armed switch from the tunnel's
+        //    freshest handshake. Evidence only — a `broken` verdict never
+        //    feeds back into switching (no new switch source; route decisions
+        //    stay with the domain's table).
+        match self.kernel.freshest_handshake_age() {
+            Ok(freshest) => {
+                self.evidence.freshest_handshake_age_secs = freshest;
+                if let Some(switch_at) = self.verify_switch_at {
+                    let verdict = meshlet_domain::egress::verify_switch(
+                        now_secs.saturating_sub(switch_at),
+                        freshest,
+                    );
+                    self.evidence.verification = Some(verification_label(verdict).to_string());
+                }
+            }
+            Err(e) => {
+                self.evidence.last_error = Some(format!("egress handshake read failed: {e}"));
+            }
+        }
     }
 
     /// The observation surface for the SLO snapshot.
@@ -325,6 +389,9 @@ mod tests {
         probe_result: Mutex<ProbeFn>,
         orders: Mutex<Vec<Vec<String>>>,
         fail_apply: Mutex<bool>,
+        /// Scripted freshest handshake age (`None` = never handshaken).
+        freshest: Mutex<Option<u64>>,
+        fail_handshake: Mutex<bool>,
     }
 
     struct MockKernel {
@@ -341,6 +408,8 @@ mod tests {
                 })),
                 orders: Mutex::new(Vec::new()),
                 fail_apply: Mutex::new(false),
+                freshest: Mutex::new(Some(10)),
+                fail_handshake: Mutex::new(false),
             });
             (
                 Self {
@@ -368,6 +437,14 @@ mod tests {
         fn probe(&self, interface: &str, gateway: Ipv4Addr) -> Option<u128> {
             self.inner.probe_calls.fetch_add(1, Ordering::SeqCst);
             (self.inner.probe_result.lock().unwrap())(interface, gateway)
+        }
+        fn freshest_handshake_age(&self) -> Result<Option<u64>, meshlet_network::NetworkError> {
+            if *self.inner.fail_handshake.lock().unwrap() {
+                return Err(meshlet_network::NetworkError::Io(
+                    "mock handshake read failure".to_string(),
+                ));
+            }
+            Ok(*self.inner.freshest.lock().unwrap())
         }
     }
 
@@ -484,6 +561,9 @@ mod tests {
             fn probe(&self, _interface: &str, _gateway: Ipv4Addr) -> Option<u128> {
                 panic!("must not be called without readings");
             }
+            fn freshest_handshake_age(&self) -> Result<Option<u64>, meshlet_network::NetworkError> {
+                panic!("must not be called without readings");
+            }
         }
         let mut m = EgressManager::new(vec!["up1".to_string()], Box::new(BrokenKernel)).unwrap();
         m.round_inner(1_000);
@@ -556,5 +636,78 @@ mod tests {
         m.round();
         assert_eq!(inner.probe_calls.load(Ordering::SeqCst), 2);
         assert_eq!(m.evidence().applied_switches, 1, "no second apply either");
+    }
+
+    #[test]
+    fn switch_verifies_once_the_handshake_advances() {
+        let (mut m, inner) = manager(two_outlets());
+        // Bootstrap at t=1000 applies and arms verification; the freshest
+        // handshake (10s) predates the zero-age switch → pending.
+        *inner.freshest.lock().unwrap() = Some(10);
+        m.round_inner(1_000);
+        assert_eq!(m.evidence().verification.as_deref(), Some("pending"));
+        // The tunnel re-keys through the new egress: age resets below the
+        // (now growing) switch age → verified.
+        *inner.freshest.lock().unwrap() = Some(5);
+        m.round_inner(1_050);
+        let e = m.evidence();
+        assert_eq!(e.verification.as_deref(), Some("verified"));
+        assert_eq!(e.freshest_handshake_age_secs, Some(5));
+    }
+
+    #[test]
+    fn stale_handshake_after_switch_breaks_and_never_handshaken_waits_then_breaks() {
+        // A stale pre-switch session (age ≥ WG_SESSION_STALE_SECS): no rekey
+        // happened across the flip → broken immediately.
+        let (mut m, inner) = manager(two_outlets());
+        *inner.freshest.lock().unwrap() = Some(200);
+        m.round_inner(1_000);
+        assert_eq!(m.evidence().verification.as_deref(), Some("broken"));
+
+        // Never-handshaken tunnel: pending inside the window, broken after.
+        let (mut m, inner) = manager(two_outlets());
+        *inner.freshest.lock().unwrap() = None;
+        m.round_inner(1_000);
+        assert_eq!(m.evidence().verification.as_deref(), Some("pending"));
+        m.round_inner(1_000 + 179);
+        assert_eq!(m.evidence().verification.as_deref(), Some("pending"));
+        m.round_inner(1_000 + 180);
+        assert_eq!(m.evidence().verification.as_deref(), Some("broken"));
+    }
+
+    #[test]
+    fn pending_while_a_fresh_pre_switch_session_rides() {
+        let (mut m, inner) = manager(two_outlets());
+        *inner.freshest.lock().unwrap() = Some(60);
+        m.round_inner(1_000);
+        m.round_inner(1_050); // switch age 50 < handshake age 60 → not yet verified
+        assert_eq!(m.evidence().verification.as_deref(), Some("pending"));
+    }
+
+    #[test]
+    fn failed_apply_disarms_verification_and_read_error_surfaces() {
+        // A failed apply leaves nothing to verify: the annotation clears.
+        let (mut m, inner) = manager(two_outlets());
+        *inner.fail_apply.lock().unwrap() = true;
+        m.round_inner(1_000);
+        assert_eq!(m.evidence().verification, None);
+        *inner.fail_apply.lock().unwrap() = false;
+        m.round_inner(1_100); // bootstrap succeeds now
+        assert_eq!(m.evidence().verification.as_deref(), Some("pending"));
+
+        // A handshake read failure surfaces by name and keeps the previous
+        // annotation (a failed read is not a verdict).
+        *inner.fail_handshake.lock().unwrap() = true;
+        m.round_inner(1_200);
+        let e = m.evidence();
+        assert!(
+            e.last_error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("handshake read failed"),
+            "named error: {:?}",
+            e.last_error
+        );
+        assert_eq!(e.verification.as_deref(), Some("pending"));
     }
 }

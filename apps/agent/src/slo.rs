@@ -1429,6 +1429,8 @@ mod tests {
             last_decision: "bootstrap -> wan".to_string(),
             last_error: None,
             applied_switches: 1,
+            verification: Some("verified".to_string()),
+            freshest_handshake_age_secs: Some(5),
             outlets: vec![crate::egress::OutletHealth {
                 interface: "wan".to_string(),
                 health: "healthy".to_string(),
@@ -1441,5 +1443,7 @@ mod tests {
         assert_eq!(e.active.as_deref(), Some("wan"));
         assert_eq!(e.outlets[0].rtt_ms, Some(12));
         assert_eq!(e.order, vec!["wan".to_string(), "lte".to_string()]);
+        assert_eq!(e.verification.as_deref(), Some("verified"));
+        assert_eq!(e.freshest_handshake_age_secs, Some(5));
     }
 }
