@@ -225,6 +225,22 @@ pub fn run_ping_rtt(target: Ipv4Addr) -> Option<u128> {
     parse_ping_rtt_ms(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// Same probe as [`run_ping_rtt`], but pinned to one interface (`ping -I
+/// <iface>`): the egress prober (NET-STAB-09) asks each uplink's own gateway
+/// through that uplink, so a dead primary cannot mask a live backup (an
+/// unpinned ping would ride the lowest-metric default and answer for it).
+/// `None` = no reply inside the 1s budget (or ping failed to spawn / parse).
+pub fn run_ping_rtt_on_interface(target: Ipv4Addr, interface: &str) -> Option<u128> {
+    let out = Command::new("ping")
+        .args(["-I", interface, "-c", "1", "-W", "1", &target.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .ok()?;
+    parse_ping_rtt_ms(&String::from_utf8_lossy(&out.stdout))
+}
+
 /// Parse a peer line of `wg show <if> dump` into diagnostic readings (pure
 /// function, testable on a Linux host). Whitespace separated:
 /// `pubkey preshared endpoint allowed-ips latest-handshake rx tx keepalive`;

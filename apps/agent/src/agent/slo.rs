@@ -81,6 +81,9 @@ impl super::Agent {
             self.direct.stun_server_count(),
             self.direct.nat_verdict(),
         );
+        // NET-STAB-09: the egress active-backup evidence rides the snapshot
+        // the same way — host-level observation, never a decision input.
+        let egress = self.egress.as_ref().map(|m| m.evidence().clone());
         let underlay_changed = self.last_net_wake.is_some_and(|at| {
             at.elapsed() < std::time::Duration::from_secs(meshlet_domain::DIRECT_HEALTH_WINDOW_SECS)
         });
@@ -104,6 +107,7 @@ impl super::Agent {
             relay_windows,
             applied: applied.as_ref(),
             nat,
+            egress,
         };
         let snapshot = slo::collect_snapshot(&input);
         if let Err(e) = slo::write_snapshot(Path::new(&self.state_dir), &snapshot) {

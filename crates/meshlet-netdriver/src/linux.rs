@@ -290,7 +290,7 @@ pub(crate) use parser::{foreign_route_line, parse_route_line_destination};
 
 pub use backend::LinuxNetworkBackend;
 pub use egress::EgressRoute;
-pub use parser::{parse_ping_rtt_ms, run_ping_rtt};
+pub use parser::{parse_ping_rtt_ms, run_ping_rtt, run_ping_rtt_on_interface};
 
 #[cfg(test)]
 mod tests;

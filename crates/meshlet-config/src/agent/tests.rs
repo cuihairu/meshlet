@@ -323,6 +323,37 @@ fn agent_direct_connect_rejects_invalid_underlay_cidr() {
 }
 
 #[test]
+fn agent_dataplane_parses_egress_active_backup() {
+    // NET-STAB-09: the priority order rides through untouched (the first name
+    // is the primary egress); unknown interface names are not a parse error —
+    // they surface at runtime when the kernel reading has no such outlet.
+    let c = AgentConfig::from_toml(
+        r#"
+[dataplane.egress]
+active_backup = ["wan", "lte"]
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        c.dataplane.egress.active_backup,
+        vec!["wan".to_string(), "lte".to_string()]
+    );
+    // default: empty = feature off, the kernel's default routes untouched.
+    assert!(AgentConfig::default()
+        .dataplane
+        .egress
+        .active_backup
+        .is_empty());
+}
+
+#[test]
+fn agent_dataplane_rejects_duplicate_egress_names() {
+    let err = AgentConfig::from_toml("[dataplane.egress]\nactive_backup = [\"wan\", \"wan\"]")
+        .unwrap_err();
+    assert!(matches!(err, ConfigError::InvalidDataPlane(_)));
+}
+
+#[test]
 fn agent_direct_connect_rejects_zero_port_and_unknown_key() {
     let err = AgentConfig::from_toml("[dataplane.direct_connect]\nlisten_port = 0").unwrap_err();
     assert!(matches!(err, ConfigError::InvalidDataPlane(_)));

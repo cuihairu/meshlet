@@ -379,6 +379,7 @@ impl super::Agent {
         // no candidate, policy or relay input, so it cannot touch switching,
         // candidates or peer state (zero new switch sources).
         self.direct.record_nat_evidence();
+        self.run_egress_round();
         // SEL-002: hysteresis switching. For a peer with an established direct link, if another
         // path in its candidate window is better for N consecutive samples and ≥30% better than the
         // current path, roam via `wg set endpoint` (zero disconnection) and append a switch event

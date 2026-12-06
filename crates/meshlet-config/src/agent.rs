@@ -18,8 +18,19 @@ struct RawDataplaneConfig {
     /// `"nt"`. Ignored on other platforms.
     tunnel_backend: Option<String>,
     direct_connect: Option<RawDirectConnectConfig>,
+    egress: Option<RawEgressConfig>,
     probe: Option<RawProbeConfig>,
     backoff: Option<RawBackoffConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawEgressConfig {
+    /// NET-STAB-09: priority-ordered egress uplinks (interface names) — the
+    /// first entry is the primary egress, the rest are failover backups. Every
+    /// name must carry its own kernel default route at runtime. Empty = the
+    /// feature is off and the kernel's default routes are never touched.
+    active_backup: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -324,6 +335,21 @@ pub struct DataplaneConfig {
     /// after repeated demotes (affects promote only, not the sensitivity of the
     /// SEL-003 degradation decision). See [`BackoffConfig`] for the defaults.
     pub backoff: BackoffConfig,
+    /// NET-STAB-09 multi-egress active-backup: priority-ordered uplinks; the
+    /// agent probes each uplink's own gateway on a cadence and re-weights the
+    /// kernel's default routes when the decision layer calls for a switch.
+    /// Empty = feature off (Linux-only at runtime).
+    pub egress: EgressConfig,
+}
+
+/// NET-STAB-09 multi-egress active-backup configuration. Empty (the default)
+/// means the feature is off: the kernel's default routes are never touched.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EgressConfig {
+    /// Priority-ordered egress uplinks (interface names): the first is the
+    /// primary, the rest are failover backups in order. Duplicates rejected at
+    /// parse time.
+    pub active_backup: Vec<String>,
 }
 
 /// P2P direct-connection switch and WireGuard listen port.
@@ -515,6 +541,7 @@ impl Default for DataplaneConfig {
             hub_endpoint: None,
             poll_interval_secs: 30,
             direct_connect: DirectConnectConfig::default(),
+            egress: EgressConfig::default(),
             probe: ProbeConfig::default(),
             backoff: BackoffConfig::default(),
         }
@@ -678,6 +705,22 @@ impl AgentConfig {
                 "dataplane.direct_connect.listen_port must be 1..=65535".into(),
             ));
         }
+        let raw_egress = dataplane.egress.unwrap_or_default();
+        let egress = EgressConfig {
+            active_backup: raw_egress.active_backup.clone().unwrap_or_default(),
+        };
+        for (i, name) in egress.active_backup.iter().enumerate() {
+            if egress.active_backup[..i].contains(name) {
+                return Err(ConfigError::InvalidDataPlane(format!(
+                    "dataplane.egress.active_backup names {name:?} twice"
+                )));
+            }
+            if name.is_empty() {
+                return Err(ConfigError::InvalidDataPlane(
+                    "dataplane.egress.active_backup must not contain empty names".into(),
+                ));
+            }
+        }
         if direct_connect.lan_discovery && direct_connect.lan_discovery_port == 0 {
             return Err(ConfigError::InvalidDataPlane(
                 "dataplane.direct_connect.lan_discovery_port must be 1..=65535".into(),
@@ -827,6 +870,7 @@ impl AgentConfig {
                     .filter(|s| !s.is_empty()),
                 poll_interval_secs,
                 direct_connect,
+                egress,
                 probe,
                 backoff,
             },

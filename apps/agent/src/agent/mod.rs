@@ -185,6 +185,9 @@ pub struct Agent {
     /// §12 P2P direct-connect manager: a per-peer link state machine +
     /// restart recovery (ledger).
     direct: DirectManager,
+    /// NET-STAB-09 egress active-backup manager (`None` = not configured, or
+    /// the platform has no Linux backend to bind).
+    egress: Option<crate::egress::EgressManager>,
     /// Operator-trusted underlay CIDRs (Plan B). The same list drives the
     /// DirectManager planner and the source filter in `reconcile_direct`;
     /// keeping only the latter would let the planner propose a face that the
@@ -287,6 +290,14 @@ pub struct Agent {
 }
 
 impl Agent {
+    /// NET-STAB-09: one cadence-gated egress round (probe gateways, decide,
+    /// re-weight defaults on a switch). `None` manager = not configured.
+    pub(crate) fn run_egress_round(&mut self) {
+        if let Some(m) = self.egress.as_mut() {
+            m.round();
+        }
+    }
+
     /// also holds in an environment that is already root or already
     /// passwordless).
     ///
@@ -477,6 +488,37 @@ impl Agent {
         // NET-STAB-01: record this boot in the persistent ledger (restart count)
         // before the config is moved into the fields below.
         let slo = crate::slo::SloRuntime::start(std::path::Path::new(&config.state_dir));
+        // NET-STAB-09: egress active-backup (Linux-only; the config order must
+        // be non-empty to arm it). A bad order disables the manager with a
+        // named warn — it never blocks the agent from starting.
+        #[cfg(target_os = "linux")]
+        let egress = if config.dataplane.egress.active_backup.is_empty() {
+            None
+        } else {
+            match crate::egress::EgressManager::new(
+                config.dataplane.egress.active_backup.clone(),
+                Box::new(crate::egress::LinuxEgressKernel(backend.clone())),
+            ) {
+                Ok(m) => {
+                    tracing::info!(
+                        "egress active-backup armed: {:?}",
+                        config.dataplane.egress.active_backup
+                    );
+                    Some(m)
+                }
+                Err(e) => {
+                    tracing::warn!("egress active-backup disabled: {e}");
+                    None
+                }
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        let egress: Option<crate::egress::EgressManager> = {
+            if !config.dataplane.egress.active_backup.is_empty() {
+                tracing::warn!("dataplane.egress.active_backup is Linux-only; ignoring");
+            }
+            None
+        };
         Self {
             server_url: config.server_url,
             token: config.device_token.unwrap_or_default(),
@@ -500,6 +542,7 @@ impl Agent {
             direct: DirectManager::load(&direct_ledger_path(&config.state_dir))
                 .with_trusted_underlays(trusted_underlays.clone())
                 .with_stun_servers(stun_servers),
+            egress,
             trusted_underlays,
             resolved_direct_port: None,
             direct_port_blocked: false,

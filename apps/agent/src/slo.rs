@@ -317,6 +317,9 @@ pub struct SloSnapshot {
     /// NET-STAB-11: NAT-behavior evidence from the STUN round (`None` = not
     /// configured / no round yet; advisory only, never a candidate source).
     pub nat: Option<NatEvidence>,
+    /// NET-STAB-09: egress active-backup evidence (`None` = not configured;
+    /// host-level observation, never a candidate source).
+    pub egress: Option<crate::egress::EgressEvidence>,
 }
 
 /// direct/relay usage mix over the managed peers (the heartbeat-reported set).
@@ -620,6 +623,8 @@ pub struct SloInput<'a> {
     /// NET-STAB-11: the direct manager's cached NAT verdict (`None` = not
     /// configured / no round yet).
     pub nat: Option<NatEvidence>,
+    /// NET-STAB-09: egress active-backup evidence (`None` = not configured).
+    pub egress: Option<crate::egress::EgressEvidence>,
 }
 
 /// Derive the full SLO snapshot from the resolved state sources. Pure: no IO, no clocks —
@@ -680,6 +685,7 @@ pub fn collect_snapshot(input: &SloInput) -> SloSnapshot {
         config,
         gating,
         nat: input.nat.clone(),
+        egress: input.egress.clone(),
     }
 }
 
@@ -1010,6 +1016,7 @@ mod tests {
             relay_windows: &views.relay_windows,
             applied,
             nat: None,
+            egress: None,
         }
     }
 
@@ -1404,5 +1411,35 @@ mod tests {
     #[test]
     fn nat_evidence_is_absent_without_a_verdict() {
         assert_eq!(NatEvidence::from_verdict(0, None), None);
+    }
+
+    #[test]
+    fn egress_evidence_passes_through_to_the_snapshot() {
+        // NET-STAB-09: the evidence struct is already the snapshot shape —
+        // the snapshot surface just carries it (host-level observation).
+        let faces = BTreeMap::new();
+        let windows = BTreeMap::new();
+        let events = Vec::new();
+        let counters = counters();
+        let views = TestViews::default();
+        let mut input = input(&[], &faces, &windows, &events, &counters, None, &views);
+        input.egress = Some(crate::egress::EgressEvidence {
+            order: vec!["wan".to_string(), "lte".to_string()],
+            active: Some("wan".to_string()),
+            last_decision: "bootstrap -> wan".to_string(),
+            last_error: None,
+            applied_switches: 1,
+            outlets: vec![crate::egress::OutletHealth {
+                interface: "wan".to_string(),
+                health: "healthy".to_string(),
+                rtt_ms: Some(12),
+                probeless: false,
+            }],
+        });
+        let snap = collect_snapshot(&input);
+        let e = snap.egress.expect("egress section present");
+        assert_eq!(e.active.as_deref(), Some("wan"));
+        assert_eq!(e.outlets[0].rtt_ms, Some(12));
+        assert_eq!(e.order, vec!["wan".to_string(), "lte".to_string()]);
     }
 }
