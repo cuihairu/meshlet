@@ -190,7 +190,7 @@ impl LinuxNetworkBackend {
     pub fn diagnostics_sync(&self) -> Result<NetworkDiagnostics, NetworkError> {
         use crate::{InterfaceDiagnostic, NetworkDiagnostics};
 
-        let route_table = self
+        let route_table: Vec<String> = self
             .run(&["ip", "route", "show", "table", "all"])
             .map(|out| {
                 String::from_utf8_lossy(&out.stdout)
