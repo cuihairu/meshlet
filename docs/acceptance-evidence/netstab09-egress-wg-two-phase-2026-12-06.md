@@ -55,8 +55,8 @@ handshake activity — and proves the signal end to end in netns.
   real executor → force a rekey (peer remove+re-add; a live session
   would ride pre-flip keys for up to 3 minutes) → the new handshake
   completes **through up2** (end-to-end: the WG UDP flow followed the
-  new default) and `latest-handshakes` advances. Run 7× green
-  (3 × pre-hardening + 4 × post).
+  new default) and `latest-handshakes` advances. Run 5× green
+  (3 × before the ping-headroom hardening, 2 × after).
 
 ## Measured gotchas recorded as KB #29
 
