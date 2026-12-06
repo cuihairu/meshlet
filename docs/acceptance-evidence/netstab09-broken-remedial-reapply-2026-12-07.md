@@ -48,8 +48,11 @@ creating a switch source.
   unrelated).
 - `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu`:
   clean.
-- Full workspace `--no-fail-fast`: **1439 passed / 0 failed** (1436 + 3:
-  15 → 18 manager tests), failure reverse-grep empty, exit 0.
+- Full workspace `--no-fail-fast` on the pushed (rebased) tree:
+  **1485 passed / 0 failed**, failure reverse-grep empty, exit 0. (This
+  slice's own contribution is the +3 manager tests, 15 → 18; the base grew
+  past the earlier 1439 because the rebase pulled in other concurrent
+  sessions' commits that landed on main while this slice was in flight.)
 
 ## Honest residual
 
