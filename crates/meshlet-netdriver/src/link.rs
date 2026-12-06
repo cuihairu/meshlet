@@ -203,9 +203,11 @@ pub fn parse_wifi_interfaces(text: &str) -> Vec<WifiLink> {
             link.signal_percent = value.trim_end_matches('%').parse().ok();
         } else if key.eq_ignore_ascii_case("Rssi") {
             link.rssi_dbm = value.parse().ok();
-        } else if key.contains("接收速率") || key.to_ascii_lowercase().contains("receive rate") {
+        } else if key.contains("接收速率") || key.to_ascii_lowercase().contains("receive rate")
+        {
             link.rx_mbps = value.parse().ok();
-        } else if key.contains("传输速率") || key.to_ascii_lowercase().contains("transmit rate") {
+        } else if key.contains("传输速率") || key.to_ascii_lowercase().contains("transmit rate")
+        {
             link.tx_mbps = value.parse().ok();
         }
     }
@@ -231,14 +233,28 @@ fn split_kv(line: &str) -> Option<(&str, &str)> {
 /// `Ethernet` only when the name explicitly says so, otherwise `Unknown`.
 pub fn classify_media(name: &str) -> MediaType {
     let lower = name.to_ascii_lowercase();
-    if ["zerotier", "tailscale", "wireguard", "wg-", "vethernet", "hyper-v", "wsl"]
-        .iter()
-        .any(|token| lower.contains(token))
+    if [
+        "zerotier",
+        "tailscale",
+        "wireguard",
+        "wg-",
+        "vethernet",
+        "hyper-v",
+        "wsl",
+    ]
+    .iter()
+    .any(|token| lower.contains(token))
     {
         MediaType::Virtual
-    } else if ["wlan", "wi-fi", "wifi", "wireless"].iter().any(|t| lower.contains(t)) {
+    } else if ["wlan", "wi-fi", "wifi", "wireless"]
+        .iter()
+        .any(|t| lower.contains(t))
+    {
         MediaType::Wifi
-    } else if ["ethernet", "eth", "enp", "ens"].iter().any(|t| lower.contains(t)) {
+    } else if ["ethernet", "eth", "enp", "ens"]
+        .iter()
+        .any(|t| lower.contains(t))
+    {
         MediaType::Ethernet
     } else {
         MediaType::Unknown
@@ -334,8 +350,16 @@ mod tests {
     fn cuihaitao_snapshot_is_flagged_unstable() {
         let link = LinkDiagnostics {
             default_routes: vec![
-                DefaultRoute { via: "192.168.88.1".into(), interface: "WLAN 7".into(), metric: 35 },
-                DefaultRoute { via: "25.255.255.254".into(), interface: "ZeroTier".into(), metric: 10034 },
+                DefaultRoute {
+                    via: "192.168.88.1".into(),
+                    interface: "WLAN 7".into(),
+                    metric: 35,
+                },
+                DefaultRoute {
+                    via: "25.255.255.254".into(),
+                    interface: "ZeroTier".into(),
+                    metric: 10034,
+                },
             ],
             tunnels: vec![
                 "Tailscale".into(),
@@ -367,7 +391,10 @@ mod tests {
     #[test]
     fn weak_wifi_penalty_uses_stronger_rule() {
         let link = LinkDiagnostics {
-            wifi: vec![WifiLink { rssi_dbm: Some(-75), ..Default::default() }],
+            wifi: vec![WifiLink {
+                rssi_dbm: Some(-75),
+                ..Default::default()
+            }],
             ..Default::default()
         };
         let verdict = assess_link(&link);

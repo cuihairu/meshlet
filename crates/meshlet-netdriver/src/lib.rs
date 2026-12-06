@@ -29,6 +29,11 @@ pub mod reconcile;
 pub mod types;
 
 pub use error::NetworkError;
+pub use link::{
+    assess_link, classify_media, detect_tunnels, parse_default_routes_from_ip_route,
+    parse_wifi_interfaces, DefaultRoute, InterfaceErrorCounters, InterfaceMedia, LinkAssessment,
+    LinkDiagnostics, MediaType, WifiLink,
+};
 pub use plan::{
     derive_tunnel_mtu, ApplyResult, ConfigRevisionRef, DevicePlan, NetworkSnapshot, PeerConfig,
     PeerObserved, RouteConfig, SshConfigPlan, SshHostConfig, TunnelConfig, DEFAULT_TUNNEL_MTU,
@@ -37,11 +42,6 @@ pub use plan::{
 pub use reconcile::{
     device_plan_matches, parse_handshake_ages, parse_wg_dump_listen_port,
     parse_wg_dump_local_public_key,
-};
-pub use link::{
-    assess_link, classify_media, detect_tunnels, parse_default_routes_from_ip_route,
-    parse_wifi_interfaces, DefaultRoute, InterfaceErrorCounters, InterfaceMedia, LinkAssessment,
-    LinkDiagnostics, MediaType, WifiLink,
 };
 pub use types::{InterfaceDiagnostic, NetworkDiagnostics, WgPeerDiagnostic};
 

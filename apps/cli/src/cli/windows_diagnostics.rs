@@ -94,13 +94,18 @@ pub(crate) fn cmd_agent_diag(show_peers: bool) {
             println!("(not collected)");
         } else {
             for wifi in &link.wifi {
-                let rssi = wifi.rssi_dbm.map(|v| format!("{v} dBm")).unwrap_or_else(|| "?".into());
+                let rssi = wifi
+                    .rssi_dbm
+                    .map(|v| format!("{v} dBm"))
+                    .unwrap_or_else(|| "?".into());
                 println!(
                     "{:<18} ssid={:<16} band={:<8} ch={:<4} rssi={:<9} rx={:?} tx={:?}",
                     wifi.interface,
                     wifi.ssid,
                     wifi.band,
-                    wifi.channel.map(|v| v.to_string()).unwrap_or_else(|| "?".into()),
+                    wifi.channel
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "?".into()),
                     rssi,
                     wifi.rx_mbps,
                     wifi.tx_mbps

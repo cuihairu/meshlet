@@ -37,7 +37,12 @@ fn json_u64(value: &serde_json::Value, key: &str) -> u64 {
     value
         .get(key)
         .and_then(|v| v.as_u64())
-        .or_else(|| value.get(key).and_then(|v| v.as_str()).and_then(|s| s.parse().ok()))
+        .or_else(|| {
+            value
+                .get(key)
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse().ok())
+        })
         .unwrap_or(0)
 }
 
@@ -114,7 +119,10 @@ impl WindowsNetworkBackend {
     /// counters / tunnels). Every command is read-only; an individual failure
     /// yields an empty section rather than aborting the whole diagnostics call
     /// (§7.5 — missing evidence stays visible, never fabricated).
-    fn collect_link_diagnostics(&self, interfaces: &[crate::InterfaceDiagnostic]) -> LinkDiagnostics {
+    fn collect_link_diagnostics(
+        &self,
+        interfaces: &[crate::InterfaceDiagnostic],
+    ) -> LinkDiagnostics {
         // Default routes: effective metric (RouteMetric + InterfaceMetric), one
         // entry per 0.0.0.0/0 route. Multiple rows are the drift signal (task #84).
         let default_routes = powershell_json("Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { [PSCustomObject]@{ via=$_.NextHop; interface=$_.InterfaceAlias; metric=([int]$_.RouteMetric + [int]$_.InterfaceMetric) } } | ConvertTo-Json -Compress")

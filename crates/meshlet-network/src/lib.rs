@@ -35,11 +35,11 @@ pub(crate) use meshlet_netdriver::reconcile::device_plan_matches;
 pub(crate) use meshlet_netdriver::reconcile::parse_handshake_ages;
 pub use meshlet_netdriver::reconcile::{parse_wg_dump_listen_port, parse_wg_dump_local_public_key};
 pub use meshlet_netdriver::types::{InterfaceDiagnostic, NetworkDiagnostics, WgPeerDiagnostic};
+pub use meshlet_netdriver::NetworkError;
 pub use meshlet_netdriver::{
     assess_link, classify_media, detect_tunnels, parse_wifi_interfaces, DefaultRoute,
     InterfaceErrorCounters, InterfaceMedia, LinkAssessment, LinkDiagnostics, MediaType, WifiLink,
 };
-pub use meshlet_netdriver::NetworkError;
 
 pub use meshlet_netdriver::NetworkBackend;
 
