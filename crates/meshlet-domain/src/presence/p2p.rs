@@ -33,7 +33,7 @@ mod test_support;
 pub use allowed_ips::{direct_peer_allowed_ips, DirectPeerError};
 pub use endpoint::{
     decide_direct_path, decide_direct_path_with_trust, is_lan_reachable, is_private_ip,
-    is_trusted_underlay, FaceStabilizer, DirectDecision, EndpointCandidate, EndpointKind,
+    is_trusted_underlay, DirectDecision, EndpointCandidate, EndpointKind, FaceStabilizer,
     FACE_SWITCH_CONFIRM_ROUNDS, FACE_SWITCH_COOLDOWN_ROUNDS,
 };
 pub use link::{

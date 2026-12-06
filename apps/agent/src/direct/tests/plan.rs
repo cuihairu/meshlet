@@ -1793,9 +1793,19 @@ fn task84_lan_face_does_not_flip_to_underlay_on_a_single_jitter_round() {
 
     // Round 1: LAN reachable -> commit LAN face, promote.
     let (u1, _) = plan_updates_logged_with_trust(
-        &wanted, &[cidr(HOME)], &trusted, cidr(OVERLAY), "10.240.0.2".parse().unwrap(),
-        &mut current, &BTreeMap::new(), &BTreeMap::new(), &BTreeSet::new(),
-        &BTreeSet::new(), &BTreeMap::new(), &PathHealthContext::inert(), None,
+        &wanted,
+        &[cidr(HOME)],
+        &trusted,
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &mut current,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+        None,
     );
     assert!(u1.iter().any(|u| matches!(u, DirectUpdate::Promote { endpoint, .. } if *endpoint == lan_face.socket())),
         "round 1 promotes via the LAN face");
@@ -1804,18 +1814,44 @@ fn task84_lan_face_does_not_flip_to_underlay_on_a_single_jitter_round() {
     // Round 2: LAN suddenly out of my subnets -> fresh decision is TrustedUnderlay,
     // but only one challenger round -> hold LAN (no new Promote).
     let (u2, _) = plan_updates_logged_with_trust(
-        &wanted, &[], &trusted, cidr(OVERLAY), "10.240.0.2".parse().unwrap(),
-        &mut current, &BTreeMap::new(), &BTreeMap::new(), &BTreeSet::new(),
-        &BTreeSet::new(), &BTreeMap::new(), &PathHealthContext::inert(), None,
+        &wanted,
+        &[],
+        &trusted,
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &mut current,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+        None,
     );
-    assert!(u2.is_empty(), "one jitter round must not switch the face: {u2:?}");
+    assert!(
+        u2.is_empty(),
+        "one jitter round must not switch the face: {u2:?}"
+    );
     assert_eq!(current["dev-b"].face_stability.committed(), Some(lan_face));
 
     // Round 3: still jittering, challenger streak = 2 -> still hold (confirm=3).
     let (u3, _) = plan_updates_logged_with_trust(
-        &wanted, &[], &trusted, cidr(OVERLAY), "10.240.0.2".parse().unwrap(),
-        &mut current, &BTreeMap::new(), &BTreeMap::new(), &BTreeSet::new(),
-        &BTreeSet::new(), &BTreeMap::new(), &PathHealthContext::inert(), None,
+        &wanted,
+        &[],
+        &trusted,
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &mut current,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+        None,
     );
-    assert!(u3.is_empty(), "two jitter rounds still hold the committed face: {u3:?}");
+    assert!(
+        u3.is_empty(),
+        "two jitter rounds still hold the committed face: {u3:?}"
+    );
 }

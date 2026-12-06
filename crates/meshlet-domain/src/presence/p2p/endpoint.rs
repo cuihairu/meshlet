@@ -475,7 +475,7 @@ mod tests {
         let zt_decision = DirectDecision::TrustedUnderlay(zt_face);
 
         stab.observe(lan_decision, &available, 3, 6); // commit LAN
-        // One round preferring ZT: still hold LAN.
+                                                      // One round preferring ZT: still hold LAN.
         assert_eq!(stab.observe(zt_decision, &available, 3, 6), lan_decision);
         assert_eq!(stab.observe(zt_decision, &available, 3, 6), lan_decision);
         // Third consecutive round: switch to ZT.
