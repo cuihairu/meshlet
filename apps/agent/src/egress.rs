@@ -22,8 +22,12 @@
 //!    last applied switch with [`meshlet_domain::egress::verify_switch`]:
 //!    a handshake completing after the flip is the proof the new egress
 //!    carries the overlay (`verified`); none inside the WG session window
-//!    (`180s`) is `broken`; before that it stays `pending`. Evidence only —
-//!    the verdict never feeds back into switching (no new switch source).
+//!    (`180s`) is `broken`; before that it stays `pending`. A `broken` verdict
+//!    never becomes a *switch* (no new switch source — route decisions stay
+//!    with the domain's table); it can trigger at most a cadence-bounded
+//!    **remedial re-apply** of the same decided order (`EGRESS_REAPPLY_REPAIR_SECS`),
+//!    which re-pins the route and re-initiates the handshake the flip already
+//!    asked for. A `pending`/`verified` verdict never repairs anything.
 //!
 //! Evidence discipline: an outlet with an interface-scoped default (no
 //! gateway) has **no probe source by design** — it registers without probe
@@ -47,6 +51,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// The domain's stale-evidence window (90s) tolerates three missed rounds;
 /// the failback stability window (60s) spans two.
 pub const EGRESS_PROBE_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Remedial re-apply cadence after a `broken` two-phase verdict: the decided
+/// route order is re-pinned at most once per window, so a tunnel that keeps
+/// failing to re-key gets a bounded repair rhythm instead of a re-apply storm.
+/// Matches the decision layer's anti-flap interval.
+pub const EGRESS_REAPPLY_REPAIR_SECS: u64 = 30;
 
 /// One kernel default-route reading, narrowed to what the manager needs
 /// (platform-neutral shape; the Linux backend converts its `EgressRoute`).
@@ -145,6 +155,12 @@ pub struct EgressEvidence {
     /// Smallest handshake age across the tunnel's peers from the last round;
     /// `None` = no peer has ever handshaken (or the read failed).
     pub freshest_handshake_age_secs: Option<u64>,
+    /// How many times a `broken` two-phase verdict triggered a remedial
+    /// re-apply of the already-decided order (see
+    /// [`EGRESS_REAPPLY_REPAIR_SECS`]). This is a repair counter, never a
+    /// switch count: `applied_switches` keeps its decision-layer meaning.
+    #[serde(default)]
+    pub broken_reapplies: u32,
     pub outlets: Vec<OutletHealth>,
 }
 
@@ -191,6 +207,11 @@ pub struct EgressManager {
     /// Absolute unix seconds of the switch awaiting two-phase verification
     /// (`None` = nothing armed — no apply yet, or the last apply failed).
     verify_switch_at: Option<u64>,
+    /// The order the armed switch actually applied — what a remedial re-apply
+    /// re-pins when the tunnel fails to re-key across the flip.
+    armed_order: Option<Vec<String>>,
+    /// When the last remedial re-apply ran (its anti-storm gate).
+    last_repair_at: Option<u64>,
     evidence: EgressEvidence,
 }
 
@@ -217,6 +238,8 @@ impl EgressManager {
             table: EgressTable::new(ActiveBackupPlan::new(order.clone())),
             last_round: None,
             verify_switch_at: None,
+            armed_order: None,
+            last_repair_at: None,
             evidence: EgressEvidence {
                 order,
                 active: None,
@@ -225,6 +248,7 @@ impl EgressManager {
                 applied_switches: 0,
                 verification: None,
                 freshest_handshake_age_secs: None,
+                broken_reapplies: 0,
                 outlets: Vec::new(),
             },
         })
@@ -356,7 +380,9 @@ impl EgressManager {
                         self.evidence.last_error = None;
                         // Arm two-phase verification: the FIB moved (phase
                         // one); the tunnel's next handshake is phase two.
+                        // The applied order is kept for a remedial re-apply.
                         self.verify_switch_at = Some(now_secs);
+                        self.armed_order = Some(wanted.clone());
                         self.evidence.verification = Some("pending".to_string());
                     }
                     Err(e) => {
@@ -370,6 +396,7 @@ impl EgressManager {
                         self.evidence.last_error = Some(format!("egress apply failed: {e}"));
                         // Nothing was applied — no switch to verify.
                         self.verify_switch_at = None;
+                        self.armed_order = None;
                         self.evidence.verification = None;
                     }
                 }
@@ -378,9 +405,11 @@ impl EgressManager {
         self.evidence.active = self.table.active.clone();
 
         // 5. Two-phase verification: judge the armed switch from the tunnel's
-        //    freshest handshake. Evidence only — a `broken` verdict never
-        //    feeds back into switching (no new switch source; route decisions
-        //    stay with the domain's table).
+        //    freshest handshake. A `broken` verdict never becomes a *switch*
+        //    (route decisions stay with the domain's table); it triggers at
+        //    most a cadence-bounded remedial re-apply of the same decided
+        //    order — re-pinning the route the kernel should already hold
+        //    re-initiates the WireGuard handshake the same switch would have.
         match self.kernel.freshest_handshake_age() {
             Ok(freshest) => {
                 self.evidence.freshest_handshake_age_secs = freshest;
@@ -390,6 +419,35 @@ impl EgressManager {
                         freshest,
                     );
                     self.evidence.verification = Some(verification_label(verdict).to_string());
+                    if matches!(verdict, meshlet_domain::egress::SwitchVerification::Broken)
+                        && self.last_repair_at.is_none_or(|t| {
+                            now_secs.saturating_sub(t) >= EGRESS_REAPPLY_REPAIR_SECS
+                        })
+                    {
+                        let Some(order) = self.armed_order.clone() else {
+                            self.evidence.verification = None;
+                            return;
+                        };
+                        match self.kernel.apply_order(&order) {
+                            Ok(()) => {
+                                // A re-apply is not a decision-layer switch:
+                                // `applied_switches` keeps its meaning; the
+                                // dedicated counter is the observation.
+                                self.evidence.broken_reapplies += 1;
+                                self.last_repair_at = Some(now_secs);
+                                self.evidence.last_error = None;
+                            }
+                            Err(e) => {
+                                self.evidence.last_error =
+                                    Some(format!("egress remedial re-apply failed: {e}"));
+                                // Retry next round: the cadence gate only
+                                // advances on a successful re-apply. Nothing
+                                // follows the verdict match, so an early
+                                // exit is equivalent to skipping the rest.
+                                self.last_repair_at = None;
+                            }
+                        }
+                    }
                 }
             }
             Err(e) => {
@@ -542,6 +600,98 @@ mod tests {
         m.round_inner(1_100);
         assert_eq!(inner.orders.lock().unwrap().len(), 1);
         assert!(m.evidence().last_decision.contains("hold active=up1"));
+    }
+
+    #[test]
+    fn broken_verification_reapplies_the_decided_order_without_a_switch() {
+        // NET-STAB-09: a broken verdict must never invent a new switch
+        // (route selection stays with the domain table) — it re-pins the
+        // already-decided order instead.
+        let (mut m, inner) = manager(two_outlets());
+        *inner.freshest.lock().unwrap() = Some(200);
+        m.round_inner(1_000); // bootstrap applied; handshake stale → broken
+        let e = m.evidence();
+        assert_eq!(e.verification.as_deref(), Some("broken"));
+        assert_eq!(e.broken_reapplies, 1);
+        assert_eq!(
+            e.applied_switches, 1,
+            "a remedial re-apply is not a decision-layer switch"
+        );
+        assert_eq!(
+            e.active.as_deref(),
+            Some("up1"),
+            "the decision layer never changed"
+        );
+        assert_eq!(
+            inner.orders.lock().unwrap().len(),
+            2,
+            "bootstrap + one remedial re-apply, same order"
+        );
+        assert_eq!(
+            inner.orders.lock().unwrap()[1],
+            vec!["up1".to_string(), "up2".to_string()],
+            "the re-apply re-pins exactly the decided order"
+        );
+    }
+
+    #[test]
+    fn broken_repair_stops_when_verified_and_is_cadence_gated() {
+        let (mut m, inner) = manager(two_outlets());
+        // Broken at t=1000 (bootstrap armed at 1000, handshake 200s stale).
+        *inner.freshest.lock().unwrap() = Some(200);
+        m.round_inner(1_000);
+        assert_eq!(m.evidence().broken_reapplies, 1);
+        assert_eq!(m.evidence().verification.as_deref(), Some("broken"));
+
+        // Still broken, but inside the repair window: no re-apply storm.
+        m.round_inner(1_010);
+        m.round_inner(1_020);
+        assert_eq!(m.evidence().broken_reapplies, 1, "inside the repair window");
+        assert_eq!(m.evidence().verification.as_deref(), Some("broken"));
+
+        // A re-key after the re-apply → verified: the repair loop goes quiet
+        // (it only ever reacts to `broken`).
+        *inner.freshest.lock().unwrap() = Some(5);
+        m.round_inner(1_050);
+        assert_eq!(m.evidence().verification.as_deref(), Some("verified"));
+        assert_eq!(m.evidence().broken_reapplies, 1);
+
+        // Broken again (the tunnel never re-keys across the flip): exactly one
+        // repair once the window has passed, then gated for another window.
+        *inner.freshest.lock().unwrap() = Some(500);
+        m.round_inner(1_100); // broken again, window passed → one repair
+        assert_eq!(m.evidence().broken_reapplies, 2);
+        assert_eq!(m.evidence().verification.as_deref(), Some("broken"));
+        m.round_inner(1_110); // 10s later → gated
+        assert_eq!(m.evidence().broken_reapplies, 2);
+        m.round_inner(1_120); // 20s later → still gated
+        assert_eq!(m.evidence().broken_reapplies, 2);
+    }
+
+    #[test]
+    fn failed_remedial_reapply_surfaces_and_retries() {
+        // A failed repair never advances the cadence gate: the next round
+        // retries the re-apply, and the error is surfaced by name.
+        let (mut m, inner) = manager(two_outlets());
+        *inner.freshest.lock().unwrap() = Some(200);
+        m.round_inner(1_000); // bootstrap applied; handshake stale → broken → repair
+        *inner.fail_apply.lock().unwrap() = true;
+        m.round_inner(1_100); // still broken; the repair apply fails
+        let e = m.evidence();
+        assert_eq!(e.broken_reapplies, 1, "the failed repair is not counted");
+        assert!(e
+            .last_error
+            .as_deref()
+            .unwrap()
+            .contains("remedial re-apply failed"));
+        m.round_inner(1_200); // retry — still failing, surfaced again
+        let e = m.evidence();
+        assert_eq!(e.broken_reapplies, 1);
+        assert!(e
+            .last_error
+            .as_deref()
+            .unwrap()
+            .contains("remedial re-apply failed"));
     }
 
     #[test]

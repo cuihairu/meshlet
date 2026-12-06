@@ -1430,6 +1430,7 @@ mod tests {
             last_error: None,
             applied_switches: 1,
             verification: Some("verified".to_string()),
+            broken_reapplies: 0,
             freshest_handshake_age_secs: Some(5),
             outlets: vec![crate::egress::OutletHealth {
                 interface: "wan".to_string(),
@@ -1446,5 +1447,6 @@ mod tests {
         assert_eq!(e.order, vec!["wan".to_string(), "lte".to_string()]);
         assert_eq!(e.verification.as_deref(), Some("verified"));
         assert_eq!(e.freshest_handshake_age_secs, Some(5));
+        assert_eq!(e.broken_reapplies, 0, "repair counter rides the snapshot");
     }
 }
