@@ -57,7 +57,9 @@ curl -fsSL https://github.com/cuihairu/meshlet/releases/download/nightly/install
   --name 'home-linux'
 ```
 
-Then approve the device in the console and apply the current revision. Re-run the same role command to upgrade — TOML files, private keys, device credentials and databases are preserved, but installed devices do not auto-upgrade daily. Use `--no-start` to install without starting.
+Then approve the device in the console and apply the current revision. Re-run the same role command to upgrade — TOML files, private keys, device credentials and databases are preserved.
+
+A fresh install records its release channel in `[upgrade]`: `nightly` (or another dev tag) follows the daily `dev` channel; any other tag follows `stable`. Automatic checks run hourly against the hub's `/api/v1/release-index` and compare the commit date embedded in each build, so two daily builds sharing one package version are still ordered; a stable node is never offered a dev build, and vice versa. Existing installs keep their config — to opt in, set `enabled = true`, `channel = "dev"` (or `"stable"`), and `index_url = "https://<hub>/api/v1/release-index"` in `agent.toml`. `meshlet update` shows the last check result. Use `--no-start` to install without starting.
 
 ```bash
 systemctl status meshlet-server   # use meshlet-agent on a device

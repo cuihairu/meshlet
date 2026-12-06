@@ -53,6 +53,13 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $asset = 'meshlet-nightly-windows-x86_64.zip'
+# The install tag decides the update channel: dev follows daily builds, stable
+# only ever sees stable releases. Recorded in agent.toml on a fresh install.
+if ($Version -eq 'nightly' -or $Version -like '*dev*') {
+    $channel = 'dev'
+} else {
+    $channel = 'stable'
+}
 $installDir = Join-Path $env:LOCALAPPDATA 'meshlet'
 $configPath = Join-Path $installDir 'agent.toml'
 $keyPath = Join-Path $installDir 'agent.key'
@@ -211,6 +218,14 @@ else {
         "private_key_file = $(ConvertTo-TomlString $keyPath)"
         "hub_endpoint = $(ConvertTo-TomlString $HubEndpoint)"
         'poll_interval_secs = 30'
+        ''
+        '[upgrade]'
+        'enabled = true'
+        'check_interval_secs = 3600'
+        "channel = '$channel'"
+        if ($ServerUrl) {
+            "index_url = $(ConvertTo-TomlString ($ServerUrl.TrimEnd('/') + '/api/v1/release-index'))"
+        }
     ) -join [Environment]::NewLine
     Set-Content -Path $configPath -Value $config -Encoding ascii
 }

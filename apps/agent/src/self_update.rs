@@ -52,6 +52,20 @@ pub fn fetch_manifest(server_url: &str) -> Result<UpdateManifest, String> {
     serde_json::from_str(&body).map_err(|e| format!("parse update manifest: {e}"))
 }
 
+/// Fetch a channel-tagged release index. Unlike the legacy single manifest this
+/// document carries every channel; [`meshlet_updater::decide_update`] isolates
+/// the node's own channel before any version comparison.
+pub fn fetch_release_index(index_url: &str) -> Result<meshlet_updater::ReleaseIndex, String> {
+    let agent = ureq::AgentBuilder::new()
+        .try_proxy_from_env(false)
+        .timeout_connect(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .build();
+    let body = server::read_public(agent.get(index_url.trim()).call())?;
+    meshlet_updater::ReleaseIndex::parse(&body)
+        .ok_or_else(|| format!("parse release index from {index_url}"))
+}
+
 pub fn download_binary(
     url: &str,
     expected_sha256: &str,
@@ -83,16 +97,19 @@ pub fn download_binary(
 }
 
 pub fn plan_update(current_version: &str, manifest: UpdateManifest) -> Result<UpdateCheck, String> {
-    let current =
-        Version::parse(current_version).map_err(|e| format!("parse current agent version: {e}"))?;
-    let target =
-        Version::parse(&manifest.version).map_err(|e| format!("parse update version: {e}"))?;
+    // Daily builds share one package version; the commit date in the build
+    // metadata is what tells two of them apart. Compare with the same ordering
+    // the tray and the channel-scoped decision use, not bare SemVer precedence.
+    let current = meshlet_domain::parse_build_version(current_version)
+        .ok_or_else(|| format!("parse current agent version: {current_version:?}"))?;
+    let target = meshlet_domain::parse_build_version(&manifest.version)
+        .ok_or_else(|| format!("parse update version: {:?}", manifest.version))?;
     if target <= current {
         return Ok(UpdateCheck::Current);
     }
     Ok(UpdateCheck::Available(UpdatePlan {
-        current_version: current,
-        target_version: target,
+        current_version: current.version,
+        target_version: target.version,
         url: manifest.url,
         sha256: manifest.sha256,
     }))

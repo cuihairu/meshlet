@@ -56,6 +56,10 @@ while (($#)); do
   esac
 done
 [[ $version =~ ^[A-Za-z0-9._-]+$ ]] || fail 'invalid release tag'
+# The release tag determines which update channel this node follows. Nightly
+# (and other dev tags) receive daily builds; every other tag is a stable
+# release and only ever sees stable releases.
+if [[ $version == nightly || $version == *dev* ]]; then channel=dev; else channel=stable; fi
 [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail 'invalid repository name'
 [[ $(uname -s) == Linux ]] || fail 'this installer requires Linux with systemd'
 case $(uname -m) in
@@ -172,6 +176,12 @@ private_key_file = "/etc/meshlet/agent.key"
 poll_interval_secs = 30
 CONFIG
       printf 'hub_endpoint = %s\n' "$(quote_toml "$hub_endpoint")"
+      # Record the install channel so automatic checks never cross channels.
+      printf '\n[upgrade]\nenabled = true\ncheck_interval_secs = 3600\n'
+      printf 'channel = %s\n' "$channel"
+      if [[ -n $server_url ]]; then
+        printf 'index_url = %s\n' "$(quote_toml "${server_url%/}/api/v1/release-index")"
+      fi
     } > "$work_dir/config.toml"
   fi
   install -m 0600 -o "$account" -g "$account" "$work_dir/config.toml" "$config"

@@ -6,9 +6,12 @@
 //! binary and starts the new version.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::self_update;
+use meshlet_updater::{
+    decide_update, read_check_state, write_check_state, UpdateCheckState, UpdateDecision,
+};
 
 /// Derive the updater CLI path from the running agent executable: the CLI ships
 /// in the same install directory (`install.ps1` / `install.sh` place all binaries
@@ -35,13 +38,24 @@ impl super::Agent {
             return;
         }
         self.last_update_check = Some(Instant::now());
-        let Ok(manifest) = self_update::fetch_manifest(&self.server_url) else {
-            return;
-        };
-        let Ok(self_update::UpdateCheck::Available(plan)) =
-            self_update::plan_update(env!("CARGO_PKG_VERSION"), manifest)
-        else {
-            return;
+        let current = meshlet_domain::build_version();
+        // A configured release index is the channel-aware face: the channel is
+        // recorded in agent.toml and only releases of that channel are compared.
+        // Without one, keep the legacy single-manifest behaviour so existing
+        // installs are unaffected.
+        let plan = if let Some(index_url) = self.upgrade.index_url.clone() {
+            match self.check_release_index(&index_url, current) {
+                Some(plan) => plan,
+                None => return,
+            }
+        } else {
+            let Ok(manifest) = self_update::fetch_manifest(&self.server_url) else {
+                return;
+            };
+            match self_update::plan_update(current, manifest) {
+                Ok(self_update::UpdateCheck::Available(plan)) => plan,
+                _ => return,
+            }
         };
         let staged = self_update::stage_and_handoff(&plan, &self.state_dir, self.hosting);
         let result = match staged {
@@ -67,6 +81,21 @@ impl super::Agent {
             let _ = meshlet_updater::clear_marker(Path::new(&self.state_dir));
             return;
         }
+        // The status face (`meshlet update`) reads this document. Only a
+        // successfully launched updater gets to mark the pending update handed
+        // off; a failed launch leaves it at Detected so the next round retries.
+        if self.upgrade.index_url.is_some() {
+            if let Some(mut state) = read_check_state(Path::new(&self.state_dir)) {
+                let staged = meshlet_updater::staging_path_for(&result.binary_path);
+                if state
+                    .mark_downloaded(&staged.display().to_string())
+                    .and_then(|_| state.mark_handed_off())
+                    .is_ok()
+                {
+                    let _ = write_check_state(Path::new(&self.state_dir), &state);
+                }
+            }
+        }
 
         tracing::info!(
             from_version = %result.from_version,
@@ -76,6 +105,53 @@ impl super::Agent {
         self.update_exit
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
+
+    /// Check the channel-tagged release index and persist the outcome for the
+    /// `meshlet update` status face. Any fetch/parse failure is recorded but
+    /// never turns into an update: the running binary keeps serving traffic.
+    fn check_release_index(
+        &self,
+        index_url: &str,
+        current_version: &str,
+    ) -> Option<self_update::UpdatePlan> {
+        let state_dir = Path::new(&self.state_dir);
+        let mut state = read_check_state(state_dir)
+            .unwrap_or_else(|| UpdateCheckState::new(self.upgrade.channel));
+        state.channel = self.upgrade.channel;
+        let decision = match self_update::fetch_release_index(index_url) {
+            Ok(index) => decide_update(current_version, self.upgrade.channel, &index),
+            Err(error) => {
+                state.record_failure(&error, unix_secs());
+                let _ = write_check_state(state_dir, &state);
+                return None;
+            }
+        };
+        state.record_decision(&decision, unix_secs());
+        let _ = write_check_state(state_dir, &state);
+        match decision {
+            UpdateDecision::Available {
+                version,
+                url,
+                sha256,
+            } => {
+                let current = meshlet_domain::parse_build_version(current_version)?.version;
+                Some(self_update::UpdatePlan {
+                    current_version: current,
+                    target_version: version,
+                    url,
+                    sha256,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+fn unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Spawn the updater detached from the current process so it keeps running after

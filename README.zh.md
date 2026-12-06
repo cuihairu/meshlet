@@ -57,7 +57,9 @@ curl -fsSL https://github.com/cuihairu/meshlet/releases/download/nightly/install
   --name 'home-linux'
 ```
 
-然后在控制台批准设备并应用当前修订。重复执行同一角色命令即为升级——TOML、私钥、设备凭据与数据库保留，但已安装设备不会每天自动升级。`--no-start` 可只安装不启动。
+然后在控制台批准设备并应用当前修订。重复执行同一角色命令即为升级——TOML、私钥、设备凭据与数据库保留。
+
+全新安装会把发布渠道写入 `agent.toml` 的 `[upgrade]`：`nightly`（或其他 dev 标签）跟进每日 `dev` 渠道，其他标签跟进 `stable`。自动检查每小时读取 hub 的 `/api/v1/release-index`，并按构建内嵌的提交日期比较——即使两个每日构建的包版本相同也能分出新旧；stable 节点永远不会收到 dev 构建，反之亦然。已有安装保留原配置，如需启用请在 `agent.toml` 中设置 `enabled = true`、`channel = "dev"`（或 `"stable"`）和 `index_url = "https://<hub>/api/v1/release-index"`；`meshlet update` 可查看最近一次检查结果。`--no-start` 可只安装不启动。
 
 ```bash
 systemctl status meshlet-server   # 设备端改为 meshlet-agent

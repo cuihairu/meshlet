@@ -2739,6 +2739,7 @@ dependencies = [
 name = "meshlet-updater"
 version = "0.1.0"
 dependencies = [
+ "meshlet-domain",
  "semver",
  "serde",
  "serde_json",

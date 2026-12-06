@@ -34,7 +34,9 @@ pub(crate) fn cmd_update(args: &[String]) {
         }
     };
 
-    let current_version = env!("CARGO_PKG_VERSION");
+    // Daily builds of one package version are distinguished by the embedded
+    // commit date, so the manual check must use the full build version too.
+    let current_version = meshlet_domain::build_version();
     let mut state = match read_check_state(&state_dir()) {
         Some(existing) => existing,
         None => UpdateCheckState::new(channel),

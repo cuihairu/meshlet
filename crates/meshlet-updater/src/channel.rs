@@ -3,11 +3,14 @@
 //! A node subscribes to exactly one channel (agent `upgrade.channel`); the remote
 //! publishes one index where every release is tagged with its channel. The decision
 //! rule is strict isolation: **only releases of the same channel are ever compared**
-//! against the running version, and the comparison is semver precedence — a stable
-//! node never sees a dev release no matter how high its version numbers, and vice
-//! versa. An unparseable current version refuses to decide (fail closed): without a
+//! against the running version. Within a channel the comparison is the build
+//! version: SemVer precedence with the embedded commit date as the tie-breaker,
+//! so two daily builds carrying the same package version are still ordered. The
+//! commit id itself is only an identifier and never affects the ordering. An
+//! unparseable current version refuses to decide (fail closed): without a
 //! comparable version there is no safe ordering, so no update is offered.
 
+use meshlet_domain::BuildOrder;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
@@ -64,14 +67,17 @@ impl ReleaseIndex {
         serde_json::from_str(body).ok()
     }
 
-    /// Releases of one channel, parsed to semver, highest first. Unparseable
-    /// versions are dropped: one bad entry must not shadow the good ones.
-    pub fn candidates(&self, channel: ReleaseChannel) -> Vec<(Version, &ChannelRelease)> {
-        let mut out: Vec<(Version, &ChannelRelease)> = self
+    /// Releases of one channel, parsed as build versions, highest first. The
+    /// commit date embedded in the build metadata breaks ties between two
+    /// daily builds of the same SemVer version; the commit id never does.
+    /// Unparseable versions are dropped: one bad entry must not shadow the good
+    /// ones.
+    pub fn candidates(&self, channel: ReleaseChannel) -> Vec<(BuildOrder, &ChannelRelease)> {
+        let mut out: Vec<(BuildOrder, &ChannelRelease)> = self
             .releases
             .iter()
             .filter(|r| r.channel == channel)
-            .filter_map(|r| r.version.parse::<Version>().ok().map(|v| (v, r)))
+            .filter_map(|r| meshlet_domain::parse_build_version(&r.version).map(|order| (order, r)))
             .collect();
         out.sort_by(|a, b| b.0.cmp(&a.0));
         out
@@ -96,26 +102,27 @@ pub enum UpdateDecision {
 
 /// Compare the running version against the index, scoped to `current_channel`.
 ///
-/// Equality is up-to-date even if the artifact was republished: only semver
-/// precedence moves the decision, so a re-uploaded same-version payload is a
-/// release-discipline problem, not something the client silently re-pulls.
+/// Equality is up-to-date even if the artifact was republished: only a newer
+/// SemVer release or a newer commit date moves the decision, so a re-uploaded
+/// same-version payload is a release-discipline problem, not something the
+/// client silently re-pulls.
 pub fn decide_update(
     current_version: &str,
     current_channel: ReleaseChannel,
     index: &ReleaseIndex,
 ) -> UpdateDecision {
-    let current = match current_version.trim().parse::<Version>() {
-        Ok(v) => v,
-        Err(_) => return UpdateDecision::Indeterminate,
+    let current = match meshlet_domain::parse_build_version(current_version) {
+        Some(order) => order,
+        None => return UpdateDecision::Indeterminate,
     };
     // Candidates come highest-first, so the first strictly-greater one is the best offer.
     let best = index
         .candidates(current_channel)
         .into_iter()
-        .find(|(version, _)| version > &current);
+        .find(|(order, _)| *order > current);
     match best {
-        Some((version, release)) => UpdateDecision::Available {
-            version,
+        Some((order, release)) => UpdateDecision::Available {
+            version: order.version,
             url: release.url.clone(),
             sha256: release.sha256.clone(),
         },
@@ -300,5 +307,38 @@ mod tests {
     fn malformed_index_body_parses_to_none() {
         assert!(ReleaseIndex::parse("not json").is_none());
         assert!(ReleaseIndex::parse(r#"{"releases": "nope"}"#).is_none());
+    }
+
+    #[test]
+    fn daily_builds_of_the_same_semver_are_ordered_by_commit_date() {
+        let idx = index(vec![
+            release(ReleaseChannel::Dev, "0.1.0+aaaaaaa.20261204"),
+            release(ReleaseChannel::Dev, "0.1.0+bbbbbbb.20261205"),
+        ]);
+        match decide_update("0.1.0+9999999.20261204", ReleaseChannel::Dev, &idx) {
+            UpdateDecision::Available { version, .. } => {
+                assert_eq!(version, Version::parse("0.1.0+bbbbbbb.20261205").unwrap())
+            }
+            other => panic!("expected Available, got {other:?}"),
+        }
+        // A newer commit id alone never counts as newer: the id identifies a
+        // build, it does not order one.
+        let only_sha = index(vec![release(ReleaseChannel::Dev, "0.1.0+zzzzzzz")]);
+        assert_eq!(
+            decide_update("0.1.0+aaaaaaa", ReleaseChannel::Dev, &only_sha),
+            UpdateDecision::UpToDate
+        );
+    }
+
+    #[test]
+    fn older_commit_date_is_not_offered_as_an_update() {
+        let idx = index(vec![release(
+            ReleaseChannel::Stable,
+            "0.1.0+aaaaaaa.20261204",
+        )]);
+        assert_eq!(
+            decide_update("0.1.0+bbbbbbb.20261205", ReleaseChannel::Stable, &idx),
+            UpdateDecision::UpToDate
+        );
     }
 }

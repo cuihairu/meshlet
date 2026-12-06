@@ -32,8 +32,6 @@ pub use build::{
     build_version, highest_version, is_outdated, parse_build_version, split_build_version,
     BuildOrder,
 };
-pub use networking::{cidr, egress, ipam, peer_routes, relay_set};
-pub use presence::{health, p2p};
 pub use cidr::{CidrError, Ipv4Cidr};
 pub use config_state::{desired_config_hash, ConfigApplyBackend, ConfigLedger, LedgerError};
 pub use conflict::{
@@ -53,6 +51,7 @@ pub use health::{
 };
 pub use invites::{generate_token, token_hash, Invite, InviteError};
 pub use ipam::{Ipam, IpamError};
+pub use networking::{cidr, egress, ipam, peer_routes, relay_set};
 pub use p2p::{
     classify_probe, classify_promote_probe, decide_direct_path, decide_direct_path_with_trust,
     direct_peer_allowed_ips, endpoint_candidates, is_lan_reachable, is_private_ip,
@@ -61,8 +60,8 @@ pub use p2p::{
     DirectEndpointReport, DirectLinkStatus, DirectPeerError, EndpointCandidate, EndpointKind,
     NatMappingBehavior, PeerEndpoints, PeerLinkAction, PeerLinkState, PeerVersion, ProbeResult,
     PunchSuitability, StunFailure, StunProbeOutcome, DIRECT_HEALTH_WINDOW_SECS,
-    DIRECT_PERSISTENT_KEEPALIVE_SECS,
-    DIRECT_PROBE_INTERVAL_SECS, DIRECT_PROMOTE_FRESH_SECS, MAX_PROMOTE_ATTEMPTS,
+    DIRECT_PERSISTENT_KEEPALIVE_SECS, DIRECT_PROBE_INTERVAL_SECS, DIRECT_PROMOTE_FRESH_SECS,
+    MAX_PROMOTE_ATTEMPTS,
 };
 pub use peer_routes::{
     all_published_routes, client_hub_peer_allowed_ips, hub_device_peers, hub_peer_allowed_ips,
@@ -72,6 +71,7 @@ pub use presence::{
     evaluate, evaluate_with_defaults, Presence, PresenceInput, PresenceSource, PresenceState,
     PresenceThresholds,
 };
+pub use presence::{health, p2p};
 pub use quality::{
     score_path, PathAction, PathEvaluation, PathKind, PathScore, PathSwitchPolicy, QualityDecision,
     QualityWindow, CONFIRM_ROUNDS, IMPROVEMENT_TO_DIRECT_RATIO, MIN_IMPROVEMENT_RATIO,
