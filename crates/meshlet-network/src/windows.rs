@@ -28,6 +28,7 @@
 mod backend;
 pub use backend::WindowsNetworkBackend;
 mod diagnostics;
+mod egress;
 mod nat;
 mod netsh;
 mod parsing;

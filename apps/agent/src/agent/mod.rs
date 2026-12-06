@@ -493,16 +493,22 @@ impl Agent {
         // NET-STAB-01: record this boot in the persistent ledger (restart count)
         // before the config is moved into the fields below.
         let slo = crate::slo::SloRuntime::start(std::path::Path::new(&config.state_dir));
-        // NET-STAB-09: egress active-backup (Linux-only; the config order must
-        // be non-empty to arm it). A bad order disables the manager with a
-        // named warn — it never blocks the agent from starting.
-        #[cfg(target_os = "linux")]
+        // NET-STAB-09: egress active-backup (Linux and Windows; the config
+        // order must be non-empty to arm it). A bad order disables the
+        // manager with a named warn — it never blocks the agent from starting.
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         let egress = if config.dataplane.egress.active_backup.is_empty() {
             None
         } else {
+            #[cfg(target_os = "linux")]
+            let kernel = Box::new(crate::egress::LinuxEgressKernel(backend.clone()))
+                as Box<dyn crate::egress::EgressKernel>;
+            #[cfg(target_os = "windows")]
+            let kernel = Box::new(crate::egress::WindowsEgressKernel(backend.clone()))
+                as Box<dyn crate::egress::EgressKernel>;
             match crate::egress::EgressManager::new(
                 config.dataplane.egress.active_backup.clone(),
-                Box::new(crate::egress::LinuxEgressKernel(backend.clone())),
+                kernel,
             ) {
                 Ok(m) => {
                     tracing::info!(
@@ -517,10 +523,12 @@ impl Agent {
                 }
             }
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         let egress: Option<crate::egress::EgressManager> = {
             if !config.dataplane.egress.active_backup.is_empty() {
-                tracing::warn!("dataplane.egress.active_backup is Linux-only; ignoring");
+                tracing::warn!(
+                    "dataplane.egress.active_backup is Linux/Windows-only; ignoring"
+                );
             }
             None
         };

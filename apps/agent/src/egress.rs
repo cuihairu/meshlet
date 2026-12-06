@@ -113,6 +113,40 @@ impl EgressKernel for LinuxEgressKernel {
     }
 }
 
+/// Production kernel face on Windows: interface-metric re-weighting through
+/// the netsh plan layer (the platform counterpart of [`LinuxEgressKernel`];
+/// Windows re-weights **interface** metrics instead of route metrics, see the
+/// `windows/egress` module docs in meshlet-network for why).
+#[cfg(target_os = "windows")]
+pub struct WindowsEgressKernel(pub meshlet_network::SystemBackend);
+
+#[cfg(target_os = "windows")]
+impl EgressKernel for WindowsEgressKernel {
+    fn outlets(&self) -> Result<Vec<OutletReading>, meshlet_network::NetworkError> {
+        Ok(self
+            .0
+            .egress_outlets_sync()?
+            .into_iter()
+            .map(|r| OutletReading {
+                interface: r.interface,
+                gateway: r.gateway,
+            })
+            .collect())
+    }
+
+    fn apply_order(&self, order: &[String]) -> Result<(), meshlet_network::NetworkError> {
+        self.0.apply_active_backup_sync(order).map(|_| ())
+    }
+
+    fn probe(&self, interface: &str, gateway: Ipv4Addr) -> Option<u128> {
+        self.0.probe_outlet_sync(gateway, interface)
+    }
+
+    fn freshest_handshake_age(&self) -> Result<Option<u64>, meshlet_network::NetworkError> {
+        Ok(self.0.handshake_ages_sync()?.values().min().copied())
+    }
+}
+
 /// Per-outlet evidence row (the SLO snapshot's egress section, per outlet).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutletHealth {

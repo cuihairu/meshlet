@@ -5,14 +5,14 @@ use super::parsing::{
 use crate::windows_console::NoWindowCommand;
 use crate::{NetworkDiagnostics, NetworkError, WgPeerDiagnostic};
 use meshlet_netdriver::{
-    classify_media, detect_tunnels, parse_wifi_interfaces, DefaultRoute, InterfaceErrorCounters,
+    classify_media, detect_tunnels, parse_wifi_interfaces, InterfaceErrorCounters,
     InterfaceMedia, LinkDiagnostics,
 };
 use std::net::Ipv4Addr;
 
 /// Run a PowerShell expression and parse its compact JSON output. Failure or
 /// invalid JSON yields `None` (missing evidence, never fabricated).
-fn powershell_json(expr: &str) -> Option<serde_json::Value> {
+pub(super) fn powershell_json(expr: &str) -> Option<serde_json::Value> {
     let out = std::process::Command::new("powershell")
         .args(["-NoProfile", "-Command", expr])
         .no_window()
@@ -125,19 +125,8 @@ impl WindowsNetworkBackend {
     ) -> LinkDiagnostics {
         // Default routes: effective metric (RouteMetric + InterfaceMetric), one
         // entry per 0.0.0.0/0 route. Multiple rows are the drift signal (task #84).
-        let default_routes = powershell_json("Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { [PSCustomObject]@{ via=$_.NextHop; interface=$_.InterfaceAlias; metric=([int]$_.RouteMetric + [int]$_.InterfaceMetric) } } | ConvertTo-Json -Compress")
-            .map(|v| {
-                v.as_array()
-                    .map(|arr| arr.iter().map(|item| DefaultRoute {
-                        via: json_str(item, "via"),
-                        interface: json_str(item, "interface"),
-                        metric: json_u64(item, "metric") as u32,
-                    }).collect())
-                    .unwrap_or_else(|| serde_json::from_value::<DefaultRoute>(v)
-                        .map(|r| vec![r])
-                        .unwrap_or_default())
-            })
-            .unwrap_or_default();
+        // One shared reading source with the egress active-backup layer.
+        let default_routes = super::egress::read_default_routes_sync();
 
         // Media classification: reuse the interface inventory already collected
         // (no second query). Wi-Fi interfaces get the MediaType::Wifi kind here;

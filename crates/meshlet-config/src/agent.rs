@@ -342,7 +342,8 @@ pub struct DataplaneConfig {
     /// NET-STAB-09 multi-egress active-backup: priority-ordered uplinks; the
     /// agent probes each uplink's own gateway on a cadence and re-weights the
     /// kernel's default routes when the decision layer calls for a switch.
-    /// Empty = feature off (Linux-only at runtime).
+    /// Empty = feature off (Linux and Windows at runtime; Linux re-weights
+    /// route metrics, Windows re-weights interface metrics).
     pub egress: EgressConfig,
 }
 
