@@ -1777,3 +1777,45 @@ fn both_costly_leaves_lan_faces_and_established_links_alone() {
     );
     assert!(records.iter().all(|r| r.action != "demote"));
 }
+
+/// Task #84: an established LAN direct link must not flip to the trusted
+/// ZeroTier underlay just because the same-LAN face loses reachability for one
+/// round (candidate set jitters). The face stabilizer holds the committed LAN
+/// face until a challenger wins `FACE_SWITCH_CONFIRM_ROUNDS` consecutive rounds.
+#[test]
+fn task84_lan_face_does_not_flip_to_underlay_on_a_single_jitter_round() {
+    let lan_face = lan("192.168.1.50", 51820);
+    let zt_face = EndpointCandidate::underlay("10.147.19.166".parse().unwrap(), 51820);
+    // Both faces remain advertised by the server; only reachability classification jitters.
+    let wanted = vec![peer("dev-b", "10.240.0.3", &[zt_face, lan_face])];
+    let trusted = [cidr("10.147.19.0/24")];
+    let mut current = BTreeMap::new();
+
+    // Round 1: LAN reachable -> commit LAN face, promote.
+    let (u1, _) = plan_updates_logged_with_trust(
+        &wanted, &[cidr(HOME)], &trusted, cidr(OVERLAY), "10.240.0.2".parse().unwrap(),
+        &mut current, &BTreeMap::new(), &BTreeMap::new(), &BTreeSet::new(),
+        &BTreeSet::new(), &BTreeMap::new(), &PathHealthContext::inert(), None,
+    );
+    assert!(u1.iter().any(|u| matches!(u, DirectUpdate::Promote { endpoint, .. } if *endpoint == lan_face.socket())),
+        "round 1 promotes via the LAN face");
+    assert_eq!(current["dev-b"].face_stability.committed(), Some(lan_face));
+
+    // Round 2: LAN suddenly out of my subnets -> fresh decision is TrustedUnderlay,
+    // but only one challenger round -> hold LAN (no new Promote).
+    let (u2, _) = plan_updates_logged_with_trust(
+        &wanted, &[], &trusted, cidr(OVERLAY), "10.240.0.2".parse().unwrap(),
+        &mut current, &BTreeMap::new(), &BTreeMap::new(), &BTreeSet::new(),
+        &BTreeSet::new(), &BTreeMap::new(), &PathHealthContext::inert(), None,
+    );
+    assert!(u2.is_empty(), "one jitter round must not switch the face: {u2:?}");
+    assert_eq!(current["dev-b"].face_stability.committed(), Some(lan_face));
+
+    // Round 3: still jittering, challenger streak = 2 -> still hold (confirm=3).
+    let (u3, _) = plan_updates_logged_with_trust(
+        &wanted, &[], &trusted, cidr(OVERLAY), "10.240.0.2".parse().unwrap(),
+        &mut current, &BTreeMap::new(), &BTreeMap::new(), &BTreeSet::new(),
+        &BTreeSet::new(), &BTreeMap::new(), &PathHealthContext::inert(), None,
+    );
+    assert!(u3.is_empty(), "two jitter rounds still hold the committed face: {u3:?}");
+}

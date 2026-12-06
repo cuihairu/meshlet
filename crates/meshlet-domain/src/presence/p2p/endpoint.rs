@@ -166,11 +166,163 @@ pub fn decide_direct_path_with_trust(
     DirectDecision::Relay
 }
 
+/// Consecutive rounds a competing direct face must win before it replaces the
+/// committed face (2026-12-07 task #84). At the 30s probe cadence, 3 rounds = 90s.
+pub const FACE_SWITCH_CONFIRM_ROUNDS: u8 = 3;
+/// Minimum rounds between two face switches (prevents LAN↔ZeroTier ping-pong).
+pub const FACE_SWITCH_COOLDOWN_ROUNDS: u8 = 6;
+
+/// Sticky face selection for one peer (task #84, 2026-12-07). The plain
+/// [decide_direct_path_with_trust] re-picks the highest-priority face on every
+/// round: when candidates jitter (a same-LAN face appears/disappears), the
+/// endpoint flips between LAN and trusted-underlay even though the current path
+/// is healthy. Observed on cuihaitao/work-runner: the endpoint drifted from the
+/// LAN face to the ZeroTier face without any link failure.
+///
+/// This stateful wrapper keeps the last committed face until a challenger has
+/// been selected by [decide_direct_path_with_trust] for `confirm_rounds`
+/// consecutive rounds AND `cooldown_rounds` have elapsed since the last switch.
+/// It is pure (no IO, no clock — callers drive rounds), so the hysteresis policy
+/// is unit-testable. Two escape hatches keep it from stranding a peer:
+///
+/// - a [DirectDecision::Relay] decision is passed through immediately (no
+///   stickiness to a face the selector itself gave up);
+/// - a committed face that disappears from the candidate set entirely is
+///   released immediately (no stickiness to a face that can no longer be dialed).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FaceStabilizer {
+    /// The committed path, kept with its exact decision variant (SameLan /
+    /// TrustedUnderlay / HolePunch) so sticking never changes the face kind.
+    committed: Option<DirectDecision>,
+    challenger: Option<EndpointCandidate>,
+    challenger_rounds: u8,
+    cooldown_rounds: u8,
+}
+
+impl FaceStabilizer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The face currently committed (for diagnostics/tests).
+    pub fn committed(&self) -> Option<EndpointCandidate> {
+        decision_candidate(self.committed?)
+    }
+
+    /// Drop stickiness to a face the probe window has confirmed degraded. A
+    /// degraded face is a hard signal (same class as Relay / face vanished):
+    /// never hold the link on a face the caller says is bad. Idempotent.
+    pub fn release(&mut self, face: EndpointCandidate) {
+        let is_committed = self
+            .committed
+            .and_then(decision_candidate)
+            .map(|c| c == face)
+            .unwrap_or(false);
+        if is_committed {
+            self.committed = None;
+            self.challenger = None;
+            self.challenger_rounds = 0;
+        }
+    }
+
+    /// Feed one round's freshly-decided path and return the path to actually use.
+    /// `available` is the candidate set of this round: a committed face that is
+    /// no longer present is released (it cannot be dialed). Defaults to the
+    /// decided face when the caller has no candidate set to hand in.
+    pub fn observe(
+        &mut self,
+        fresh: DirectDecision,
+        available: &[EndpointCandidate],
+        confirm_rounds: u8,
+        cooldown_rounds: u8,
+    ) -> DirectDecision {
+        let fresh_face = match fresh {
+            DirectDecision::SameLan(c)
+            | DirectDecision::TrustedUnderlay(c)
+            | DirectDecision::HolePunch(c) => Some(c),
+            DirectDecision::Relay => {
+                // No path: release stickiness, never hold a dead face.
+                self.committed = None;
+                self.challenger = None;
+                self.challenger_rounds = 0;
+                return fresh;
+            }
+        };
+        let Some(fresh_face) = fresh_face else {
+            return fresh;
+        };
+
+        // Release a committed face that vanished from the candidate set.
+        let committed = match self.committed {
+            Some(d) => match decision_candidate(d) {
+                Some(c) if !available.contains(&c) => {
+                    self.committed = None;
+                    self.challenger = None;
+                    self.challenger_rounds = 0;
+                    None
+                }
+                Some(_) => Some(d),
+                None => None,
+            },
+            None => None,
+        };
+
+        // Tick down the cooldown once per round.
+        if self.cooldown_rounds > 0 {
+            self.cooldown_rounds -= 1;
+        }
+
+        let Some(committed) = committed else {
+            // First direct decision commits immediately (nothing to switch from).
+            self.committed = Some(fresh);
+            self.challenger = None;
+            self.challenger_rounds = 0;
+            return fresh;
+        };
+
+        if decision_candidate(committed) == Some(fresh_face) {
+            // Fresh agrees with the committed face: clear any pending challenger.
+            self.challenger = None;
+            self.challenger_rounds = 0;
+            return fresh;
+        }
+
+        // A different face is preferred this round. Count consecutive rounds.
+        if self.challenger == Some(fresh_face) {
+            self.challenger_rounds = self.challenger_rounds.saturating_add(1);
+        } else {
+            self.challenger = Some(fresh_face);
+            self.challenger_rounds = 1;
+        }
+
+        if self.challenger_rounds >= confirm_rounds.max(1) && self.cooldown_rounds == 0 {
+            self.committed = Some(fresh);
+            self.challenger = None;
+            self.challenger_rounds = 0;
+            self.cooldown_rounds = cooldown_rounds;
+            fresh
+        } else {
+            // Stick to the committed path, with its exact decision variant.
+            committed
+        }
+    }
+}
+
+/// The candidate carried by a direct decision (`None` for relay).
+fn decision_candidate(decision: DirectDecision) -> Option<EndpointCandidate> {
+    match decision {
+        DirectDecision::SameLan(c)
+        | DirectDecision::TrustedUnderlay(c)
+        | DirectDecision::HolePunch(c) => Some(c),
+        DirectDecision::Relay => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         decide_direct_path, decide_direct_path_with_trust, is_private_ip, is_trusted_underlay,
-        DirectDecision, EndpointCandidate, EndpointKind,
+        DirectDecision, EndpointCandidate, EndpointKind, FaceStabilizer,
     };
     use crate::p2p::test_support::{cidr, lan, public, HOME};
     use std::net::Ipv4Addr;
@@ -299,6 +451,119 @@ mod tests {
             &trusted,
             &underlay("10.147.19.166", 52931)
         ));
+    }
+
+    // ------------------------------------------------------ face stability ----
+
+    #[test]
+    fn stabilizer_commits_first_face_immediately() {
+        let mut stab = FaceStabilizer::new();
+        let lan_decision = DirectDecision::SameLan(lan("192.168.1.50", 51820));
+        let available = [lan("192.168.1.50", 51820)];
+        let out = stab.observe(lan_decision, &available, 3, 6);
+        assert_eq!(out, lan_decision);
+        assert_eq!(stab.committed(), Some(lan("192.168.1.50", 51820)));
+    }
+
+    #[test]
+    fn stabilizer_holds_committed_face_until_confirm_rounds() {
+        let mut stab = FaceStabilizer::new();
+        let lan_face = lan("192.168.1.50", 51820);
+        let zt_face = underlay("10.147.19.166", 51820);
+        let available = [lan_face, zt_face];
+        let lan_decision = DirectDecision::SameLan(lan_face);
+        let zt_decision = DirectDecision::TrustedUnderlay(zt_face);
+
+        stab.observe(lan_decision, &available, 3, 6); // commit LAN
+        // One round preferring ZT: still hold LAN.
+        assert_eq!(stab.observe(zt_decision, &available, 3, 6), lan_decision);
+        assert_eq!(stab.observe(zt_decision, &available, 3, 6), lan_decision);
+        // Third consecutive round: switch to ZT.
+        assert_eq!(stab.observe(zt_decision, &available, 3, 6), zt_decision);
+        assert_eq!(stab.committed(), Some(zt_face));
+    }
+
+    #[test]
+    fn stabilizer_resets_streak_on_a_different_challenger() {
+        let mut stab = FaceStabilizer::new();
+        let a = lan("192.168.1.50", 51820);
+        let b = underlay("10.147.19.166", 51820);
+        let c = underlay("10.147.19.167", 51820);
+        let available = [a, b, c];
+        let dec_a = DirectDecision::SameLan(a);
+        let dec_b = DirectDecision::TrustedUnderlay(b);
+        let dec_c = DirectDecision::TrustedUnderlay(c);
+
+        stab.observe(dec_a, &available, 3, 6);
+        stab.observe(dec_b, &available, 3, 6); // b streak = 1
+        assert_eq!(stab.observe(dec_c, &available, 3, 6), dec_a); // challenger changed -> c=1
+        stab.observe(dec_b, &available, 3, 6); // b streak = 1 again (not carried)
+        assert_eq!(stab.observe(dec_b, &available, 3, 6), dec_a); // b streak = 2, still held
+    }
+
+    #[test]
+    fn stabilizer_cooldown_blocks_another_switch() {
+        let mut stab = FaceStabilizer::new();
+        let a = lan("192.168.1.50", 51820);
+        let b = underlay("10.147.19.166", 51820);
+        let available = [a, b];
+        let dec_a = DirectDecision::SameLan(a);
+        let dec_b = DirectDecision::TrustedUnderlay(b);
+
+        stab.observe(dec_a, &available, 3, 6);
+        for _ in 0..3 {
+            stab.observe(dec_b, &available, 3, 6);
+        }
+        assert_eq!(stab.committed(), Some(b), "switched to b");
+
+        // Immediately prefer A again for 3 rounds: cooldown still active -> hold B.
+        for _ in 0..3 {
+            assert_eq!(stab.observe(dec_a, &available, 3, 6), dec_b);
+        }
+        // Once cooldown elapses, A wins after confirm rounds.
+        for _ in 0..6 {
+            stab.observe(dec_a, &available, 3, 6);
+        }
+        assert_eq!(stab.committed(), Some(a));
+    }
+
+    #[test]
+    fn stabilizer_relay_releases_stickiness_immediately() {
+        let mut stab = FaceStabilizer::new();
+        let a = lan("192.168.1.50", 51820);
+        let available = [a];
+        stab.observe(DirectDecision::SameLan(a), &available, 3, 6);
+        assert_eq!(
+            stab.observe(DirectDecision::Relay, &available, 3, 6),
+            DirectDecision::Relay
+        );
+        assert_eq!(stab.committed(), None);
+    }
+
+    #[test]
+    fn stabilizer_releases_committed_face_gone_from_candidates() {
+        let mut stab = FaceStabilizer::new();
+        let a = lan("192.168.1.50", 51820);
+        let b = underlay("10.147.19.166", 51820);
+        stab.observe(DirectDecision::SameLan(a), &[a, b], 3, 6);
+        // 'a' disappeared: only 'b' available -> 'a' released, 'b' commits at once.
+        let out = stab.observe(DirectDecision::TrustedUnderlay(b), &[b], 3, 6);
+        assert_eq!(out, DirectDecision::TrustedUnderlay(b));
+        assert_eq!(stab.committed(), Some(b));
+    }
+
+    #[test]
+    fn stabilizer_preserves_holepunch_variant_when_sticking() {
+        let mut stab = FaceStabilizer::new();
+        let pub_face = public("203.0.113.5", 51820);
+        let zt_face = underlay("10.147.19.166", 51820);
+        let available = [pub_face, zt_face];
+        let dec_pub = DirectDecision::HolePunch(pub_face);
+        let dec_zt = DirectDecision::TrustedUnderlay(zt_face);
+        stab.observe(dec_pub, &available, 3, 6);
+        assert_eq!(stab.observe(dec_zt, &available, 3, 6), dec_pub);
+        assert_eq!(stab.observe(dec_zt, &available, 3, 6), dec_pub);
+        assert_eq!(stab.observe(dec_zt, &available, 3, 6), dec_zt);
     }
 
     // ------------------------------------------------------- private check ----

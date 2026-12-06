@@ -458,6 +458,7 @@ mod tests {
             tx_bytes: 0,
             candidates: vec![],
             last_direct: None,
+            face_stability: Default::default(),
         };
         let (ok, mode, _) = dial_verdict(Some(&peer(PeerLinkState::Direct)));
         assert!(ok);

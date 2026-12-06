@@ -30,6 +30,7 @@ fn direct_peer(key: &str, vip: &str, state: PeerLinkState) -> DirectPeer {
         tx_bytes: 0,
         candidates: vec![],
         last_direct: None,
+        face_stability: Default::default(),
     }
 }
 

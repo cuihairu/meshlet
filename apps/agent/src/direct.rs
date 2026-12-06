@@ -80,6 +80,10 @@ pub struct DirectPeer {
     /// fails (3 rounds without a handshake) — a dead face must not deadlock.
     /// Reset after restart (not persisted in the ledger).
     pub last_direct: Option<meshlet_domain::EndpointCandidate>,
+    /// Task #84: face-stickiness state — holds the committed direct face across
+    /// rounds so a jittering candidate set cannot flip LAN↔underlay endpoints on
+    /// a healthy link. Reset after restart (not persisted in the ledger).
+    pub face_stability: meshlet_domain::FaceStabilizer,
 }
 
 /// Direct manager: peer public key → management state. Retained across cycles
@@ -401,6 +405,7 @@ impl DirectManager {
                     tx_bytes: 0,
                     candidates: vec![],
                     last_direct: None,
+                    face_stability: Default::default(),
                 },
             );
         }
@@ -721,6 +726,14 @@ pub fn plan_updates_logged_with_trust(
             .get(&key)
             .map(|entry| entry.state)
             .unwrap_or(PeerLinkState::Relay);
+        // Task #84: carry the per-peer face-stickiness state across rounds. It is
+        // snapshotted here (before any `current.insert` in this round) so every
+        // branch below persists the same state; `observe` advances it at the
+        // decision point.
+        let mut face_stability = current
+            .get(&key)
+            .map(|entry| entry.face_stability.clone())
+            .unwrap_or_default();
         // Decide the direct path. Re-promotion after falling back to relay
         // prefers the memory face: the endpoint actually used by the last
         // direct link (including kernel-roamed faces absent from the server
@@ -769,7 +782,7 @@ pub fn plan_updates_logged_with_trust(
             .get(&key)
             .and_then(|entry| entry.last_direct)
             .filter(|c| is_viable_endpoint(c, my_lan_subnets, trusted_underlays, scope));
-        let decision = match state {
+        let mut decision = match state {
             PeerLinkState::Relay => {
                 match memory {
                     Some(c) if !unhealthy(&c) => {
@@ -813,6 +826,27 @@ pub fn plan_updates_logged_with_trust(
             }
             _ => decide_direct_path_with_trust(my_lan_subnets, trusted_underlays, &candidates),
         };
+        // Task #84: face stickiness. `decision` re-picks the highest-priority
+        // face every round; hold the committed face until a challenger wins N
+        // consecutive rounds and the cooldown elapsed. Apply only to the
+        // candidate-table decision — memory-face re-promotion (already sticky)
+        // is handled above and must not be overridden by a stale committed face.
+        if !used_memory_face {
+            // A probe-confirmed degraded committed face is a hard signal: release
+            // stickiness so a healthy face can take over this round (same class
+            // as Relay / a vanished face).
+            if let Some(committed) = face_stability.committed() {
+                if unhealthy(&committed) {
+                    face_stability.release(committed);
+                }
+            }
+            decision = face_stability.observe(
+                decision,
+                &candidates,
+                meshlet_domain::FACE_SWITCH_CONFIRM_ROUNDS,
+                meshlet_domain::FACE_SWITCH_COOLDOWN_ROUNDS,
+            );
+        }
         // SEL-003 recovery gate: fewer than N consecutive healthy rounds since
         // falling back to relay → stay on relay (no immediate switch back;
         // debouncing). The state machine may Promote again only once health
@@ -846,6 +880,7 @@ pub fn plan_updates_logged_with_trust(
                     tx_bytes: 0,
                     candidates: vec![],
                     last_direct,
+                    face_stability: face_stability.clone(),
                 },
             );
             continue;
@@ -884,6 +919,7 @@ pub fn plan_updates_logged_with_trust(
                         tx_bytes: 0,
                         candidates: vec![],
                         last_direct,
+                        face_stability: face_stability.clone(),
                     },
                 );
                 continue;
@@ -938,6 +974,7 @@ pub fn plan_updates_logged_with_trust(
                     tx_bytes: 0,
                     candidates: vec![],
                     last_direct,
+                    face_stability: face_stability.clone(),
                 },
             );
             continue;
@@ -976,6 +1013,7 @@ pub fn plan_updates_logged_with_trust(
                     tx_bytes: 0,
                     candidates: vec![],
                     last_direct,
+                    face_stability: face_stability.clone(),
                 },
             );
             continue;
@@ -1034,6 +1072,7 @@ pub fn plan_updates_logged_with_trust(
                     tx_bytes: 0,
                     candidates: vec![],
                     last_direct,
+                    face_stability: face_stability.clone(),
                 },
             );
             updates.push(DirectUpdate::Demote { public_key: key });
@@ -1204,6 +1243,7 @@ pub fn plan_updates_logged_with_trust(
                 tx_bytes: 0,
                 candidates: vec![],
                 last_direct,
+                face_stability: face_stability.clone(),
             },
         );
         // Ledger the decision: record one entry for any state transition or
