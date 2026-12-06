@@ -143,6 +143,44 @@ pub struct PeerEndpoints {
     pub punch_suitability: Option<PunchSuitability>,
 }
 
+/// One node's reported build version (item of the heartbeat response's
+/// `peers` list). `agent_version` is `None` for an agent that did not report
+/// one - an older build, or one that just restarted - and that absence is kept
+/// as `None` rather than filled in: "not reported" and "reported" are different
+/// facts for the tray's outdated marker.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PeerVersion {
+    pub device_id: DeviceId,
+    pub name: String,
+    #[serde(default)]
+    pub agent_version: Option<String>,
+}
+
+/// Versions of the other Active devices on this device's network (pure
+/// function). The caller passes a device list already filtered by network;
+/// this function only excludes self and non-Active devices, then sorts by
+/// device name so the display order is stable whatever the heartbeat order.
+///
+/// Unlike [`peer_endpoints_for`] a node without any data is still listed: a
+/// node whose version is unknown is exactly the node an operator needs to see.
+pub fn peer_versions_for(
+    self_id: &DeviceId,
+    devices: &[Device],
+    versions: &BTreeMap<DeviceId, String>,
+) -> Vec<PeerVersion> {
+    let mut out: Vec<PeerVersion> = devices
+        .iter()
+        .filter(|device| &device.id != self_id && device.is_active())
+        .map(|device| PeerVersion {
+            device_id: device.id.clone(),
+            name: device.name.clone(),
+            agent_version: versions.get(&device.id).cloned(),
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name).then(a.device_id.cmp(&b.device_id)));
+    out
+}
+
 /// Hub-side aggregation (pure function): collects direct-connect candidates of the other Active devices
 /// on the same network from `self_id`'s perspective. The caller passes a device list already
 /// filtered by network; this function only:
@@ -212,8 +250,8 @@ pub fn peer_endpoints_for(
 #[cfg(test)]
 mod tests {
     use super::{
-        endpoint_candidates, peer_endpoints_for, DeviceDirectState, DirectEndpointReport,
-        PeerEndpoints,
+        endpoint_candidates, peer_endpoints_for, peer_versions_for, DeviceDirectState,
+        DirectEndpointReport, PeerEndpoints, PeerVersion,
     };
     use crate::entities::{Device, DeviceId, DeviceStatus, NetworkId, Platform, SegmentId};
     use crate::p2p::test_support::{cidr, lan, public, OVERLAY};
@@ -583,5 +621,48 @@ mod tests {
         );
         assert!(json.contains(r#""kind":"lan""#));
         assert!(json.contains(r#""kind":"public""#));
+    }
+
+    // ------------------------------------------------ peer versions (hub) ----
+
+    #[test]
+    fn peer_versions_list_other_active_nodes_sorted_by_name() {
+        let mut versions = BTreeMap::new();
+        versions.insert(
+            DeviceId("dev-b".into()),
+            "0.1.0+2222222.20261204".to_string(),
+        );
+        // `dev-c` is active but reported no version: still listed, as `None`.
+        let devices = vec![
+            device("dev-a", "10.240.0.2", DeviceStatus::Active),
+            device("dev-c", "10.240.0.4", DeviceStatus::Active),
+            device("dev-b", "10.240.0.3", DeviceStatus::Active),
+            device("dev-r", "10.240.0.5", DeviceStatus::Revoked),
+        ];
+        let list = peer_versions_for(&DeviceId("dev-a".into()), &devices, &versions);
+        assert_eq!(
+            list.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["dev-b", "dev-c"]
+        );
+        assert_eq!(
+            list[0].agent_version.as_deref(),
+            Some("0.1.0+2222222.20261204")
+        );
+        assert_eq!(list[1].agent_version, None);
+    }
+
+    #[test]
+    fn peer_version_omits_an_unreported_version_on_the_wire() {
+        let json = serde_json::to_string(&PeerVersion {
+            device_id: DeviceId("dev-b".into()),
+            name: "edge-b".into(),
+            agent_version: None,
+        })
+        .unwrap();
+        assert!(json.contains(r#""agent_version":null"#));
+        // An older hub that sends no `agent_version` still parses for a newer agent.
+        let parsed: PeerVersion =
+            serde_json::from_str(r#"{"device_id":"dev-b","name":"edge-b"}"#).unwrap();
+        assert_eq!(parsed.agent_version, None);
     }
 }

@@ -26,6 +26,7 @@ fn main() {
             commands::save_config,
             commands::get_peers,
             commands::get_direct_peers,
+            commands::get_versions,
             commands::get_commands,
             commands::get_diag,
             commands::set_autostart,

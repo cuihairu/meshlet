@@ -646,6 +646,22 @@ pub fn record_device_hostname(
     }
 }
 
+/// Record the agent build version reported by the device (in-memory; overwritten by each
+/// heartbeat). `None`/blank means an older agent that does not report one - the node keeps no
+/// entry, which is exactly the "not reported" fact the tray shows.
+pub fn record_device_version(
+    state: &mut MeshState,
+    device_id: &DeviceId,
+    agent_version: Option<String>,
+) {
+    if let Some(version) = agent_version
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        state.device_versions.insert(device_id.clone(), version);
+    }
+}
+
 /// R-DIAG: record the device's latest round of network diagnostics snapshots (in-memory; overwritten by each heartbeat).
 /// `None` = the agent failed to collect / did not report -> remove the old snapshot (missing evidence stays visible; no stale readings are kept).
 pub fn record_diagnostics(

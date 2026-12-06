@@ -71,7 +71,7 @@ pub fn update_manifest(url: impl Into<String>, sha256: impl Into<String>) -> Upd
 pub fn system_status() -> SystemStatus {
     SystemStatus {
         status: "ok".into(),
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: meshlet_domain::build_version().to_string(),
     }
 }
 

@@ -7,6 +7,7 @@ use meshlet_domain::{
     EndpointLedger, RefreshInput,
 };
 use meshlet_network::DevicePlan;
+use std::path::Path;
 
 use crate::agent::direct_report::direct_report_from;
 use crate::agent::evidence::probe_decision;
@@ -72,7 +73,7 @@ impl super::Agent {
         // with the heartbeat. A collection failure is reported as `None` (server and console show "no snapshot",
         // so the missing evidence is visible), and never swallows the heartbeat itself.
         let diagnostics = self.backend.diagnostics_sync().ok();
-        server::heartbeat(
+        let receipt = server::heartbeat(
             &self.server_url,
             &self.token,
             self.last_handshake(),
@@ -81,9 +82,21 @@ impl super::Agent {
             direct_links,
             diagnostics,
             crate::ssh_sync::local_hostname(),
+            &self.hub_compat,
         )
-        .map(|_| ())
-        .map_err(|e| format!("heartbeat failed: {e}"))
+        .map_err(|e| format!("heartbeat failed: {e}"))?;
+        // The receipt carries the hub's and every node's build version: publish
+        // them for the local tray. A write failure only logs - versions are a
+        // display concern and must not fail the heartbeat.
+        let snapshot = super::versions::build_snapshot(
+            self.device_name.as_deref().unwrap_or_default(),
+            chrono::Utc::now().to_rfc3339(),
+            &receipt,
+        );
+        if let Err(error) = super::versions::write_snapshot(Path::new(&self.state_dir), &snapshot) {
+            tracing::debug!(%error, "versions snapshot not published");
+        }
+        Ok(())
     }
 
     /// §12 P2P: this machine's direct candidate endpoints (the WireGuard listen port + RFC1918 LAN addresses).

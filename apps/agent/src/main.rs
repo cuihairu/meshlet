@@ -32,11 +32,11 @@ fn main() -> std::process::ExitCode {
     if let Some(flag) = std::env::args().nth(1).as_deref() {
         match flag {
             "--version" | "-V" => {
-                println!("meshlet-agent {}", env!("CARGO_PKG_VERSION"));
+                println!("meshlet-agent {}", meshlet_domain::build_version());
                 return std::process::ExitCode::SUCCESS;
             }
             "--help" | "-h" => {
-                println!("meshlet-agent {}", env!("CARGO_PKG_VERSION"));
+                println!("meshlet-agent {}", meshlet_domain::build_version());
                 println!();
                 println!("Usage: meshlet-agent [--service] [agent.toml]");
                 return std::process::ExitCode::SUCCESS;

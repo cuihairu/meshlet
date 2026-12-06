@@ -61,6 +61,14 @@
     .mode-direct { color: #5dcaa5; }
     .mode-pending { color: #e3b778; }
     .mode-relay { color: #8fa1b3; }
+    .ver-latest { color: #5dcaa5; }
+    .ver-outdated { color: #ff8a8a; font-weight: 600; }
+    .ver-unknown { color: #9fb0bf; }
+    tr.ver-outdated-row td { background: #2a1518; }
+    tr.ver-outdated-row td:first-child { border-left: 3px solid #ef4444; }
+    .ver-summary { font-size: 11.5px; margin: 0 0 8px; color: #9fb0bf; }
+    .ver-summary.warn { color: #ff8a8a; }
+    .ver-hint { font-size: 11px; color: #8fa1b3; margin: 8px 0 0; line-height: 1.5; }
     .msg { margin-top: 10px; padding: 7px 10px; border-radius: 7px; background: #16382f; color: #8ee0c0; font-size: 12px; }
     .msg.err { background: #3d1f22; color: #f6a5a5; }
     .peer-card { border: 1px solid #273446; border-radius: 8px; padding: 8px 10px; margin-bottom: 7px; background: #131c27; }
@@ -104,7 +112,11 @@
       <div class="row"><span class="status-dot offline" id="statusDot"></span><span id="statusText">未知</span></div>
       <div class="kv"><span class="k" id="lblTunnelState">隧道状态</span><span class="v" id="tunnelState">—</span></div>
       <div class="kv"><span class="k" id="lblOverlayIp">本机 overlay IP</span><span class="v" id="overlayIp">—</span></div>
+      <div class="kv"><span class="k" id="lblServerVer">服务器版本</span><span class="v" id="serverVer">—</span></div>
+      <div class="kv"><span class="k" id="lblLatestVer">最高版本</span><span class="v" id="latestVer">—</span></div>
     </div>
+    <h2 id="verTitle">版本</h2>
+    <div class="card" id="verBody">...</div>
     <h2 id="lblHubCfg">Hub 配置</h2>
     <div class="card">
       <div class="row"><label for="serverUrl" id="lblServer">服务器地址</label><input id="serverUrl" type="text" placeholder="https://meshlet.example.com" /></div>
@@ -180,6 +192,10 @@
         modeDirect: 'direct', modePending: 'connecting', modeRelay: 'via hub',
         rttMeasured: 'measured', rttProbeFailed: 'probe failed', rttUnprobed: 'not probed', rttHandshakeFresh: 'handshake fresh', rttNoPath: 'no direct path',
         copyHint: 'Double-click to copy', copyFailed: 'Copy failed', handshakeHint: 'No handshake until a direct link is established',
+        verTitle: 'Versions', serverVer: 'Server version', latestVer: 'Highest version', verColNode: 'Node', verColVersion: 'Version', verColState: 'State',
+        verServer: 'Server (hub)', verSelf: 'This device', verLatest: 'Up to date', verOutdated: 'Below the highest', verUnknown: 'Not reported',
+        verSummary: '{outdated} below the highest version', verSummaryOk: 'The server and every node are on the highest version.',
+        verNoData: 'No version information yet. It appears after the agent\'s first heartbeat.', verHint: 'Red = below the highest version; upgrade those first. A node showing "not reported" runs an agent too old to report one.',
         readFailed: 'Read failed: ', statusUnknown: 'Unknown', statusError: 'Cannot read status', ipcMissing: 'Tauri IPC unavailable', sourceSocket: 'agent socket', sourceFiles: 'local files',
         diagLoading: 'Collecting diagnostics...', diagFailed: 'Diagnostics failed: ', routes: 'Route table', ifaces: 'Interfaces', wg: 'WireGuard peers',
         ifName: 'interface', ifAddr: 'address', ifState: 'state', wgEndpoint: 'endpoint', wgHandshake: 'handshake', wgTraffic: 'traffic',
@@ -200,6 +216,10 @@
         modeDirect: '直连', modePending: '建立中', modeRelay: '经 Hub 中继',
         rttMeasured: '实测', rttProbeFailed: '探测失败', rttUnprobed: '未探测', rttHandshakeFresh: '握手新鲜', rttNoPath: '无直连路径',
         copyHint: '双击复制', copyFailed: '复制失败', handshakeHint: '直连建立后才会产生握手',
+        verTitle: '版本', serverVer: '服务器版本', latestVer: '最高版本', verColNode: '节点', verColVersion: '版本', verColState: '状态',
+        verServer: '服务器（Hub）', verSelf: '本机', verLatest: '已是最高', verOutdated: '低于最高版本', verUnknown: '未上报',
+        verSummary: '{outdated} 个低于最高版本', verSummaryOk: '服务器和所有节点都是最高版本。',
+        verNoData: '暂无版本信息，agent 首次心跳后出现。', verHint: '红色 = 低于最高版本，建议优先升级。显示“未上报”的节点，其 agent 版本过旧，不上报版本号。',
         readFailed: '读取失败: ', statusUnknown: '未知', statusError: '无法读取状态', ipcMissing: 'Tauri IPC 不可用', sourceSocket: 'agent socket', sourceFiles: '本地文件',
         diagLoading: '诊断采集中...', diagFailed: '诊断失败: ', routes: '路由表', ifaces: '接口清单', wg: 'WireGuard 对端',
         ifName: '接口', ifAddr: '地址', ifState: '状态', wgEndpoint: '端点', wgHandshake: '握手', wgTraffic: '流量',
@@ -218,7 +238,9 @@
     function applyI18n() {
       const map = {
         title: 'title', tabConn: 'tabConn', tabDirect: 'tabDirect', tabDiag: 'tabDiag', tabCmd: 'tabCmd', tabGen: 'tabGen',
-        lblTunnelState: 'tunnelState', lblOverlayIp: 'overlayIp', lblHubCfg: 'hubCfg', lblServer: 'server', lblDevice: 'device', lblHub: 'hub',
+        lblTunnelState: 'tunnelState', lblOverlayIp: 'overlayIp', lblServerVer: 'serverVer', lblLatestVer: 'latestVer', verTitle: 'verTitle',
+        thVerNode: 'verColNode', thVerVersion: 'verColVersion', thVerState: 'verColState',
+        lblHubCfg: 'hubCfg', lblServer: 'server', lblDevice: 'device', lblHub: 'hub',
         btnSave: 'save', btnClose: 'close', peersTitle: 'peers', lblDirectTitle: 'directTitle', lblRoutes: 'routes', lblIfaces: 'ifaces', lblWg: 'wg',
         thIfName: 'ifName', thIfAddr: 'ifAddr', thIfState: 'ifState', thWgEndpoint: 'wgEndpoint', thWgHandshake: 'wgHandshake', thWgTraffic: 'wgTraffic',
         lblAutostart: 'autostart', lblAnim: 'anim', lblLang: 'lang', btnLogDir: 'logDir', lblGuardH2: 'guardH2', lblGuard: 'guard', lblGuardCurrent: 'guardCurrent', lblGuardNew: 'guardNew', btnGuardClear: 'guardClearBtn',
@@ -491,6 +513,74 @@
       const map = { probe_ok: t.rttMeasured, probe_failed: t.rttProbeFailed, unprobed: t.rttUnprobed, handshake_fresh: t.rttHandshakeFresh };
       return map[src] || src || t.rttNoPath;
     }
+    // "0.1.0+0692a71.20261204" -> { pkg, commit, date } (the last two may be null).
+    function fmtVersion(value) {
+      if (!value) return null;
+      const [pkg, meta] = String(value).split('+');
+      if (!meta) return { pkg, commit: null, date: null };
+      const [commit, raw] = meta.split('.');
+      const date = /^\d{8}$/.test(raw || '') ? `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}` : null;
+      return { pkg, commit: commit || null, date };
+    }
+    function versionCell(value) {
+      const parts = fmtVersion(value);
+      if (!parts) return `<span class="ver-unknown">${escapeHtml(t.verUnknown)}</span>`;
+      return [escapeHtml(parts.pkg)]
+        .concat(parts.commit ? [`<span class="muted">${escapeHtml(parts.commit)}</span>`] : [])
+        .concat(parts.date ? [`<span class="muted">${escapeHtml(parts.date)}</span>`] : [])
+        .join(' · ');
+    }
+    function versionState(reported, outdated) {
+      if (!reported) return `<span class="ver-unknown">${escapeHtml(t.verUnknown)}</span>`;
+      return outdated
+        ? `<span class="ver-outdated">${escapeHtml(t.verOutdated)}</span>`
+        : `<span class="ver-latest">${escapeHtml(t.verLatest)}</span>`;
+    }
+    // One table for the server, this device and every other node. The agent
+    // has already decided what is outdated (the highest version among them is
+    // the baseline); this only renders it, with a red row for anything below.
+    function renderVersions(data) {
+      const serverVer = document.getElementById('serverVer');
+      const latestVer = document.getElementById('latestVer');
+      const body = document.getElementById('verBody');
+      const has = data && data.self_version;
+      const paint = (el, value, outdated) => {
+        el.textContent = value || '—';
+        el.className = 'v ' + (!value ? 'ver-unknown' : outdated ? 'ver-outdated' : 'ver-latest');
+      };
+      paint(serverVer, has ? data.server_version : '', has && data.server_outdated);
+      paint(latestVer, has ? data.latest_version : '', false);
+      if (!has) {
+        body.innerHTML = `<div class="muted">${escapeHtml(t.verNoData)}</div>`;
+        return;
+      }
+      const selfName = data.self_name ? `${t.verSelf} · ${data.self_name}` : t.verSelf;
+      const rows = [
+        { name: t.verServer, version: data.server_version, outdated: !!data.server_outdated },
+        { name: selfName, version: data.self_version, outdated: !!data.self_outdated },
+      ].concat((data.peers || []).map(p => ({ name: p.name, version: p.agent_version, outdated: !!p.outdated })));
+      const outdatedCount = rows.filter(r => r.version && r.outdated).length;
+      const summary = outdatedCount
+        ? t.verSummary.replace('{outdated}', outdatedCount)
+        : t.verSummaryOk;
+      body.innerHTML = `
+        <div class="ver-summary ${outdatedCount ? 'warn' : ''}">${escapeHtml(summary)}</div>
+        <table><thead><tr>
+          <th>${t.verColNode}</th><th>${t.verColVersion}</th><th>${t.verColState}</th>
+        </tr></thead><tbody>${rows.map(r => `
+          <tr class="${r.outdated ? 'ver-outdated-row' : ''}">
+            <td>${copyable(r.name)}</td>
+            <td class="${r.outdated ? 'ver-outdated' : ''}">${versionCell(r.version)}</td>
+            <td>${versionState(!!r.version, r.outdated)}</td>
+          </tr>`).join('')}
+        </tbody></table>
+        <div class="ver-hint">${escapeHtml(t.verHint)}</div>`;
+    }
+    async function loadVersions() {
+      if (!invokeRef.fn) return;
+      try { renderVersions(await invoke('get_versions')); }
+      catch (e) { document.getElementById('verBody').innerHTML = `<div style="color:#ef4444;">${t.readFailed}${escapeHtml(e)}</div>`; }
+    }
     async function onAutostart(enabled) {
       if (!invokeRef.fn) return;
       try {
@@ -566,10 +656,10 @@
         document.getElementById('statusText').textContent = t.ipcMissing;
         return;
       }
-      load(); loadPeers(); loadDiag(); loadCommands(); refreshGuardStatus();
+      load(); loadPeers(); loadVersions(); loadDiag(); loadCommands(); refreshGuardStatus();
       // Keep the settings board fresh; it used to be a one-shot snapshot while
       // the tray and popup refreshed every 3 seconds.
-      setInterval(() => { load(); loadPeers(); if (document.getElementById('zone-diag').classList.contains('active')) loadDiag(); }, 5000);
+      setInterval(() => { load(); loadPeers(); loadVersions(); if (document.getElementById('zone-diag').classList.contains('active')) loadDiag(); }, 5000);
       invoke('take_pending_goto').then(z => { if (z) window.__gotoZone(z); }).catch(() => {});
     });
   </script>

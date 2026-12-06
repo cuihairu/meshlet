@@ -152,6 +152,77 @@ fn read_direct_peers_from_file() -> Vec<Value> {
     serde_json::from_str(&text).unwrap_or_default()
 }
 
+/// Build versions of the hub and of every node, with the "outdated" flags
+/// already decided by the agent (`{state_dir}/versions.json`).
+///
+/// Always an object: with no information yet (an agent too old to answer, or
+/// before the first heartbeat) it is empty, and the board says so instead of
+/// showing a version that was never reported.
+#[tauri::command]
+pub(crate) async fn get_versions() -> Value {
+    tauri::async_runtime::spawn_blocking(|| {
+        ask_agent(Request::Versions).unwrap_or_else(read_versions_from_file)
+    })
+    .await
+    .unwrap_or_else(|_| read_versions_from_file())
+}
+
+fn read_versions_from_file() -> Value {
+    read_versions_from(std::path::Path::new(&state_dir()))
+}
+
+/// The snapshot file, or an empty object when it is missing or unreadable.
+fn read_versions_from(state_dir: &std::path::Path) -> Value {
+    std::fs::read_to_string(state_dir.join("versions.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| Value::Object(Default::default()))
+}
+
+#[cfg(test)]
+mod versions_tests {
+    use super::*;
+
+    fn temp_state(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "meshlet-tray-versions-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_missing_snapshot_file_is_an_empty_object() {
+        let dir = temp_state("missing");
+        assert_eq!(read_versions_from(&dir), serde_json::json!({}));
+    }
+
+    #[test]
+    fn a_corrupt_snapshot_file_is_an_empty_object_not_an_error() {
+        let dir = temp_state("corrupt");
+        std::fs::write(dir.join("versions.json"), "{not json").unwrap();
+        assert_eq!(read_versions_from(&dir), serde_json::json!({}));
+    }
+
+    #[test]
+    fn the_snapshot_is_returned_as_written_by_the_agent() {
+        let dir = temp_state("present");
+        std::fs::write(
+            dir.join("versions.json"),
+            r#"{"updated_at":"t1","self_name":"alpha","self_version":"0.1.0+aaaaaaa.20261204",
+                "server_version":"0.1.0+bbbbbbb.20261205","latest_version":"0.1.0+bbbbbbb.20261205",
+                "server_outdated":false,"self_outdated":true,"peers":[]}"#,
+        )
+        .unwrap();
+        let value = read_versions_from(&dir);
+        assert_eq!(value["self_name"], "alpha");
+        assert_eq!(value["self_outdated"], true);
+        assert_eq!(value["latest_version"], "0.1.0+bbbbbbb.20261205");
+    }
+}
+
 #[tauri::command]
 pub(crate) fn get_commands() -> Vec<meshlet_commands::CommandSpec> {
     meshlet_commands::COMMANDS.to_vec()

@@ -37,6 +37,8 @@ pub enum Request {
     Peers,
     /// `{state_dir}/direct-peers.json`.
     DirectPeers,
+    /// `{state_dir}/versions.json`: the hub's and every node's build version.
+    Versions,
     /// Structured network diagnostics snapshot.
     Diagnostics,
     /// Top-level `agent.toml` keys, with secret fields removed.
@@ -50,6 +52,7 @@ impl Request {
             Request::Status => "status",
             Request::Peers => "peers",
             Request::DirectPeers => "direct_peers",
+            Request::Versions => "versions",
             Request::Diagnostics => "diagnostics",
             Request::Config => "config",
         }
@@ -381,6 +384,17 @@ mod tests {
     fn request_method_names_are_stable() {
         assert_eq!(Request::Ping.as_str(), "ping");
         assert_eq!(Request::DirectPeers.as_str(), "direct_peers");
+        assert_eq!(Request::Versions.as_str(), "versions");
+    }
+
+    #[test]
+    fn a_request_round_trips_as_its_method_name() {
+        let json = serde_json::to_string(&Request::Versions).unwrap();
+        assert_eq!(json, r#"{"method":"versions"}"#);
+        assert_eq!(
+            serde_json::from_str::<Request>(&json).unwrap(),
+            Request::Versions
+        );
     }
 
     #[test]

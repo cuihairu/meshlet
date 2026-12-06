@@ -11,9 +11,9 @@ pub use meshlet_operations::operations::{
     delete_route, deny_registration, device_view, enroll, evaluate_presence, fingerprint_of,
     gauge_snapshot, get_alias, get_route, list_aliases, list_bootstrap_tokens, list_devices,
     list_host_forwards, list_networks, list_registrations, list_routes, list_segment_grants,
-    list_segments, record_agent_report, record_device_hostname, record_diagnostics,
-    record_direct_state, record_pending_agent_report, register_device, revoke_bootstrap_token,
-    revoke_device, revoke_invite, revoke_segment_grant, set_device_labels,
+    list_segments, record_agent_report, record_device_hostname, record_device_version,
+    record_diagnostics, record_direct_state, record_pending_agent_report, register_device,
+    revoke_bootstrap_token, revoke_device, revoke_invite, revoke_segment_grant, set_device_labels,
 };
 pub(crate) use meshlet_operations::operations_record::record_revision;
 pub use meshlet_operations::shared::{now, now_unix, SharedState};

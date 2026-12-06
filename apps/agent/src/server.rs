@@ -15,7 +15,7 @@
 //! 503 (`dataplane_not_configured`) - the agent treats that as "plan temporarily unavailable" and
 //! retries, never treating an empty plan as "applied".
 
-use meshlet_domain::{DataplaneEvidence, PeerEndpoints};
+use meshlet_domain::{DataplaneEvidence, PeerEndpoints, PeerVersion};
 use meshlet_network::DevicePlan;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -187,7 +187,50 @@ pub fn report_apply(
     .map(|_| ())
 }
 
-/// Heartbeat report: returns the server's online verdict receipt (for logging / troubleshooting only).
+/// What the hub hands back with the heartbeat receipt: its own build version
+/// and the build version of every other node on this device's network.
+///
+/// Every field defaults, so a receipt from a hub that predates these fields
+/// (or carries nothing but the presence verdict) still parses - the tray then
+/// shows the version as unknown instead of inventing one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct HeartbeatReceipt {
+    #[serde(default)]
+    pub server_version: String,
+    #[serde(default)]
+    pub peers: Vec<PeerVersion>,
+}
+
+/// Remembers whether the hub accepted the heartbeat's newer fields.
+///
+/// The hub rejects an unknown heartbeat field (its request type is strict), so
+/// an agent upgraded before its hub would otherwise go dark: every heartbeat
+/// would fail with a 4xx. The first such rejection is retried once without the
+/// version field, and the hub is remembered as "older than this agent" for the
+/// rest of the process so later heartbeats go straight to the accepted shape.
+#[derive(Debug, Default)]
+pub struct HubCompat {
+    hub_lacks_versions: std::sync::atomic::AtomicBool,
+}
+
+impl HubCompat {
+    fn version_fields_accepted(&self) -> bool {
+        !self
+            .hub_lacks_versions
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// Whether an error is a hub rejecting the `agent_version` field itself (a
+/// strict request type meeting a field it does not know), as opposed to
+/// transport, authentication or availability failures - or a 4xx about some
+/// other field - that must keep their own meaning.
+fn is_body_rejected(error: &str) -> bool {
+    error.contains("server returned 4") && error.contains("agent_version")
+}
+
+/// Heartbeat report: returns the hub's receipt (its build version + the other
+/// nodes' build versions) alongside the online verdict.
 ///
 /// Failures are always reported as `Err` (including categories such as 401/503), and the caller decides whether to retry.
 #[allow(clippy::too_many_arguments)] // the heartbeat has many fields, matching the direct.rs/peers_endpoints.rs convention
@@ -200,26 +243,50 @@ pub fn heartbeat(
     direct_links: Vec<meshlet_domain::DirectLinkStatus>,
     diagnostics: Option<meshlet_network::NetworkDiagnostics>,
     hostname: Option<String>,
-) -> Result<String, String> {
-    let url = format!(
-        "{}/api/v1/agent/heartbeat",
-        server_url.trim_end_matches('/')
-    );
-    let payload = serde_json::json!({
-        "last_handshake_at": last_handshake_at,
-        "dataplane": dataplane,
-        "direct": direct,
-        "direct_links": direct_links,
-        "diagnostics": diagnostics,
-        "hostname": hostname,
-    })
-    .to_string();
-    let req = http_agent()
-        .post(&url)
-        .set("authorization", &format!("Bearer {token}"))
-        .set("content-type", "application/json")
-        .send(payload.as_bytes());
-    read(req)
+    compat: &HubCompat,
+) -> Result<HeartbeatReceipt, String> {
+    let send = |agent_version: Option<&str>| {
+        let url = format!(
+            "{}/api/v1/agent/heartbeat",
+            server_url.trim_end_matches('/')
+        );
+        let payload = serde_json::json!({
+            "last_handshake_at": last_handshake_at,
+            "dataplane": dataplane,
+            "direct": direct,
+            "direct_links": direct_links,
+            "diagnostics": diagnostics,
+            "hostname": hostname,
+            "agent_version": agent_version,
+        })
+        .to_string();
+        let req = http_agent()
+            .post(&url)
+            .set("authorization", &format!("Bearer {token}"))
+            .set("content-type", "application/json")
+            .send(payload.as_bytes());
+        read(req)
+    };
+    let body = if compat.version_fields_accepted() {
+        match send(Some(meshlet_domain::build_version())) {
+            Err(error) if is_body_rejected(&error) => {
+                compat
+                    .hub_lacks_versions
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                send(None)?
+            }
+            result => result?,
+        }
+    } else {
+        send(None)?
+    };
+    // A receipt without the version fields is still a valid receipt: default-filling keeps a
+    // heartbeat to an older hub successful rather than turning it into an error.
+    let receipt = serde_json::from_str(&body).unwrap_or_else(|error| {
+        tracing::debug!(%error, "heartbeat receipt carries no version information");
+        HeartbeatReceipt::default()
+    });
+    Ok(receipt)
 }
 
 /// Batch reporting of probe results (R-06): `{"reports": [...]}`, with the server guarding the insert on (probe_id,
@@ -321,6 +388,57 @@ mod tests {
             std::ptr::eq(a, b),
             "all control-plane requests must share one configured agent"
         );
+    }
+
+    #[test]
+    fn only_a_rejection_of_the_version_field_marks_the_hub_as_older() {
+        // A strict hub meeting the new field: the one case the fallback exists for.
+        assert!(is_body_rejected(
+            "server returned 422: unknown field `agent_version`, expected one of `hostname`"
+        ));
+        // Any other 4xx keeps its own meaning and must not trigger a retry.
+        assert!(!is_body_rejected("server returned 400: bad timestamp"));
+        assert!(!is_body_rejected("server returned 401: unauthorized"));
+        assert!(!is_body_rejected(
+            "server returned 503: dataplane not enabled"
+        ));
+        assert!(!is_body_rejected("transport failure: connection refused"));
+    }
+
+    #[test]
+    fn a_receipt_from_an_older_hub_defaults_instead_of_failing() {
+        let receipt: HeartbeatReceipt =
+            serde_json::from_str(r#"{"online_state":"online","presence_source":"agent_report"}"#)
+                .unwrap();
+        assert_eq!(receipt, HeartbeatReceipt::default());
+    }
+
+    #[test]
+    fn a_receipt_carries_the_hub_and_node_versions() {
+        let receipt: HeartbeatReceipt = serde_json::from_str(
+            r#"{"online_state":"online","server_version":"0.1.0+2222222.20261204",
+                "peers":[{"device_id":"dev-1","name":"edge","agent_version":"0.1.0+1111111.20261203"},
+                         {"device_id":"dev-2","name":"old"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(receipt.server_version, "0.1.0+2222222.20261204");
+        assert_eq!(receipt.peers.len(), 2);
+        assert_eq!(
+            receipt.peers[0].agent_version.as_deref(),
+            Some("0.1.0+1111111.20261203")
+        );
+        assert_eq!(receipt.peers[1].agent_version, None);
+    }
+
+    #[test]
+    fn a_hub_that_rejected_the_version_field_is_remembered() {
+        let compat = HubCompat::default();
+        assert!(compat.version_fields_accepted());
+        compat
+            .hub_lacks_versions
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        // Later heartbeats go straight to the shape the hub accepts.
+        assert!(!compat.version_fields_accepted());
     }
 
     #[test]

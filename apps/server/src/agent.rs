@@ -287,6 +287,11 @@ pub struct HeartbeatRequest {
     /// is restored by the next heartbeat report.
     #[serde(default)]
     pub hostname: Option<String>,
+    /// The agent's build version (e.g. `0.1.0+0692a71.20261204`); absent means
+    /// an agent build that does not report one. Kept in memory only and handed
+    /// to the other nodes of the network in the heartbeat response.
+    #[serde(default)]
+    pub agent_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -294,6 +299,12 @@ pub struct HeartbeatResponse {
     pub online_state: String,
     pub presence_source: String,
     pub last_seen_at: Option<String>,
+    /// The hub's own build version, so every node learns it with the heartbeat
+    /// it already sends (no extra request).
+    pub server_version: String,
+    /// Build version of every other Active node on this device's network
+    /// ([`meshlet_domain::peer_versions_for`]); empty for a pending application.
+    pub peers: Vec<meshlet_domain::PeerVersion>,
 }
 
 /// `POST /api/v1/agent/heartbeat`: records one agent report (+ optional
@@ -326,7 +337,7 @@ pub async fn heartbeat_handler(
     // applications go through the `device_registrations` evidence channel
     // (there is no devices row before approval, §7.5 evidence is not lost).
     let _persist = state.persist.lock().await;
-    let (presence, network_id, device) = {
+    let (presence, network_id, device, peers) = {
         let mut guard = state.mesh.lock().unwrap();
         match service::record_agent_report(
             &mut guard,
@@ -354,7 +365,14 @@ pub async fn heartbeat_handler(
                 service::record_diagnostics(&mut guard, &device_id, req.diagnostics.clone());
                 // Default alias source for SSH alias distribution: the machine's real hostname (in-memory state).
                 service::record_device_hostname(&mut guard, &device_id, req.hostname.clone());
-                (Some(presence), network_id, Some(device))
+                // Agent build version (in-memory state): handed back to the other nodes below.
+                service::record_device_version(&mut guard, &device_id, req.agent_version.clone());
+                let peers = meshlet_domain::peer_versions_for(
+                    &device_id,
+                    guard.registry.devices(),
+                    &guard.device_versions,
+                );
+                (Some(presence), network_id, Some(device), peers)
             }
             Err(service::ServiceError::DeviceNotFound(_)) => {
                 service::record_pending_agent_report(
@@ -373,7 +391,7 @@ pub async fn heartbeat_handler(
                     .expect("just reported")
                     .network_id
                     .to_string();
-                (None, network_id, None)
+                (None, network_id, None, Vec::new())
             }
             Err(other) => return Err(AgentApiError::Internal(other.to_string())),
         }
@@ -426,6 +444,8 @@ pub async fn heartbeat_handler(
         online_state,
         presence_source,
         last_seen_at: Some(now),
+        server_version: meshlet_domain::build_version().to_string(),
+        peers,
     }))
 }
 

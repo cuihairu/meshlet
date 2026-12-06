@@ -45,11 +45,11 @@ async fn main() {
     if let Some(flag) = args.peek().map(String::as_str) {
         match flag {
             "--version" | "-V" => {
-                println!("meshlet-server {}", env!("CARGO_PKG_VERSION"));
+                println!("meshlet-server {}", meshlet_domain::build_version());
                 return;
             }
             "--help" | "-h" => {
-                println!("meshlet-server {}", env!("CARGO_PKG_VERSION"));
+                println!("meshlet-server {}", meshlet_domain::build_version());
                 println!();
                 println!("Usage: meshlet-server [config.toml]");
                 println!("       meshlet-server restore <backup.db> [config.toml]");

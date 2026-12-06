@@ -8,6 +8,7 @@
 //! [ADR-009](../../docs/decisions/adr-009-config-revision-rollback.md).
 
 pub mod auth;
+pub mod build;
 pub mod config_state;
 pub mod conflict;
 pub mod entities;
@@ -27,9 +28,12 @@ pub mod trust_boundary;
 // `meshlet_domain::{invites,qr,ipam,egress,peer_routes,cidr,presence,p2p,health}::`
 // path (internal and external) is unchanged.
 pub use auth::{invites, qr};
+pub use build::{
+    build_version, highest_version, is_outdated, parse_build_version, split_build_version,
+    BuildOrder,
+};
 pub use networking::{cidr, egress, ipam, peer_routes, relay_set};
 pub use presence::{health, p2p};
-
 pub use cidr::{CidrError, Ipv4Cidr};
 pub use config_state::{desired_config_hash, ConfigApplyBackend, ConfigLedger, LedgerError};
 pub use conflict::{
@@ -52,11 +56,12 @@ pub use ipam::{Ipam, IpamError};
 pub use p2p::{
     classify_probe, classify_promote_probe, decide_direct_path, decide_direct_path_with_trust,
     direct_peer_allowed_ips, endpoint_candidates, is_lan_reachable, is_private_ip,
-    is_trusted_underlay, on_probe, peer_endpoints_for, punch_suitability, punch_worth_attempting,
-    DeviceDirectState, DirectCandidateStatus, DirectDecision, DirectEndpointReport,
-    DirectLinkStatus, DirectPeerError, EndpointCandidate, EndpointKind, NatMappingBehavior,
-    PeerEndpoints, PeerLinkAction, PeerLinkState, ProbeResult, PunchSuitability, StunFailure,
-    StunProbeOutcome, DIRECT_HEALTH_WINDOW_SECS, DIRECT_PERSISTENT_KEEPALIVE_SECS,
+    is_trusted_underlay, on_probe, peer_endpoints_for, peer_versions_for, punch_suitability,
+    punch_worth_attempting, DeviceDirectState, DirectCandidateStatus, DirectDecision,
+    DirectEndpointReport, DirectLinkStatus, DirectPeerError, EndpointCandidate, EndpointKind,
+    NatMappingBehavior, PeerEndpoints, PeerLinkAction, PeerLinkState, PeerVersion, ProbeResult,
+    PunchSuitability, StunFailure, StunProbeOutcome, DIRECT_HEALTH_WINDOW_SECS,
+    DIRECT_PERSISTENT_KEEPALIVE_SECS,
     DIRECT_PROBE_INTERVAL_SECS, DIRECT_PROMOTE_FRESH_SECS, MAX_PROMOTE_ATTEMPTS,
 };
 pub use peer_routes::{

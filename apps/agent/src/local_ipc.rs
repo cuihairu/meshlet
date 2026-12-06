@@ -29,6 +29,14 @@ fn handle(state_dir: &Path, request: Request) -> Response {
             read_json(&state_dir.join("direct-peers.json"))
                 .unwrap_or_else(|| Value::Array(Vec::new())),
         ),
+        // Build versions of the hub and every node (`{state_dir}/versions.json`,
+        // written with each heartbeat). An older agent never wrote the file
+        // and the first heartbeat has not landed yet: an empty object, which
+        // the tray shows as "no version information" rather than inventing one.
+        Request::Versions => Response::success(
+            read_json(&crate::agent::versions::versions_path(state_dir))
+                .unwrap_or_else(|| Value::Object(Default::default())),
+        ),
         Request::Diagnostics => match diagnostics() {
             Ok(value) => Response::success(value),
             Err(error) => Response::failure(error),
@@ -175,5 +183,30 @@ mod tests {
         let response = handle(&dir, Request::DirectPeers);
         assert!(response.ok);
         assert!(response.data.as_array().is_some());
+    }
+
+    #[test]
+    fn response_for_versions_is_an_object_even_before_the_first_heartbeat() {
+        let dir = state_dir();
+        let response = handle(&dir, Request::Versions);
+        assert!(response.ok);
+        assert_eq!(
+            response.data,
+            json!({}),
+            "no file yet: an empty object, never an error"
+        );
+
+        let snapshot = crate::agent::versions::build_snapshot(
+            "alpha",
+            "2026-12-04T00:00:00Z".into(),
+            &crate::server::HeartbeatReceipt::default(),
+        );
+        crate::agent::versions::write_snapshot(&dir, &snapshot).unwrap();
+        let response = handle(&dir, Request::Versions);
+        assert_eq!(response.data["self_name"], "alpha");
+        assert_eq!(
+            response.data["self_version"],
+            meshlet_domain::build_version()
+        );
     }
 }

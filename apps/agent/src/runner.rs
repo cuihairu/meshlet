@@ -89,7 +89,7 @@ pub fn run<F: FnOnce()>(
         }
     };
 
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), "agent starting");
+    tracing::info!(version = meshlet_domain::build_version(), "agent starting");
     tracing::info!(
         server_url = %config.server_url,
         state_dir = %config.state_dir,

@@ -28,6 +28,7 @@ mod tasks;
 mod tray;
 pub(super) mod update;
 pub(super) mod verdict;
+pub(crate) mod versions;
 pub(super) mod views;
 
 use crate::agent::paths::{direct_ledger_path, task_ledger_path};
@@ -170,6 +171,10 @@ pub struct Agent {
     /// How this agent is hosted, recorded in the update handoff marker so the
     /// updater knows whether to stop/start a service or spawn a plain process.
     hosting: meshlet_updater::Hosting,
+    /// Whether the hub accepted the heartbeat's version field (see
+    /// [`crate::server::HubCompat`]); an agent upgraded before its hub keeps
+    /// reporting instead of going dark.
+    hub_compat: server::HubCompat,
     pending_receipts: std::collections::VecDeque<PendingReceipt>,
     /// Tray state persistence (`{state_dir}/tray/`); a no-op under headless,
     /// see [`crate::tray`] and the TODO "runtime system tray icon".
@@ -528,6 +533,7 @@ impl Agent {
             last_update_check: None,
             update_exit: Arc::new(AtomicBool::new(false)),
             hosting: infer_hosting(),
+            hub_compat: server::HubCompat::default(),
             pending_receipts: std::collections::VecDeque::new(),
             tray: TraySink::new(&config.state_dir),
             desktop: std::cell::RefCell::new(DesktopClient::default()),
