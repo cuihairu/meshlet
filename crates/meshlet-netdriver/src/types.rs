@@ -25,6 +25,11 @@ pub struct NetworkDiagnostics {
     pub interfaces: Vec<InterfaceDiagnostic>,
     /// wg-mlt interface readings (`wg show dump` parsed; one entry per peer).
     pub wg: Vec<WgPeerDiagnostic>,
+    /// Link imaging (default routes / media types / Wi-Fi / error counters / tunnels).
+    /// `None` = not collected (older agents & snapshots). The field is additive:
+    /// `#[serde(default)]` keeps old JSON decoding unchanged (§7.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<crate::link::LinkDiagnostics>,
 }
 
 /// One interface diagnostic entry (R-DIAG "interface inventory: includes address/state/MTU").

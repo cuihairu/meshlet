@@ -23,6 +23,7 @@
 // module declarations, the full re-exports, the platform default backend alias,
 // and the NetworkBackend trait.
 pub mod error;
+pub mod link;
 pub mod plan;
 pub mod reconcile;
 pub mod types;
@@ -36,6 +37,11 @@ pub use plan::{
 pub use reconcile::{
     device_plan_matches, parse_handshake_ages, parse_wg_dump_listen_port,
     parse_wg_dump_local_public_key,
+};
+pub use link::{
+    assess_link, classify_media, detect_tunnels, parse_default_routes_from_ip_route,
+    parse_wifi_interfaces, DefaultRoute, InterfaceErrorCounters, InterfaceMedia, LinkAssessment,
+    LinkDiagnostics, MediaType, WifiLink,
 };
 pub use types::{InterfaceDiagnostic, NetworkDiagnostics, WgPeerDiagnostic};
 

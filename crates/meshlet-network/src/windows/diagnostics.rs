@@ -4,7 +4,42 @@ use super::parsing::{
 };
 use crate::windows_console::NoWindowCommand;
 use crate::{NetworkDiagnostics, NetworkError, WgPeerDiagnostic};
+use meshlet_netdriver::{
+    classify_media, detect_tunnels, parse_wifi_interfaces, DefaultRoute, InterfaceErrorCounters,
+    InterfaceMedia, LinkDiagnostics,
+};
 use std::net::Ipv4Addr;
+
+/// Run a PowerShell expression and parse its compact JSON output. Failure or
+/// invalid JSON yields `None` (missing evidence, never fabricated).
+fn powershell_json(expr: &str) -> Option<serde_json::Value> {
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", expr])
+        .no_window()
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = crate::windows_console::decode_output(&out.stdout);
+    serde_json::from_str(text.trim()).ok()
+}
+
+fn json_str(value: &serde_json::Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn json_u64(value: &serde_json::Value, key: &str) -> u64 {
+    value
+        .get(key)
+        .and_then(|v| v.as_u64())
+        .or_else(|| value.get(key).and_then(|v| v.as_str()).and_then(|s| s.parse().ok()))
+        .unwrap_or(0)
+}
 
 impl WindowsNetworkBackend {
     /// R-DIAG network diagnostics information surface collection (Windows,
@@ -64,12 +99,86 @@ impl WindowsNetworkBackend {
             Vec::new()
         };
 
+        let link = self.collect_link_diagnostics(&interfaces);
+
         Ok(NetworkDiagnostics {
             collected_at: Some(now_iso_utc()),
             route_table,
             interfaces,
             wg,
+            link: Some(link),
         })
+    }
+
+    /// Collect the link-imaging snapshot (default routes / media / Wi-Fi / error
+    /// counters / tunnels). Every command is read-only; an individual failure
+    /// yields an empty section rather than aborting the whole diagnostics call
+    /// (§7.5 — missing evidence stays visible, never fabricated).
+    fn collect_link_diagnostics(&self, interfaces: &[crate::InterfaceDiagnostic]) -> LinkDiagnostics {
+        // Default routes: effective metric (RouteMetric + InterfaceMetric), one
+        // entry per 0.0.0.0/0 route. Multiple rows are the drift signal (task #84).
+        let default_routes = powershell_json("Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { [PSCustomObject]@{ via=$_.NextHop; interface=$_.InterfaceAlias; metric=([int]$_.RouteMetric + [int]$_.InterfaceMetric) } } | ConvertTo-Json -Compress")
+            .map(|v| {
+                v.as_array()
+                    .map(|arr| arr.iter().map(|item| DefaultRoute {
+                        via: json_str(item, "via"),
+                        interface: json_str(item, "interface"),
+                        metric: json_u64(item, "metric") as u32,
+                    }).collect())
+                    .unwrap_or_else(|| serde_json::from_value::<DefaultRoute>(v)
+                        .map(|r| vec![r])
+                        .unwrap_or_default())
+            })
+            .unwrap_or_default();
+
+        // Media classification: reuse the interface inventory already collected
+        // (no second query). Wi-Fi interfaces get the MediaType::Wifi kind here;
+        // detailed RSSI readings come from the wlan query below.
+        let media: Vec<InterfaceMedia> = interfaces
+            .iter()
+            .map(|i| InterfaceMedia {
+                name: i.name.clone(),
+                media: classify_media(&i.name),
+            })
+            .collect();
+
+        // Wi-Fi readings: zh-CN and en-US both handled by the pure parser.
+        let wifi_text = std::process::Command::new("netsh")
+            .args(["wlan", "show", "interfaces"])
+            .no_window()
+            .output()
+            .map(|out| crate::windows_console::decode_output(&out.stdout))
+            .unwrap_or_default();
+        let wifi = parse_wifi_interfaces(&wifi_text);
+
+        // Interface error/discard counters (NDIS level, read-only).
+        let interface_errors = powershell_json("Get-NetAdapterStatistics -ErrorAction SilentlyContinue | ForEach-Object { [PSCustomObject]@{ name=$_.Name; recv_discards=$_.ReceivedDiscardedPackets; send_discards=$_.SentDiscardedPackets; recv_errors=$_.ReceivedPacketErrors; send_errors=$_.OutboundPacketErrors } } | ConvertTo-Json -Compress")
+            .map(|v| {
+                let items: Vec<serde_json::Value> = v.as_array()
+                    .cloned()
+                    .unwrap_or_else(|| vec![v.clone()]);
+                items.into_iter().map(|item| InterfaceErrorCounters {
+                    name: json_str(&item, "name"),
+                    recv_discards: json_u64(&item, "recv_discards"),
+                    send_discards: json_u64(&item, "send_discards"),
+                    recv_errors: json_u64(&item, "recv_errors"),
+                    send_errors: json_u64(&item, "send_errors"),
+                }).collect()
+            })
+            .unwrap_or_default();
+
+        // Tunnel/overlay interfaces: classify the already-collected inventory
+        // by name (WireGuard / ZeroTier / Tailscale / Hyper-V / WSL).
+        let names: Vec<String> = interfaces.iter().map(|i| i.name.clone()).collect();
+        let tunnels = detect_tunnels(&names);
+
+        LinkDiagnostics {
+            media,
+            default_routes,
+            wifi,
+            interface_errors,
+            tunnels,
+        }
     }
 
     /// Read diagnostic readings from `wg.exe show <if> dump` (keeps the

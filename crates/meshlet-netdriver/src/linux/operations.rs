@@ -275,11 +275,31 @@ impl LinuxNetworkBackend {
             })
             .unwrap_or_default();
 
+        // Link imaging: derived from the same read-only snapshots above (no extra
+        // commands). Multiple default routes / overlay interfaces are the drift
+        // signals; wifi and error counters stay empty on Linux (no comparable
+        // source without extra privileges) — missing evidence is not guessed.
+        let iface_names: Vec<String> = interfaces.iter().map(|i| i.name.clone()).collect();
+        let link = crate::LinkDiagnostics {
+            media: interfaces
+                .iter()
+                .map(|i| crate::InterfaceMedia {
+                    name: i.name.clone(),
+                    media: crate::classify_media(&i.name),
+                })
+                .collect(),
+            default_routes: crate::parse_default_routes_from_ip_route(&route_table),
+            wifi: Vec::new(),
+            interface_errors: Vec::new(),
+            tunnels: crate::detect_tunnels(&iface_names),
+        };
+
         Ok(NetworkDiagnostics {
             collected_at: Some(chrono_now_iso()),
             route_table,
             interfaces,
             wg,
+            link: Some(link),
         })
     }
 
