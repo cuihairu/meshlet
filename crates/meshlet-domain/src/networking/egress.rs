@@ -7,7 +7,9 @@
 //! priority plan (primary first, backups after — [`ActiveBackupPlan`]), and the
 //! switch decision ([`decide_switch`]): static active-backup (hold the primary
 //! until it hard-fails) and dynamic failback (return to the primary only after
-//! its recovery holds stable), with an anti-flap minimum-switch interval.
+//! its recovery holds stable), with an anti-flap minimum-switch interval. A
+//! plan id can be declared **metered** (cellular / pay-per-byte): selection
+//! then spends it only once every unmetered outlet is hard Down.
 //!
 //! What explicitly does **not** live here:
 //! - **No aggregation.** The todo pins this: 主备及动态主备 only, never bonding
@@ -66,6 +68,12 @@ pub enum EgressHealth {
 pub struct EgressOutlet {
     pub id: String,
     pub health: EgressHealth,
+    /// The link is cost-metered (cellular / pay-per-byte): selection defers to
+    /// every unmetered outlet that is merely *usable* and only takes this one
+    /// when no unmetered outlet is better than Down (see
+    /// [`EgressTable::unmetered_all_down`]). Set by the operator config, never
+    /// by probe evidence.
+    pub metered: bool,
     /// Consecutive failed probes (reset by any success).
     pub consecutive_failures: u32,
     /// Consecutive successful probes (reset by any failure).
@@ -81,6 +89,7 @@ impl EgressOutlet {
         Self {
             id: id.into(),
             health: EgressHealth::Healthy,
+            metered: false,
             consecutive_failures: 0,
             consecutive_successes: 0,
             health_since_secs: now_secs,
@@ -159,8 +168,8 @@ impl ActiveBackupPlan {
     }
 }
 
-/// The active-backup state: outlet health table, plan, and the currently
-/// active outlet.
+/// The active-backup state: outlet health table, plan, the currently
+/// active outlet, and the operator-declared metered set.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EgressTable {
     pub outlets: std::collections::BTreeMap<String, EgressOutlet>,
@@ -168,6 +177,10 @@ pub struct EgressTable {
     pub active: Option<String>,
     /// When `active` last changed (the anti-flap gate anchors on this).
     pub active_since_secs: Option<u64>,
+    /// Plan ids the operator declared cost-metered. Kept here (not only as
+    /// [`EgressOutlet::metered`] flags) so a configured name carries its
+    /// billing class even before the outlet reports its first reading.
+    metered: std::collections::BTreeSet<String>,
 }
 
 impl EgressTable {
@@ -177,6 +190,17 @@ impl EgressTable {
             plan,
             active: None,
             active_since_secs: None,
+            metered: Default::default(),
+        }
+    }
+
+    /// Declare the metered set (idempotent; re-applied each manager round).
+    /// Flags on already-registered outlets are synced; names registered later
+    /// pick the flag up from this set in [`Self::ensure_outlet`].
+    pub fn set_metered(&mut self, ids: &[String]) {
+        self.metered = ids.iter().cloned().collect();
+        for (id, outlet) in &mut self.outlets {
+            outlet.metered = self.metered.contains(id);
         }
     }
 
@@ -184,7 +208,29 @@ impl EgressTable {
     pub fn ensure_outlet(&mut self, id: &str, now_secs: u64) {
         self.outlets
             .entry(id.to_string())
-            .or_insert_with(|| EgressOutlet::new(id, now_secs));
+            .or_insert_with(|| EgressOutlet::new(id, now_secs))
+            .metered = self.metered.contains(id);
+    }
+
+    /// True when every *unmetered* outlet in the plan is hard Down (plan rows
+    /// with no registered outlet don't count: they can never be selected).
+    /// **Vacuously true when there is no unmetered outlet at all** — that is
+    /// the designed semantics, not an accident: an all-metered table has no
+    /// cost-free alternative, so the cost constraint is inert and selection
+    /// behaves exactly like the pre-metering rules.
+    fn unmetered_all_down(&self) -> bool {
+        self.plan
+            .priority
+            .iter()
+            .filter_map(|id| self.outlets.get(id))
+            .all(|o| o.metered || o.health == EgressHealth::Down)
+    }
+
+    /// Is `o` admissible as a selection target right now? A metered outlet is
+    /// admissible only once every unmetered outlet is Down — cost is spent
+    /// only when the free links are all proven dead.
+    fn admissible(&self, o: &EgressOutlet) -> bool {
+        !o.metered || self.unmetered_all_down()
     }
 
     /// Feed one probe result; unknown outlets are registered first.
@@ -204,10 +250,14 @@ impl EgressTable {
     /// for [`FAILBACK_STABLE_SECS`]. Serves the **failback** path only: leaving
     /// a working outlet for a better one must clear the stability window, so a
     /// primary that flapped Healthy five seconds ago cannot yank the mesh back.
+    /// Metered outlets are skipped (unless [`Self::admissible`]) so a metered
+    /// plan head can never pull the mesh off a working unmetered outlet via
+    /// failback.
     fn first_stable_healthy(&self, now_secs: u64) -> Option<&EgressOutlet> {
         self.plan.priority.iter().find_map(|id| {
             self.outlets.get(id).filter(|o| {
-                o.health == EgressHealth::Healthy
+                self.admissible(o)
+                    && o.health == EgressHealth::Healthy
                     && o.health_stable_for(now_secs) >= FAILBACK_STABLE_SECS
             })
         })
@@ -218,11 +268,16 @@ impl EgressTable {
     /// must take the best alternative immediately; a freshly recovered primary
     /// is a perfectly good rescue target even though it has not held Healthy
     /// long enough for failback. Freshly registered outlets start Healthy, so
-    /// this also covers bootstrap.
+    /// this also covers bootstrap. Metered outlets are skipped while any
+    /// unmetered outlet is merely *usable* — including Suspect: "usable in an
+    /// emergency" describes exactly the situation the metered link exists for.
     fn first_usable(&self) -> Option<&EgressOutlet> {
         let mut suspect: Option<&EgressOutlet> = None;
         for id in &self.plan.priority {
             if let Some(o) = self.outlets.get(id) {
+                if !self.admissible(o) {
+                    continue;
+                }
                 match o.health {
                     EgressHealth::Healthy => return Some(o),
                     EgressHealth::Suspect => suspect = suspect.or(Some(o)),
@@ -236,6 +291,14 @@ impl EgressTable {
     /// The active-backup switch decision for this tick.
     ///
     /// Rules, in order:
+    /// 0. **Cost constraint (both selection helpers)**: metered outlets are
+    ///    admissible only once every unmetered outlet in the plan is hard Down
+    ///    ([`Self::unmetered_all_down`]; vacuously satisfied on an all-metered
+    ///    plan = legacy behavior). A Suspect unmetered outlet still blocks the
+    ///    metered one — Suspect means "usable in an emergency", and spending
+    ///    the metered link *is* the emergency lever. Recovery off a metered
+    ///    active still obeys the normal failback hysteresis (Healthy + stable
+    ///    + anti-flap): no extra flap is invented just to save money faster.
     /// 1. Active hard Down → switch to the best alternative immediately
     ///    ([`Self::first_usable`]); no anti-flap wait, no alternative → hold.
     /// 2. No active yet (bootstrap) → activate the first usable outlet, else
@@ -647,6 +710,129 @@ mod tests {
         let d = t.decide_switch(5_010);
         assert_eq!(d, SwitchDecision::Hold);
         assert_eq!(t.active.as_deref(), Some("ghost-lte"));
+    }
+
+    #[test]
+    fn metered_outlet_is_skipped_while_an_unmetered_one_is_usable() {
+        // Cellular first in the plan (the operator wanted it as fallback, the
+        // order field is also the failback priority): the unmetered wan must
+        // win bootstrap even from slot 2.
+        let mut t = table_with("lte", &["wan"]);
+        t.set_metered(&["lte".to_string()]);
+        let d = t.decide_switch(1_000);
+        assert_eq!(
+            d,
+            SwitchDecision::Switch {
+                to: "wan".into(),
+                reason: SwitchReason::Bootstrap
+            }
+        );
+        assert_eq!(t.active.as_deref(), Some("wan"));
+        assert!(t.outlets["lte"].metered, "the flag rides ensure_outlet");
+
+        // A metered plan head never yanks the unmetered active via failback:
+        // lte holds stable-Healthy forever, wan stays Healthy — hold.
+        let d = t.decide_switch(5_000);
+        assert_eq!(d, SwitchDecision::Hold);
+        assert_eq!(t.active.as_deref(), Some("wan"));
+    }
+
+    #[test]
+    fn metered_outlet_is_the_last_resort_once_unmetered_all_down() {
+        let mut t = table_with("wan", &["lte"]);
+        t.set_metered(&["lte".to_string()]);
+        t.decide_switch(1_000); // bootstrap wan
+        for tick in [2_000, 2_010, 2_020] {
+            t.record_probe("wan", false, tick);
+        }
+        // wan hard Down, lte Healthy-but-metered: the metered link is exactly
+        // the emergency lever this situation exists for.
+        let d = t.decide_switch(2_030);
+        assert_eq!(
+            d,
+            SwitchDecision::Switch {
+                to: "lte".into(),
+                reason: SwitchReason::ActiveDown
+            }
+        );
+        assert_eq!(t.active.as_deref(), Some("lte"));
+    }
+
+    #[test]
+    fn unmetered_recovery_pulls_the_mesh_off_the_metered_link_with_hysteresis() {
+        let mut t = table_with("wan", &["lte"]);
+        t.set_metered(&["lte".to_string()]);
+        t.decide_switch(1_000);
+        for tick in [2_000, 2_010, 2_020] {
+            t.record_probe("wan", false, tick);
+        }
+        t.decide_switch(2_030); // active = lte (metered)
+
+        // wan recovers: Healthy since 3_010 (2 successes).
+        t.record_probe("wan", true, 3_000);
+        t.record_probe("wan", true, 3_010);
+        // Inside the stability window the mesh stays on metered — the normal
+        // failback hysteresis applies, no money-saving shortcut.
+        let d = t.decide_switch(3_050);
+        assert_eq!(d, SwitchDecision::Hold);
+        assert_eq!(t.active.as_deref(), Some("lte"));
+
+        // Window clears: failback off the costly link.
+        let d = t.decide_switch(3_070);
+        assert_eq!(
+            d,
+            SwitchDecision::Switch {
+                to: "wan".into(),
+                reason: SwitchReason::FailbackStable
+            }
+        );
+        assert_eq!(t.active.as_deref(), Some("wan"));
+    }
+
+    #[test]
+    fn suspect_unmetered_still_blocks_the_metered_link() {
+        // Suspect = "usable in an emergency": the mesh degrades to the suspect
+        // unmetered outlet instead of spending the metered one.
+        let mut t = table_with("lte", &["wan"]);
+        t.set_metered(&["lte".to_string()]);
+        t.record_probe("wan", false, 900);
+        let d = t.decide_switch(1_000);
+        assert_eq!(
+            d,
+            SwitchDecision::Switch {
+                to: "wan".into(),
+                reason: SwitchReason::Bootstrap
+            }
+        );
+        assert_eq!(t.active.as_deref(), Some("wan"));
+        assert_eq!(t.outlets["wan"].health, EgressHealth::Suspect);
+    }
+
+    #[test]
+    fn all_metered_table_behaves_like_legacy() {
+        // No unmetered outlet exists: the cost constraint is inert (vacuous
+        // truth is the designed semantics) — plain priority order.
+        let mut t = table_with("wan", &["lte"]);
+        t.set_metered(&["wan".to_string(), "lte".to_string()]);
+        let d = t.decide_switch(1_000);
+        assert_eq!(
+            d,
+            SwitchDecision::Switch {
+                to: "wan".into(),
+                reason: SwitchReason::Bootstrap
+            }
+        );
+        for tick in [2_000, 2_010, 2_020] {
+            t.record_probe("wan", false, tick);
+        }
+        let d = t.decide_switch(2_030);
+        assert!(matches!(
+            d,
+            SwitchDecision::Switch {
+                to,
+                reason: SwitchReason::ActiveDown
+            } if to == "lte"
+        ));
     }
 
     #[test]

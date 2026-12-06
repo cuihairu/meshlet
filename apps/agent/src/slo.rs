@@ -1436,6 +1436,7 @@ mod tests {
                 health: "healthy".to_string(),
                 rtt_ms: Some(12),
                 probeless: false,
+                metered: false,
             }],
         });
         let snap = collect_snapshot(&input);

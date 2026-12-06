@@ -504,7 +504,7 @@ impl Agent {
                         "egress active-backup armed: {:?}",
                         config.dataplane.egress.active_backup
                     );
-                    Some(m)
+                    Some(m.with_metered(config.dataplane.egress.metered.clone()))
                 }
                 Err(e) => {
                     tracing::warn!("egress active-backup disabled: {e}");

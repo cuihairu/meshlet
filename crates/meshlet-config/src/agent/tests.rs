@@ -354,6 +354,43 @@ fn agent_dataplane_rejects_duplicate_egress_names() {
 }
 
 #[test]
+fn agent_dataplane_parses_egress_metered_subset() {
+    // NET-STAB-09: the metered subset must name active_backup outlets; the
+    // billing class rides through to the egress decision layer.
+    let c = AgentConfig::from_toml(
+        r#"
+[dataplane.egress]
+active_backup = ["wan", "lte"]
+metered = ["lte"]
+"#,
+    )
+    .unwrap();
+    assert_eq!(c.dataplane.egress.metered, vec!["lte".to_string()]);
+    // default: empty = no cost constraint (legacy selection semantics).
+    assert!(AgentConfig::default().dataplane.egress.metered.is_empty());
+}
+
+#[test]
+fn agent_dataplane_rejects_metered_names_outside_active_backup() {
+    // A metered name that selects no outlet would silently un-constrain the
+    // cost rule — a typo must fail loudly, not disable the billing class.
+    let err = AgentConfig::from_toml(
+        "[dataplane.egress]\nactive_backup = [\"wan\"]\nmetered = [\"ltt\"]",
+    )
+    .unwrap_err();
+    assert!(matches!(err, ConfigError::InvalidDataPlane(_)));
+
+    let err = AgentConfig::from_toml("[dataplane.egress]\nmetered = [\"wan\"]").unwrap_err();
+    assert!(matches!(err, ConfigError::InvalidDataPlane(_)));
+
+    let err = AgentConfig::from_toml(
+        "[dataplane.egress]\nactive_backup = [\"wan\", \"lte\"]\nmetered = [\"lte\", \"lte\"]",
+    )
+    .unwrap_err();
+    assert!(matches!(err, ConfigError::InvalidDataPlane(_)));
+}
+
+#[test]
 fn agent_direct_connect_rejects_zero_port_and_unknown_key() {
     let err = AgentConfig::from_toml("[dataplane.direct_connect]\nlisten_port = 0").unwrap_err();
     assert!(matches!(err, ConfigError::InvalidDataPlane(_)));

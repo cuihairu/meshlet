@@ -31,6 +31,10 @@ struct RawEgressConfig {
     /// name must carry its own kernel default route at runtime. Empty = the
     /// feature is off and the kernel's default routes are never touched.
     active_backup: Option<Vec<String>>,
+    /// NET-STAB-09: names in `active_backup` that are cost-metered (cellular /
+    /// pay-per-byte). Selection only spends them once every unmetered outlet
+    /// is hard down. Every entry must name an `active_backup` outlet.
+    metered: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -350,6 +354,11 @@ pub struct EgressConfig {
     /// primary, the rest are failover backups in order. Duplicates rejected at
     /// parse time.
     pub active_backup: Vec<String>,
+    /// Subset of `active_backup` that is cost-metered (cellular): selection
+    /// defers to unmetered outlets while any of them is usable, and spends the
+    /// metered link only when every unmetered outlet is hard down. Empty (the
+    /// default) = no cost constraint (legacy selection semantics).
+    pub metered: Vec<String>,
 }
 
 /// P2P direct-connection switch and WireGuard listen port.
@@ -708,6 +717,7 @@ impl AgentConfig {
         let raw_egress = dataplane.egress.unwrap_or_default();
         let egress = EgressConfig {
             active_backup: raw_egress.active_backup.clone().unwrap_or_default(),
+            metered: raw_egress.metered.clone().unwrap_or_default(),
         };
         for (i, name) in egress.active_backup.iter().enumerate() {
             if egress.active_backup[..i].contains(name) {
@@ -719,6 +729,18 @@ impl AgentConfig {
                 return Err(ConfigError::InvalidDataPlane(
                     "dataplane.egress.active_backup must not contain empty names".into(),
                 ));
+            }
+        }
+        for (i, name) in egress.metered.iter().enumerate() {
+            if egress.metered[..i].contains(name) {
+                return Err(ConfigError::InvalidDataPlane(format!(
+                    "dataplane.egress.metered names {name:?} twice"
+                )));
+            }
+            if !egress.active_backup.contains(name) {
+                return Err(ConfigError::InvalidDataPlane(format!(
+                    "dataplane.egress.metered names {name:?}, which is not in active_backup"
+                )));
             }
         }
         if direct_connect.lan_discovery && direct_connect.lan_discovery_port == 0 {

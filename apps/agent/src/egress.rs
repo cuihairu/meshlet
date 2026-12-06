@@ -116,6 +116,10 @@ pub struct OutletHealth {
     /// The outlet has a kernel default but no gateway to probe
     /// (interface-scoped default): no evidence source by design.
     pub probeless: bool,
+    /// The operator declared this link cost-metered (cellular): the decision
+    /// layer only spends it once every unmetered outlet is hard down. This is
+    /// the configured billing class, independent of kernel presence.
+    pub metered: bool,
 }
 
 /// The manager's observation surface (SLO snapshot section; `None` there =
@@ -180,6 +184,8 @@ pub struct EgressManager {
     kernel: Box<dyn EgressKernel>,
     /// Configured priority order (the plan).
     order: Vec<String>,
+    /// Subset of `order` the operator declared cost-metered (cellular).
+    metered: Vec<String>,
     table: EgressTable,
     last_round: Option<Instant>,
     /// Absolute unix seconds of the switch awaiting two-phase verification
@@ -207,6 +213,7 @@ impl EgressManager {
         Ok(Self {
             kernel,
             order: order.clone(),
+            metered: Vec::new(),
             table: EgressTable::new(ActiveBackupPlan::new(order.clone())),
             last_round: None,
             verify_switch_at: None,
@@ -221,6 +228,18 @@ impl EgressManager {
                 outlets: Vec::new(),
             },
         })
+    }
+
+    /// Declare the cost-metered subset (NET-STAB-09): names must already be in
+    /// `order` (the config layer enforces this). Unset = no cost constraint.
+    pub fn with_metered(mut self, ids: Vec<String>) -> Self {
+        self.metered = ids;
+        self
+    }
+
+    /// Whether an outlet id is in the configured metered subset.
+    fn is_metered(&self, id: &str) -> bool {
+        self.metered.iter().any(|m| m == id)
     }
 
     /// One cadence-gated round (the reconcile cycle calls this every tick;
@@ -252,6 +271,10 @@ impl EgressManager {
             .map(|r| (r.interface, r.gateway))
             .collect();
 
+        // 1.5. Sync the configured billing class into the table (idempotent;
+        //      applies to outlets registered later this round too).
+        self.table.set_metered(&self.metered);
+
         // 2. Probe. Configured names without a kernel default route are not
         //    outlets: skipped entirely (never registered — a ghost-Healthy
         //    outlet could win bootstrap and then be rejected by the executor).
@@ -264,6 +287,7 @@ impl EgressManager {
                     health: "absent".to_string(),
                     rtt_ms: None,
                     probeless: true,
+                    metered: self.is_metered(id),
                 });
                 continue;
             };
@@ -276,6 +300,7 @@ impl EgressManager {
                         health: health_label(self.table.outlets[id].health).to_string(),
                         rtt_ms: rtt,
                         probeless: false,
+                        metered: self.is_metered(id),
                     });
                 }
                 // Interface-scoped default: no gateway to probe — register
@@ -288,6 +313,7 @@ impl EgressManager {
                         health: health_label(self.table.outlets[id].health).to_string(),
                         rtt_ms: None,
                         probeless: true,
+                        metered: self.is_metered(id),
                     });
                 }
             }
@@ -318,7 +344,15 @@ impl EgressManager {
                 match self.kernel.apply_order(&wanted) {
                     Ok(()) => {
                         self.evidence.applied_switches += 1;
-                        self.evidence.last_decision = format!("{} -> {}", reason_label(reason), to);
+                        // A switch ONTO the metered link is a cost event: the
+                        // observation surface names it loudly.
+                        let metered_note = if self.is_metered(&to) {
+                            " [metered]"
+                        } else {
+                            ""
+                        };
+                        self.evidence.last_decision =
+                            format!("{} -> {}{}", reason_label(reason), to, metered_note);
                         self.evidence.last_error = None;
                         // Arm two-phase verification: the FIB moved (phase
                         // one); the tunnel's next handshake is phase two.
@@ -468,6 +502,17 @@ mod tests {
         (m, inner)
     }
 
+    fn manager_with_metered(
+        readings: Vec<OutletReading>,
+        metered: &[&str],
+    ) -> (EgressManager, Arc<Inner>) {
+        let (k, inner) = MockKernel::new(readings);
+        let m = EgressManager::new(vec!["up1".to_string(), "up2".to_string()], Box::new(k))
+            .unwrap()
+            .with_metered(metered.iter().map(|s| s.to_string()).collect());
+        (m, inner)
+    }
+
     #[test]
     fn empty_or_duplicate_order_is_rejected() {
         let (k, _) = MockKernel::new(two_outlets());
@@ -497,6 +542,54 @@ mod tests {
         m.round_inner(1_100);
         assert_eq!(inner.orders.lock().unwrap().len(), 1);
         assert!(m.evidence().last_decision.contains("hold active=up1"));
+    }
+
+    #[test]
+    fn metered_backup_is_spent_only_when_the_primary_dies() {
+        // NET-STAB-09: the cellular backup must not be activated by anything
+        // less than the primary actually dying — the metered link is the
+        // emergency lever, not a load-sharing option.
+        let (mut m, inner) = manager_with_metered(two_outlets(), &["up2"]);
+        m.round_inner(1_000);
+        assert_eq!(
+            inner.orders.lock().unwrap().as_slice(),
+            [vec!["up1".to_string(), "up2".to_string()]],
+            "bootstrap keeps the metered backup in its slot"
+        );
+        let e = m.evidence();
+        assert!(!e.outlets[0].metered);
+        assert!(e.outlets[1].metered, "the billing class rides the row");
+
+        // Primary dies → the metered link is exactly the lever this is for;
+        // the decision surface names the cost event.
+        *inner.probe_result.lock().unwrap() =
+            Box::new(|iface: &str, _gw: Ipv4Addr| (iface == "up2").then_some(40));
+        for t in [2_000u64, 2_050, 2_100] {
+            m.round_inner(t);
+        }
+        let e = m.evidence();
+        assert_eq!(e.active.as_deref(), Some("up2"));
+        assert_eq!(e.last_decision, "active_down -> up2 [metered]");
+    }
+
+    #[test]
+    fn metered_primary_is_deferred_while_the_unmetered_backup_is_usable() {
+        // The operator put the cellular link first (it is also the failback
+        // head), but the unmetered outlet is merely usable: bootstrap must
+        // take the unmetered one — metered is only spent once everything
+        // unmetered is hard down.
+        let (mut m, inner) = manager_with_metered(two_outlets(), &["up1"]);
+        m.round_inner(1_000);
+        assert_eq!(
+            inner.orders.lock().unwrap().as_slice(),
+            [vec!["up2".to_string(), "up1".to_string()]],
+            "bootstrap activates the unmetered outlet, metered head stays a backup"
+        );
+        let e = m.evidence();
+        assert_eq!(e.active.as_deref(), Some("up2"));
+        assert_eq!(e.last_decision, "bootstrap -> up2");
+        assert!(e.outlets[0].metered);
+        assert!(!e.outlets[1].metered);
     }
 
     #[test]
