@@ -29,7 +29,7 @@
 use std::net::Ipv4Addr;
 use std::process::Command;
 
-use meshlet_netdriver::DefaultRoute;
+use meshlet_netdriver::{DefaultRoute, MediaType};
 
 use crate::windows_console::NoWindowCommand;
 use crate::NetworkError;
@@ -44,14 +44,23 @@ const EGRESS_UNORDERED_METRIC_BASE: u32 = 1000;
 const EGRESS_UNORDERED_METRIC_STEP: u32 = 10;
 
 /// One Windows egress outlet: a kernel IPv4 default route plus the effective
-/// metric the kernel currently orders it by. The gateway is `None` for an
-/// on-link default (no nexthop to probe — a `probeless` outlet).
+/// metric the kernel currently orders it by, and the interface's physical
+/// medium. The gateway is `None` for an on-link default (no nexthop to
+/// probe — a `probeless` outlet).
+///
+/// The medium matters: a virtual overlay (ZeroTier, Tailscale, Hyper-V,
+/// WireGuard …) rides on a physical uplink, so it is **not** an independent
+/// failover path — when the uplink dies, the overlay dies with it. The
+/// planner rejects any order that names a virtual outlet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowsEgressOutlet {
     pub interface: String,
     pub gateway: Option<Ipv4Addr>,
     /// Effective metric (RouteMetric + InterfaceMetric); `0` = unknown.
     pub metric: u32,
+    /// Physical medium of the interface (from `Get-NetAdapter
+    /// PhysicalMediaType`, name-based classification as the fallback).
+    pub media: MediaType,
 }
 
 /// Read every kernel IPv4 default route as outlets, lowest effective metric
@@ -140,16 +149,94 @@ pub fn parse_interface_ipv4_json(value: serde_json::Value) -> Option<String> {
     })
 }
 
+/// Parse the `Get-NetAdapter` JSON into `(interface, physical media)` rows.
+pub fn parse_adapter_media_json(value: serde_json::Value) -> Vec<(String, String)> {
+    let rows: Vec<serde_json::Value> = match value {
+        serde_json::Value::Array(arr) => arr,
+        obj @ serde_json::Value::Object(_) => vec![obj],
+        _ => Vec::new(),
+    };
+    rows.into_iter()
+        .filter_map(|item| {
+            let obj = item.as_object()?;
+            let interface = obj.get("interface")?.as_str()?.to_string();
+            let media = obj
+                .get("media")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            Some((interface, media))
+        })
+        .collect()
+}
+
+/// Map a `PhysicalMediaType` reading (with the interface alias for the
+/// name-based fallback) onto the shared [`MediaType`] classification:
+///
+/// - `Native802.11` / `802.11` → Wi-Fi (a physical radio)
+/// - `802.3` → Ethernet (a physical NIC)
+/// - empty / `Unspecified` → fall back to the interface-name classifier
+///   (`classify_media`), which catches the well-known virtual overlays
+///   (ZeroTier, Tailscale, vEthernet, WireGuard, TAP …) by name;
+/// - anything else → `Virtual` (a software adapter reporting an exotic
+///   medium is never treated as an independent uplink).
+pub fn media_from_physical(physical: &str, interface: &str) -> MediaType {
+    let lowered = physical.trim().to_lowercase();
+    if lowered.contains("802.11") {
+        MediaType::Wifi
+    } else if lowered == "802.3" {
+        MediaType::Ethernet
+    } else if lowered.is_empty() || lowered == "unspecified" {
+        meshlet_netdriver::classify_media(interface)
+    } else {
+        MediaType::Virtual
+    }
+}
+
+/// Read every adapter's physical medium (`Get-NetAdapter PhysicalMediaType`).
+/// A failed query yields an empty map — the name-based fallback then drives
+/// the classification (never a fabricated "physical" verdict).
+pub fn read_adapter_media_sync() -> Vec<(String, MediaType)> {
+    super::diagnostics::powershell_json(
+        "Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object { [PSCustomObject]@{ interface=$_.InterfaceAlias; media=[string]$_.PhysicalMediaType } } | ConvertTo-Json -Compress",
+    )
+    .map(|v| {
+        parse_adapter_media_json(v)
+            .into_iter()
+            .map(|(interface, media)| {
+                let kind = media_from_physical(&media, &interface);
+                (interface, kind)
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
 /// Turn a diagnostics-layer default-route reading into outlets (the kernel
-/// face the planner works on). Localized on-link gateways (`0.0.0.0`, empty,
-/// non-IPv4 text) become `None` — a probeless outlet by design.
-pub fn outlets_from_default_routes(routes: &[DefaultRoute]) -> Vec<WindowsEgressOutlet> {
+/// face the planner works on), joined with the adapters' physical media.
+/// Localized on-link gateways (`0.0.0.0`, empty, non-IPv4 text) become
+/// `None` — a probeless outlet by design.
+pub fn outlets_from_default_routes(
+    routes: &[DefaultRoute],
+    media: &[(String, MediaType)],
+) -> Vec<WindowsEgressOutlet> {
     let mut outlets: Vec<WindowsEgressOutlet> = routes
         .iter()
-        .map(|r| WindowsEgressOutlet {
-            interface: r.interface.clone(),
-            gateway: parse_gateway(&r.via),
-            metric: r.metric,
+        .map(|r| {
+            let interface_media = media
+                .iter()
+                .find(|(name, _)| name == &r.interface)
+                .map(|(_, m)| *m)
+                // No adapter reading: fall back to the name classifier so a
+                // missing Get-NetAdapter row never upgrades an overlay to
+                // "physical".
+                .unwrap_or_else(|| meshlet_netdriver::classify_media(&r.interface));
+            WindowsEgressOutlet {
+                interface: r.interface.clone(),
+                gateway: parse_gateway(&r.via),
+                metric: r.metric,
+                media: interface_media,
+            }
         })
         .collect();
     outlets.sort_by_key(|o| o.metric);
@@ -193,14 +280,25 @@ pub fn plan_interface_metrics(
                 "active-backup order names {name} twice"
             )));
         }
-        if !outlets.iter().any(|r| r.interface == *name) {
-            let observed = outlets
-                .iter()
-                .map(|r| r.interface.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
+        let outlet = match outlets.iter().find(|r| r.interface == *name) {
+            Some(o) => o,
+            None => {
+                let observed = outlets
+                    .iter()
+                    .map(|r| r.interface.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(NetworkError::Io(format!(
+                    "active-backup order names uplink {name} which has no kernel default route (observed: {observed})"
+                )));
+            }
+        };
+        // A virtual overlay rides on a physical uplink: when the uplink dies,
+        // the overlay dies with it, so it is never an independent failover
+        // path. Reject the order before any kernel change (named cause).
+        if outlet.media == MediaType::Virtual {
             return Err(NetworkError::Io(format!(
-                "active-backup order names uplink {name} which has no kernel default route (observed: {observed})"
+                "active-backup order names uplink {name} which is a virtual overlay (rides on a physical uplink); only physical NICs (Wi-Fi / Ethernet) are failover outlets"
             )));
         }
     }
@@ -211,10 +309,17 @@ pub fn plan_interface_metrics(
     }
     let mut unordered = EGRESS_UNORDERED_METRIC_BASE;
     for outlet in outlets {
-        if !target.contains_key(&outlet.interface) {
-            target.insert(outlet.interface.clone(), unordered);
-            unordered += EGRESS_UNORDERED_METRIC_STEP;
+        if target.contains_key(&outlet.interface) {
+            continue;
         }
+        // Virtual overlays manage their own metrics (ZeroTier pins 9999 to
+        // stay below physical paths); an order that does not name them must
+        // never re-weight them — leave the interface metric untouched.
+        if outlet.media == MediaType::Virtual {
+            continue;
+        }
+        target.insert(outlet.interface.clone(), unordered);
+        unordered += EGRESS_UNORDERED_METRIC_STEP;
     }
 
     let mut seen = std::collections::BTreeSet::new();
@@ -312,14 +417,20 @@ fn set_interface_metric(interface: &str, metric: u32) -> Result<(), NetworkError
 impl super::backend::WindowsNetworkBackend {
     /// Read every kernel IPv4 default route as outlets, lowest effective
     /// metric first — the readings the manager bootstrap-verifies and probes.
+    /// Each outlet carries its physical medium (the planner uses it to keep
+    /// virtual overlays out of the failover set).
     pub fn egress_outlets_sync(&self) -> Result<Vec<WindowsEgressOutlet>, NetworkError> {
-        Ok(outlets_from_default_routes(&read_default_routes_sync()))
+        Ok(outlets_from_default_routes(
+            &read_default_routes_sync(),
+            &read_adapter_media_sync(),
+        ))
     }
 
     /// NET-STAB-09 executor primitive (Windows): re-weight the outlets'
     /// **interface metrics** so `order` becomes the active path
     /// (active-backup). Delta-only and idempotent — interfaces already at
-    /// their target metric issue no netsh command.
+    /// their target metric issue no netsh command, and virtual overlays are
+    /// never re-weighted (only physical NICs are eligible).
     ///
     /// Returns the post-apply outlets **after a read-back gate**: success is
     /// claimed only when the kernel's default-route ordering agrees with the
@@ -328,8 +439,9 @@ impl super::backend::WindowsNetworkBackend {
         &self,
         order: &[String],
     ) -> Result<Vec<WindowsEgressOutlet>, NetworkError> {
+        let media = read_adapter_media_sync();
         let before = read_default_routes_sync();
-        let outlets = outlets_from_default_routes(&before);
+        let outlets = outlets_from_default_routes(&before, &media);
 
         let metrics_value = super::diagnostics::powershell_json(
             "Get-NetIPInterface -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { [PSCustomObject]@{ interface=$_.InterfaceAlias; metric=[int]$_.InterfaceMetric } } | ConvertTo-Json -Compress",
@@ -345,7 +457,7 @@ impl super::backend::WindowsNetworkBackend {
             set_interface_metric(interface, *metric)?;
         }
 
-        let after = outlets_from_default_routes(&read_default_routes_sync());
+        let after = outlets_from_default_routes(&read_default_routes_sync(), &media);
         verify_ordering(&after, order)?;
         Ok(after)
     }
@@ -387,29 +499,41 @@ mod tests {
             interface: interface.to_string(),
             gateway: gateway.map(|g| g.parse().unwrap()),
             metric,
+            media: MediaType::Ethernet,
+        }
+    }
+
+    fn wifi_outlet(interface: &str, gateway: Option<&str>, metric: u32) -> WindowsEgressOutlet {
+        WindowsEgressOutlet {
+            media: MediaType::Wifi,
+            ..outlet(interface, gateway, metric)
+        }
+    }
+
+    fn virtual_outlet(interface: &str, gateway: Option<&str>, metric: u32) -> WindowsEgressOutlet {
+        WindowsEgressOutlet {
+            media: MediaType::Virtual,
+            ..outlet(interface, gateway, metric)
         }
     }
 
     #[test]
     fn plan_orders_outlets_by_ladder() {
         let outlets = vec![
-            outlet("WLAN 7", Some("192.168.88.1"), 35),
-            outlet("ZeroTier", Some("25.255.255.254"), 10034),
+            wifi_outlet("WLAN 7", Some("192.168.88.1"), 35),
+            wifi_outlet("WLAN 9", Some("192.168.89.1"), 4000),
         ];
-        let if_metrics = vec![("WLAN 7".to_string(), 25), ("ZeroTier".to_string(), 9999)];
+        let if_metrics = vec![("WLAN 7".to_string(), 25), ("WLAN 9".to_string(), 25)];
         let deltas = plan_interface_metrics(
             &outlets,
             &if_metrics,
-            &["WLAN 7".to_string(), "ZeroTier".to_string()],
+            &["WLAN 7".to_string(), "WLAN 9".to_string()],
         )
         .unwrap();
-        // WLAN 7 -> 100, ZeroTier -> 200 (both move; current metrics differ).
+        // WLAN 7 -> 100, WLAN 9 -> 200 (both physical radios; both move).
         assert_eq!(
             deltas,
-            vec![
-                ("WLAN 7".to_string(), 100),
-                ("ZeroTier".to_string(), 200)
-            ]
+            vec![("WLAN 7".to_string(), 100), ("WLAN 9".to_string(), 200)]
         );
     }
 
@@ -427,6 +551,45 @@ mod tests {
         )
         .unwrap();
         assert!(deltas.is_empty(), "already-ordered plan must issue nothing");
+    }
+
+    #[test]
+    fn plan_rejects_virtual_overlay_in_order() {
+        let outlets = vec![
+            wifi_outlet("WLAN 7", Some("192.168.88.1"), 35),
+            virtual_outlet("ZeroTier One [db64858fedb29f06]", Some("25.255.255.254"), 10034),
+        ];
+        let metrics = vec![
+            ("WLAN 7".to_string(), 25),
+            ("ZeroTier One [db64858fedb29f06]".to_string(), 9999),
+        ];
+        let err = plan_interface_metrics(
+            &outlets,
+            &metrics,
+            &["WLAN 7".to_string(), "ZeroTier One [db64858fedb29f06]".to_string()],
+        )
+        .unwrap_err();
+        // The overlay rides on the Wi-Fi uplink: failing the Wi-Fi fails the
+        // overlay too, so it must never be armed as a failover path.
+        let text = format!("{err}");
+        assert!(text.contains("virtual overlay"), "{text}");
+        assert!(text.contains("physical"), "{text}");
+    }
+
+    #[test]
+    fn plan_leaves_unnamed_virtual_metrics_untouched() {
+        let outlets = vec![
+            wifi_outlet("WLAN 7", Some("192.168.88.1"), 35),
+            virtual_outlet("ZeroTier One [db64858fedb29f06]", Some("25.255.255.254"), 10034),
+        ];
+        let metrics = vec![
+            ("WLAN 7".to_string(), 25),
+            ("ZeroTier One [db64858fedb29f06]".to_string(), 9999),
+        ];
+        let deltas =
+            plan_interface_metrics(&outlets, &metrics, &["WLAN 7".to_string()]).unwrap();
+        // WLAN 7 moves to 100; the overlay's own metric is never touched.
+        assert_eq!(deltas, vec![("WLAN 7".to_string(), 100)]);
     }
 
     #[test]
@@ -515,7 +678,7 @@ mod tests {
             DefaultRoute { via: "25.255.255.254".into(), interface: "ZeroTier".into(), metric: 10034 },
             DefaultRoute { via: "192.168.88.1".into(), interface: "WLAN 7".into(), metric: 35 },
         ];
-        let outlets = outlets_from_default_routes(&routes);
+        let outlets = outlets_from_default_routes(&routes, &[]);
         assert_eq!(outlets.len(), 3);
         // Lowest effective metric first (kernel pick order).
         assert_eq!(outlets[0].interface, "onlink");
@@ -530,6 +693,51 @@ mod tests {
             outlets[2].gateway,
             Some("25.255.255.254".parse().unwrap())
         );
+    }
+
+    #[test]
+    fn outlets_join_physical_media_with_name_fallback() {
+        let routes = vec![
+            DefaultRoute { via: "192.168.88.1".into(), interface: "WLAN 7".into(), metric: 100 },
+            DefaultRoute { via: "192.168.1.1".into(), interface: "以太网".into(), metric: 200 },
+            DefaultRoute { via: "25.255.255.254".into(), interface: "ZeroTier One [x]".into(), metric: 300 },
+        ];
+        // Adapter readings for Wi-Fi and Ethernet; ZeroTier has no row, so
+        // the name classifier must catch it (never upgraded to physical).
+        let media = vec![
+            ("WLAN 7".to_string(), MediaType::Wifi),
+            ("以太网".to_string(), MediaType::Ethernet),
+        ];
+        let outlets = outlets_from_default_routes(&routes, &media);
+        assert_eq!(outlets[0].media, MediaType::Wifi);
+        assert_eq!(outlets[1].media, MediaType::Ethernet);
+        assert_eq!(outlets[2].media, MediaType::Virtual);
+    }
+
+    #[test]
+    fn media_from_physical_maps_ndis_kinds() {
+        assert_eq!(media_from_physical("Native802.11", "any"), MediaType::Wifi);
+        assert_eq!(media_from_physical("802.3", "any"), MediaType::Ethernet);
+        // Unspecified/empty: the name classifier decides.
+        assert_eq!(media_from_physical("Unspecified", "ZeroTier One [x]"), MediaType::Virtual);
+        assert_eq!(media_from_physical("", "vEthernet (WSL)"), MediaType::Virtual);
+        assert_eq!(media_from_physical("Unspecified", "WLAN 7"), MediaType::Wifi);
+        // An exotic medium is never treated as an independent uplink.
+        assert_eq!(media_from_physical("Tunnel", "any"), MediaType::Virtual);
+    }
+
+    #[test]
+    fn parse_adapter_media_single_and_array() {
+        let single = serde_json::json!({"interface": "WLAN 7", "media": "Native802.11"});
+        assert_eq!(
+            parse_adapter_media_json(single),
+            vec![("WLAN 7".to_string(), "Native802.11".to_string())]
+        );
+        let arr = serde_json::json!([
+            {"interface": "以太网", "media": "802.3"},
+            {"interface": "vEthernet (WSL)", "media": ""}
+        ]);
+        assert_eq!(parse_adapter_media_json(arr).len(), 2);
     }
 
     #[test]
