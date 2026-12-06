@@ -1,0 +1,14 @@
+[
+  {
+    "device_id": "dev-a",
+    "public_key": "pub-a",
+    "virtual_ipv4": "10.240.0.2",
+    "name": "edge-a",
+    "endpoints": [
+      { "ip": "192.168.1.10", "port": 51821, "kind": "lan" },
+      { "ip": "10.147.19.166", "port": 51821, "kind": "underlay" },
+      { "ip": "203.0.113.7", "port": 51821, "kind": "public" }
+    ],
+    "punch_suitability": { "costly": { "behavior": "address_and_port_dependent" } }
+  }
+]

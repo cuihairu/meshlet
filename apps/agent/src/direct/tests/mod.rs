@@ -40,6 +40,7 @@ fn peer(key: &str, vip: &str, endpoints: &[EndpointCandidate]) -> PeerEndpoints 
         virtual_ipv4: vip.parse().unwrap(),
         name: format!("{key}-name"),
         endpoints: endpoints.to_vec(),
+        punch_suitability: None,
     }
 }
 

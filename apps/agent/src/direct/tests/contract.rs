@@ -74,6 +74,7 @@ fn filter_and_plan(
         &BTreeSet::new(),
         &BTreeMap::new(),
         &crate::direct::PathHealthContext::inert(),
+        None,
     )
     .0
 }
@@ -131,6 +132,7 @@ fn contract_b_trusted_underlay_survives_filter_and_wins_promote() {
         listen_port: 51821,
         lan_addrs: vec![],
         underlay_addrs: vec!["10.147.19.166".parse().unwrap()],
+        punch_suitability: None,
     };
     let cands = endpoint_candidates(None, &report);
     assert_eq!(cands.len(), 1);
@@ -142,6 +144,7 @@ fn contract_b_trusted_underlay_survives_filter_and_wins_promote() {
         virtual_ipv4: "10.240.0.3".parse().unwrap(),
         name: "peer-b".into(),
         endpoints: cands.clone(),
+        punch_suitability: None,
     }];
     let trusted = vec![cidr("10.147.19.0/24")];
     let ctx = DirectContext::new(
@@ -249,5 +252,6 @@ fn report(port: u16, lan_addrs: &[&str]) -> DirectEndpointReport {
         listen_port: port,
         lan_addrs: lan_addrs.iter().map(|a| a.parse().unwrap()).collect(),
         underlay_addrs: Vec::new(),
+        punch_suitability: None,
     }
 }

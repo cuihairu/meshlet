@@ -442,6 +442,7 @@ mod tests {
                 "203.0.113.9".parse().unwrap(),
                 51820,
             )],
+            punch_suitability: None,
         }
     }
 

@@ -10,6 +10,7 @@ use crate::cidr::Ipv4Cidr;
 use crate::entities::{Device, DeviceId};
 use crate::p2p::endpoint::{is_private_ip, EndpointCandidate, EndpointKind};
 use crate::p2p::link::DirectLinkStatus;
+use crate::p2p::nat::PunchSuitability;
 
 /// Local direct-connect entry points reported in the agent heartbeat: this host's wg UDP
 /// listen port plus a list of RFC1918 LAN addresses. The public address comes from the
@@ -25,6 +26,13 @@ pub struct DirectEndpointReport {
     /// agents (which never send this field) compatible with newer hubs.
     #[serde(default)]
     pub underlay_addrs: Vec<Ipv4Addr>,
+    /// NET-STAB-11: this host's own STUN punch-suitability verdict, shared with
+    /// peers over the presence channel so the punch budget can weigh both ends'
+    /// NAT behavior ([punch_worth_attempting]). `#[serde(default)]` = older
+    /// agents never sent it (`None` = no evidence, never suppresses a punch).
+    /// Advisory only: it carries no candidate and never mints or withdraws one.
+    #[serde(default)]
+    pub punch_suitability: Option<PunchSuitability>,
 }
 
 /// Per-device direct-connect state recorded by the hub: the most recently observed agent
@@ -126,6 +134,13 @@ pub struct PeerEndpoints {
     pub name: String,
     /// Candidate endpoint list (public + LAN).
     pub endpoints: Vec<EndpointCandidate>,
+    /// NET-STAB-11: the peer's own STUN punch-suitability verdict (from its
+    /// heartbeat report), so the local punch budget can weigh both ends' NAT
+    /// behavior ([`crate::p2p::punch_worth_attempting`]). `#[serde(default)]`
+    /// keeps the channel open in both directions: older hubs omit it, older
+    /// agents ignore it (`None` = no evidence, never suppresses a punch).
+    #[serde(default)]
+    pub punch_suitability: Option<PunchSuitability>,
 }
 
 /// Hub-side aggregation (pure function): collects direct-connect candidates of the other Active devices
@@ -187,6 +202,7 @@ pub fn peer_endpoints_for(
             virtual_ipv4: device.virtual_ipv4,
             name: device.name.clone(),
             endpoints,
+            punch_suitability: report.punch_suitability,
         });
     }
     out.sort_by(|a, b| a.device_id.cmp(&b.device_id));
@@ -230,6 +246,7 @@ mod tests {
             listen_port: port,
             lan_addrs: addrs.iter().map(|a| a.parse().unwrap()).collect(),
             underlay_addrs: Vec::new(),
+            punch_suitability: None,
         }
     }
 
@@ -371,6 +388,38 @@ mod tests {
     }
 
     #[test]
+    fn peer_endpoints_carries_the_reported_punch_verdict_through() {
+        use crate::p2p::{NatMappingBehavior, PunchSuitability};
+        let devices = vec![
+            device("dev-a", "10.240.0.2", DeviceStatus::Active),
+            device("dev-b", "10.240.0.3", DeviceStatus::Active),
+        ];
+        let mut verdict = report(51820, &["192.168.1.2"]);
+        verdict.punch_suitability = Some(PunchSuitability::Costly {
+            behavior: NatMappingBehavior::AddressAndPortDependent,
+        });
+        let mut direct = BTreeMap::new();
+        direct.insert(
+            DeviceId("dev-a".into()),
+            DeviceDirectState {
+                observed_ip: Some("203.0.113.1".parse().unwrap()),
+                report: Some(verdict),
+                links: Vec::new(),
+            },
+        );
+
+        let list = peer_endpoints_for(cidr(OVERLAY), &DeviceId("dev-b".into()), &devices, &direct);
+
+        assert_eq!(list.len(), 1);
+        assert_eq!(
+            list[0].punch_suitability,
+            Some(PunchSuitability::Costly {
+                behavior: NatMappingBehavior::AddressAndPortDependent
+            })
+        );
+    }
+
+    #[test]
     fn peer_endpoints_excludes_self_out_of_scope_and_reportless() {
         let devices = vec![
             device("dev-a", "10.240.0.2", DeviceStatus::Active),
@@ -414,6 +463,7 @@ mod tests {
                     // Same CIDR as the meshlet overlay: must never be
                     // distributed as a direct face (AGENT-ISO-2/3).
                     underlay_addrs: vec!["10.240.0.9".parse().unwrap()],
+                    punch_suitability: None,
                 }),
                 links: Vec::new(),
             },
@@ -524,6 +574,7 @@ mod tests {
             virtual_ipv4: "10.240.0.2".parse().unwrap(),
             name: "edge-a".into(),
             endpoints: vec![lan("192.168.1.2", 51821), public("203.0.113.1", 51821)],
+            punch_suitability: None,
         }];
         let json = serde_json::to_string(&list).unwrap();
         assert_eq!(

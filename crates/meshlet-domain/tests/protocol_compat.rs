@@ -1,11 +1,14 @@
 //! Golden JSON fixtures + wire-compatibility matrix for the server↔agent direct-connect
 //! protocol (2026-12-03 review, recommendation #2).
 //!
-//! The wire format evolved twice in the A/B/C work:
+//! The wire format evolved three times:
 //!   - v1: `PeerEndpoints` had no `name`; `DirectEndpointReport` had no `underlay_addrs`;
 //!     `EndpointKind` only had `lan`/`public`.
 //!   - v2: added `name` (serde default), `underlay_addrs` (serde default), and the
 //!     `underlay` kind variant.
+//!   - v3 (NET-STAB-11): added `punch_suitability` (serde default) to both — the STUN
+//!     verdict shared over the presence channel for the punch-budget gate. `None`
+//!     (absent) never suppresses a punch.
 //!
 //! These tests pin the exact on-the-wire strings so a future refactor cannot silently
 //! break a mixed-version fleet. The compatibility matrix is documented in
@@ -13,12 +16,17 @@
 
 use std::net::Ipv4Addr;
 
-use meshlet_domain::{DirectEndpointReport, EndpointCandidate, EndpointKind, PeerEndpoints};
+use meshlet_domain::{
+    DirectEndpointReport, EndpointCandidate, EndpointKind, NatMappingBehavior, PeerEndpoints,
+    PunchSuitability,
+};
 
 const PEER_V1: &str = include_str!("fixtures/peer_endpoints_v1.json");
 const PEER_V2: &str = include_str!("fixtures/peer_endpoints_v2.json");
+const PEER_V3: &str = include_str!("fixtures/peer_endpoints_v3.json");
 const REPORT_V1: &str = include_str!("fixtures/direct_endpoint_report_v1.json");
 const REPORT_V2: &str = include_str!("fixtures/direct_endpoint_report_v2.json");
+const REPORT_V3: &str = include_str!("fixtures/direct_endpoint_report_v3.json");
 
 // ------------------------------------------------- new code reads old wire ----
 
@@ -55,6 +63,9 @@ fn new_server_reads_v1_agent_report() {
 fn v2_peer_endpoints_round_trip_preserves_underlay_kind() {
     let list: Vec<PeerEndpoints> = serde_json::from_str(PEER_V2).expect("v2 peers must decode");
     assert_eq!(list[0].name, "edge-a");
+    // v2 servers never send the NAT verdict: the new agent reads it as no
+    // evidence — which never suppresses a punch.
+    assert_eq!(list[0].punch_suitability, None);
     let kinds: Vec<_> = list[0].endpoints.iter().map(|c| c.kind).collect();
     assert_eq!(
         kinds,
@@ -81,6 +92,58 @@ fn v2_report_round_trip_preserves_underlay_addrs() {
     );
     let encoded = serde_json::to_string(&report).unwrap();
     assert!(encoded.contains("underlay_addrs"));
+    assert_eq!(
+        serde_json::from_str::<DirectEndpointReport>(&encoded).unwrap(),
+        report
+    );
+}
+
+// ------------------------------------------------- v3 wire round-trip --------
+
+#[test]
+fn new_agent_reads_v2_server_peer_endpoints_without_verdict() {
+    // A v2 hub never sends `punch_suitability`; `#[serde(default)]` keeps the
+    // new agent decoding it (evidence absent = punch as usual).
+    let list: Vec<PeerEndpoints> = serde_json::from_str(PEER_V2).expect("v2 peers must decode");
+    assert_eq!(list[0].punch_suitability, None);
+}
+
+#[test]
+fn new_server_reads_v2_agent_report_without_verdict() {
+    let report: DirectEndpointReport =
+        serde_json::from_str(REPORT_V2).expect("v2 report must decode");
+    assert_eq!(report.punch_suitability, None);
+}
+
+#[test]
+fn v3_peer_endpoints_round_trip_preserves_the_shared_verdict() {
+    let list: Vec<PeerEndpoints> = serde_json::from_str(PEER_V3).expect("v3 peers must decode");
+    assert_eq!(
+        list[0].punch_suitability,
+        Some(PunchSuitability::Costly {
+            behavior: NatMappingBehavior::AddressAndPortDependent
+        })
+    );
+    let encoded = serde_json::to_string(&list).unwrap();
+    assert!(encoded.contains(r#""punch_suitability":{"costly""#));
+    assert_eq!(
+        serde_json::from_str::<Vec<PeerEndpoints>>(&encoded).unwrap(),
+        list
+    );
+}
+
+#[test]
+fn v3_report_round_trip_preserves_the_shared_verdict() {
+    let report: DirectEndpointReport =
+        serde_json::from_str(REPORT_V3).expect("v3 report must decode");
+    assert_eq!(
+        report.punch_suitability,
+        Some(PunchSuitability::Suitable {
+            mapping: "203.0.113.7:51821".parse().unwrap()
+        })
+    );
+    let encoded = serde_json::to_string(&report).unwrap();
+    assert!(encoded.contains(r#""punch_suitability":{"suitable""#));
     assert_eq!(
         serde_json::from_str::<DirectEndpointReport>(&encoded).unwrap(),
         report

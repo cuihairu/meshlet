@@ -32,6 +32,8 @@
 use std::net::SocketAddrV4;
 
 /// One STUN server's answer about the public mapping of one local socket.
+/// Not serializable on purpose: it is a probe-round detail, the shared verdict
+/// ([PunchSuitability]) is the wire fact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StunProbeOutcome {
     /// The binding succeeded: the server saw this source address (XOR-MAPPED-ADDRESS).
@@ -48,8 +50,10 @@ pub enum StunProbeOutcome {
 
 /// Why a STUN probe produced no mapping. Every variant is a real status the
 /// probe observed — the acceptance line forbids dressing any of these up as a
-/// usable public endpoint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// usable public endpoint. Serde so the failure label rides the shared
+/// [PunchSuitability] verdict over the presence channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StunFailure {
     /// No answer within the probe budget — covers silently blocked UDP.
     Timeout,
@@ -72,8 +76,10 @@ impl StunFailure {
 }
 
 /// RFC 4787 NAT mapping behavior, derived from ≥2 server observations of the
-/// same local socket.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// same local socket. Serde so the behavior label rides the shared
+/// [PunchSuitability] verdict over the presence channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum NatMappingBehavior {
     /// Every server sees the same ip:port — endpoint-independent mapping.
     /// One send from the mapped socket toward the peer's endpoint opens the punch.
@@ -102,7 +108,13 @@ impl NatMappingBehavior {
 /// The type carries no [`EndpointCandidate`](super::EndpointCandidate) and takes no
 /// candidate, policy or relay input, so it structurally cannot feed a switching
 /// decision: STUN evidence never affects the IPv4 candidates or relay traffic.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Serde so the verdict rides the presence channel (`DirectEndpointReport`
+/// heartbeat → hub → `PeerEndpoints` distribution): sharing both ends' verdicts
+/// is the prerequisite for an honest punch-budget decision — one side's
+/// `Costly` only kills the *inbound* punch direction, both sides' `Costly`
+/// kills both (see [punch_worth_attempting]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PunchSuitability {
     /// ≥2 servers agree on one stable mapping — the punch is a reasonable spend.
     /// (Agreement on ip:port across servers is the definition of endpoint-independent
@@ -202,10 +214,50 @@ pub fn punch_suitability(outcomes: &[StunProbeOutcome]) -> PunchSuitability {
     }
 }
 
+/// The punch-budget rule over **both** ends' NAT evidence (NET-STAB-11: the
+/// verdicts shared over the presence channel make this decidable; one side's
+/// evidence alone does not — see below). `false` = skip the punch attempt and
+/// spend the probe budget elsewhere; `true` = punch as usual.
+///
+/// Why both ends: a public punch dials the **hub-observed** endpoint. That
+/// endpoint is valid toward the dialer only when the dialed side's mapping is
+/// endpoint-independent (its per-destination mappings differ, so its
+/// hub-observed ip:port is the wrong door for us). Applying the round-14
+/// analysis (`docs/acceptance-evidence/netstab11-punch-reason-2026-12-06.md`)
+/// per direction:
+/// - **we → peer** lands iff the *remote* mapping is endpoint-independent;
+/// - **peer → us** lands iff the *local* mapping is endpoint-independent;
+/// - a WG session needs only one livable initiation direction (the initiator's
+///   own mapping is open by construction — the reply rides the mapping the
+///   outbound packet just opened).
+///
+/// So the punch is truly hopeless only when **both** sides report per-destination
+/// mapping (`Costly`): both doors are wrong, neither initiation can land, and
+/// every retry just burns the probe budget ("减少无效打洞"). Any other combination
+/// keeps at least one direction alive:
+/// - exactly one side `Costly` → the *other* side's dial direction can land;
+/// - `Undetermined` on a side → that side's mapping is unproven, not proven bad;
+/// - `NoEvidence` or `None` (no verdict shared / no STUN configured / probes
+///   failed) → absence of evidence is not evidence of absence: the row's red
+///   line ("STUN 失败不得影响 IPv4 或 relay") forbids letting STUN failures
+///   kill the IPv4 punch, and a missing report must not either.
+///
+/// Pure evidence arithmetic: the caller decides where a `false` verdict applies
+/// (only public [`crate::p2p::DirectDecision::HolePunch`] paths punch through
+/// NAT mappings; LAN / trusted-underlay / memory faces do not).
+pub fn punch_worth_attempting(
+    local: Option<&PunchSuitability>,
+    remote: Option<&PunchSuitability>,
+) -> bool {
+    let costly = |v: Option<&PunchSuitability>| matches!(v, Some(PunchSuitability::Costly { .. }));
+    !(costly(local) && costly(remote))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        punch_suitability, NatMappingBehavior, PunchSuitability, StunFailure, StunProbeOutcome,
+        punch_suitability, punch_worth_attempting, NatMappingBehavior, PunchSuitability,
+        StunFailure, StunProbeOutcome,
     };
     use std::net::{Ipv4Addr, SocketAddrV4};
 
@@ -418,5 +470,120 @@ mod tests {
         };
         assert_eq!(punch_suitability(&a), expected);
         assert_eq!(punch_suitability(&b), expected);
+    }
+
+    // ------------------------------------ punch budget over shared verdicts ----
+
+    fn costly(behavior: NatMappingBehavior) -> Option<PunchSuitability> {
+        Some(PunchSuitability::Costly { behavior })
+    }
+
+    #[test]
+    fn punch_is_only_hopeless_when_both_ends_are_costly() {
+        // Both per-destination: the hub-observed endpoint is the wrong door for
+        // both dials — every retry just burns the probe budget.
+        assert!(!punch_worth_attempting(
+            costly(NatMappingBehavior::AddressAndPortDependent).as_ref(),
+            costly(NatMappingBehavior::AddressDependent).as_ref()
+        ));
+        assert!(!punch_worth_attempting(
+            costly(NatMappingBehavior::AddressDependent).as_ref(),
+            costly(NatMappingBehavior::AddressAndPortDependent).as_ref()
+        ));
+    }
+
+    #[test]
+    fn one_costly_side_leaves_the_other_dial_direction_alive() {
+        // Local symmetric: peer→us dies, but our dial lands on the peer's
+        // endpoint-independent mapping (reply rides the mapping we just opened).
+        assert!(punch_worth_attempting(
+            costly(NatMappingBehavior::AddressAndPortDependent).as_ref(),
+            Some(PunchSuitability::Suitable {
+                mapping: sa("198.51.100.7", 40000)
+            })
+            .as_ref()
+        ));
+        // Remote symmetric: our dial misses, but the peer's dial into our
+        // endpoint-independent mapping can land.
+        assert!(punch_worth_attempting(
+            Some(PunchSuitability::Suitable {
+                mapping: sa("198.51.100.7", 40000)
+            })
+            .as_ref(),
+            costly(NatMappingBehavior::AddressDependent).as_ref()
+        ));
+    }
+
+    #[test]
+    fn undetermined_or_missing_evidence_never_kills_the_punch() {
+        let sym = costly(NatMappingBehavior::AddressAndPortDependent);
+        let undetermined = Some(PunchSuitability::Undetermined {
+            mapping: sa("198.51.100.7", 40000),
+        });
+        // Unproven is not proven bad — the dial direction stays worth trying.
+        assert!(punch_worth_attempting(sym.as_ref(), undetermined.as_ref()));
+        assert!(punch_worth_attempting(undetermined.as_ref(), sym.as_ref()));
+        // Missing verdicts (no STUN configured / not yet probed / peer on an
+        // older version): absence of evidence must not suppress the punch.
+        assert!(punch_worth_attempting(sym.as_ref(), None));
+        assert!(punch_worth_attempting(None, sym.as_ref()));
+        assert!(punch_worth_attempting(None, None));
+    }
+
+    #[test]
+    fn stun_failures_do_not_colour_the_punch_budget() {
+        // The row's red line: STUN failure must not affect IPv4 punching —
+        // NoEvidence on either side keeps the attempt.
+        let no_evidence = Some(PunchSuitability::NoEvidence {
+            failure: Some(StunFailure::Timeout),
+        });
+        let sym = costly(NatMappingBehavior::AddressAndPortDependent);
+        assert!(punch_worth_attempting(no_evidence.as_ref(), sym.as_ref()));
+        assert!(punch_worth_attempting(sym.as_ref(), no_evidence.as_ref()));
+        assert!(punch_worth_attempting(
+            no_evidence.as_ref(),
+            no_evidence.as_ref()
+        ));
+        let no_servers = Some(PunchSuitability::NoEvidence { failure: None });
+        assert!(punch_worth_attempting(no_servers.as_ref(), sym.as_ref()));
+    }
+
+    #[test]
+    fn shared_verdict_roundtrips_over_the_presence_channel() {
+        let verdicts = [
+            PunchSuitability::Suitable {
+                mapping: sa("198.51.100.7", 40000),
+            },
+            PunchSuitability::Undetermined {
+                mapping: sa("198.51.100.7", 40001),
+            },
+            PunchSuitability::Costly {
+                behavior: NatMappingBehavior::AddressAndPortDependent,
+            },
+            PunchSuitability::NoEvidence { failure: None },
+            PunchSuitability::NoEvidence {
+                failure: Some(StunFailure::NotStun),
+            },
+        ];
+        for verdict in verdicts {
+            let encoded = serde_json::to_string(&verdict).unwrap();
+            let decoded: PunchSuitability = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, verdict);
+        }
+        // Labels are the snake_case wire names (same vocabulary as as_str()).
+        assert_eq!(
+            serde_json::to_string(&PunchSuitability::Costly {
+                behavior: NatMappingBehavior::AddressAndPortDependent
+            })
+            .unwrap(),
+            r#"{"costly":{"behavior":"address_and_port_dependent"}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&PunchSuitability::NoEvidence {
+                failure: Some(StunFailure::Timeout)
+            })
+            .unwrap(),
+            r#"{"no_evidence":{"failure":"timeout"}}"#
+        );
     }
 }

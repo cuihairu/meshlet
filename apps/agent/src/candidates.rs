@@ -179,6 +179,10 @@ impl CandidateTable {
                     virtual_ipv4: peer.virtual_ipv4,
                     name: peer.name.clone(),
                     endpoints,
+                    // The shared NAT verdict rides the merge untouched (the
+                    // cache only ever adds faces; the verdict is the peer's
+                    // heartbeat fact, not a face).
+                    punch_suitability: peer.punch_suitability,
                 }
             })
             .collect()
@@ -269,6 +273,7 @@ mod tests {
             virtual_ipv4: "10.240.0.3".parse().unwrap(),
             name: String::new(),
             endpoints: endpoints.to_vec(),
+            punch_suitability: None,
         }
     }
 

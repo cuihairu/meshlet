@@ -290,6 +290,7 @@ impl DirectManager {
             hold_relay,
             suppress_promote,
             &health,
+            self.nat_verdict.as_ref(),
         );
         // NET-STAB-11: advisory NAT-evidence annotation on punch-exhausted
         // demotes (the decision log and mode_flip events render this reason).
@@ -656,6 +657,9 @@ pub fn plan_updates_logged(
         hold_relay,
         suppress_promote,
         &PathHealthContext::inert(),
+        // Legacy callers pass no local NAT evidence: the punch-budget gate
+        // then cannot fire (absence of evidence never suppresses a punch).
+        None,
     )
 }
 
@@ -674,6 +678,11 @@ pub fn plan_updates_logged_with_trust(
     hold_relay: &BTreeSet<String>,
     suppress_promote: &BTreeMap<String, String>,
     health: &PathHealthContext,
+    // NET-STAB-11: the local STUN punch-suitability verdict (`None` = no
+    // evidence). Paired with each peer's shared verdict (from PeerEndpoints)
+    // in the punch-budget gate below — only both ends `Costly` defers a
+    // public punch.
+    nat_verdict: Option<&meshlet_domain::PunchSuitability>,
 ) -> (Vec<DirectUpdate>, Vec<PeerDecisionRecord>) {
     let mut updates = Vec::new();
     let mut records = Vec::new();
@@ -879,6 +888,59 @@ pub fn plan_updates_logged_with_trust(
                 );
                 continue;
             }
+        }
+        // NET-STAB-11 punch budget over the presence-shared verdicts: with
+        // BOTH ends' per-destination mappings the hub-observed endpoint is the
+        // wrong door in both directions, so a public punch can never land and
+        // every promote round just burns punch attempts ("减少无效打洞"). Only a
+        // `HolePunch` decision punches through NAT mappings — same-LAN /
+        // trusted-underlay faces and the verified memory face are untouched.
+        // No verdict on either side (no STUN configured / probes failed /
+        // older peer) keeps attempting: absence of evidence never suppresses
+        // the punch (the row's red line). Defer only — the peer stays on
+        // relay, demote and degradation checks are untouched.
+        if matches!(state, PeerLinkState::Relay)
+            && matches!(decision, DirectDecision::HolePunch(_))
+            && !meshlet_domain::punch_worth_attempting(nat_verdict, peer.punch_suitability.as_ref())
+        {
+            let behavior_label = |v: Option<&meshlet_domain::PunchSuitability>| match v {
+                Some(meshlet_domain::PunchSuitability::Costly { behavior }) => behavior.as_str(),
+                _ => "unknown",
+            };
+            let last_direct = current.get(&key).and_then(|entry| entry.last_direct);
+            records.push(PeerDecisionRecord {
+                public_key: key.clone(),
+                peer_name: peer.name.clone(),
+                from_mode: "hub_relay",
+                to_mode: "hub_relay",
+                action: "defer",
+                reason: format!(
+                    "punch deferred by nat evidence: local {} and remote {} mappings both per-destination — hub-observed endpoints miss in both directions",
+                    behavior_label(nat_verdict),
+                    behavior_label(peer.punch_suitability.as_ref()),
+                ),
+                handshake_age_secs: handshake_ages.get(&key).copied(),
+                degraded: degraded.get(&key).copied().unwrap_or(false),
+                endpoint: String::new(),
+            });
+            current.insert(
+                key.clone(),
+                DirectPeer {
+                    virtual_ipv4: peer.virtual_ipv4,
+                    state: PeerLinkState::Relay,
+                    last_handshake_age_secs: None,
+                    peer_name: peer.name.clone(),
+                    endpoint: String::new(),
+                    rtt_ms: None,
+                    rtt_source: None,
+                    last_handshake_at: None,
+                    rx_bytes: 0,
+                    tx_bytes: 0,
+                    candidates: vec![],
+                    last_direct,
+                },
+            );
+            continue;
         }
         // Promote defer: only degraded faces remain among candidates → no
         // promotion this cycle (stay on relay until faces recover). Do not

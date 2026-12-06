@@ -42,7 +42,8 @@ pub use link::{
     MAX_PROMOTE_ATTEMPTS,
 };
 pub use nat::{
-    punch_suitability, NatMappingBehavior, PunchSuitability, StunFailure, StunProbeOutcome,
+    punch_suitability, punch_worth_attempting, NatMappingBehavior, PunchSuitability, StunFailure,
+    StunProbeOutcome,
 };
 pub use report::{
     endpoint_candidates, peer_endpoints_for, public_candidate, DeviceDirectState,

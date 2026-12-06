@@ -2,7 +2,7 @@
 
 use std::net::Ipv4Addr;
 
-use meshlet_domain::DirectEndpointReport;
+use meshlet_domain::{DirectEndpointReport, PunchSuitability};
 
 /// §12 P2P direct-connect candidate (pure logic): `listen_port` is `None` (direct
 /// connect off, effective port unresolved, or all candidates blocked -- the
@@ -12,14 +12,19 @@ use meshlet_domain::DirectEndpointReport;
 /// empty candidates are still legal -- the peer can still try publicly observed
 /// addresses). The effective port, the conf `ListenPort`, and the firewall allow
 /// all share one source (hard invariant, resolution in [`super::direct_port`]).
+/// NET-STAB-11: the local STUN punch-suitability verdict rides along (`None` =
+/// no STUN servers configured / no evidence round yet) so peers can weigh both
+/// ends' NAT behavior in their punch budget.
 pub(super) fn direct_report_from(
     listen_port: Option<u16>,
     lan_addrs: Vec<Ipv4Addr>,
     underlay_addrs: Vec<Ipv4Addr>,
+    punch_suitability: Option<PunchSuitability>,
 ) -> Option<DirectEndpointReport> {
     Some(DirectEndpointReport {
         listen_port: listen_port?,
         lan_addrs,
         underlay_addrs,
+        punch_suitability,
     })
 }

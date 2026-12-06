@@ -346,6 +346,7 @@ mod tests {
             Some(51820),
             vec!["192.168.1.50".parse().unwrap()],
             vec!["10.147.19.97".parse().unwrap()],
+            None,
         )
         .expect("resolved");
         assert_eq!(report.listen_port, 51820);
@@ -357,15 +358,32 @@ mod tests {
             report.underlay_addrs,
             vec!["10.147.19.97".parse::<Ipv4Addr>().unwrap()]
         );
+        assert_eq!(report.punch_suitability, None);
 
         // Empty candidates are still valid (the peer may try the publicly observed address).
-        let report = direct_report_from(Some(51820), vec![], vec![]).expect("empty candidates");
+        let report =
+            direct_report_from(Some(51820), vec![], vec![], None).expect("empty candidates");
         assert!(report.lan_addrs.is_empty());
         assert!(report.underlay_addrs.is_empty());
 
+        // The shared NAT verdict rides the report untouched.
+        let report = direct_report_from(
+            Some(51820),
+            vec![],
+            vec![],
+            Some(meshlet_domain::PunchSuitability::Costly {
+                behavior: meshlet_domain::NatMappingBehavior::AddressAndPortDependent,
+            }),
+        )
+        .expect("resolved");
+        assert!(matches!(
+            report.punch_suitability,
+            Some(meshlet_domain::PunchSuitability::Costly { .. })
+        ));
+
         // Effective port missing (disabled / unresolved / all candidates blocked shut by WIN-PORT-1 B2):
         // the report is omitted (None), no endpoint fabricated - reporting a port this machine cannot bind just points the peer at a dead port.
-        assert_eq!(direct_report_from(None, vec![], vec![]), None);
+        assert_eq!(direct_report_from(None, vec![], vec![], None), None);
     }
 
     #[test]
@@ -470,6 +488,7 @@ mod tests {
                     "192.168.1.50".parse().unwrap(),
                     51821,
                 )],
+                punch_suitability: None,
             },
             meshlet_domain::PeerEndpoints {
                 device_id: meshlet_domain::DeviceId("b".into()),
@@ -480,6 +499,7 @@ mod tests {
                     "192.168.1.60".parse().unwrap(),
                     51821,
                 )],
+                punch_suitability: None,
             },
         ];
         let links = vec![DirectLinkStatus {

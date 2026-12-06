@@ -776,6 +776,47 @@ fn punch_exhausted_demote_reason_carries_nat_evidence() {
 }
 
 #[test]
+fn both_ends_costly_manager_defers_the_public_promote() {
+    // Manager-level wiring: the cached local verdict (two disagreeing mocks →
+    // Costly) meets the peer's shared verdict riding PeerEndpoints — a fresh
+    // public promote is deferred (no punch round spent), while the same peer
+    // via a LAN face is untouched.
+    let m1 = spawn_stun_mock(|req, _from| vec![binding_response(req, fixed_mapped())]);
+    let m2 = spawn_stun_mock(|req, _from| {
+        vec![binding_response(
+            req,
+            SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 99), 42001),
+        )]
+    });
+    let mut manager = DirectManager::new().with_stun_servers(vec![m1, m2]);
+    manager.record_nat_evidence();
+
+    let mut public_peer = peer("dev-b", "10.240.0.3", &[public("203.0.113.7", 51821)]);
+    public_peer.punch_suitability = Some(meshlet_domain::PunchSuitability::Costly {
+        behavior: meshlet_domain::NatMappingBehavior::AddressAndPortDependent,
+    });
+    let (updates, records) = manager.apply_plan(
+        &[public_peer],
+        &[],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    assert!(
+        updates.is_empty(),
+        "both-Costly must not spend a public punch round"
+    );
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].action, "defer");
+    assert!(records[0].reason.contains("nat evidence"));
+}
+
+#[test]
 fn punch_demote_reason_stays_clean_without_a_costly_verdict() {
     // No STUN servers → no verdict → no note (the red line: STUN evidence
     // must not colour the IPv4/relay story when it has nothing to assert).

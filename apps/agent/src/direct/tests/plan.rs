@@ -3,6 +3,7 @@
 //! gate, the pending promotion threshold, and handshake-age fallback merge.
 
 use super::*;
+use meshlet_domain::{NatMappingBehavior, PunchSuitability};
 
 #[test]
 fn relay_promotes_a_lan_reachable_peer_with_a_32() {
@@ -1578,4 +1579,201 @@ fn demote_backoff_expiry_restores_normal_promotion() {
         matches!(&updates[0], DirectUpdate::Promote { endpoint, .. } if *endpoint == face.socket()),
         "expiry restores promotion, memory face first"
     );
+}
+
+// ---------------------------------------------------------------------------
+// NET-STAB-11 punch budget over the presence-shared NAT verdicts: only a
+// BOTH-Costly pair defers a public punch; every other evidence combination
+// (and every non-punch face) keeps the legacy behavior.
+// ---------------------------------------------------------------------------
+
+/// Fixture variant with the peer's shared verdict set (the heartbeat fact the
+/// hub distributes inside `PeerEndpoints`).
+fn peer_with_verdict(
+    key: &str,
+    vip: &str,
+    endpoints: &[EndpointCandidate],
+    verdict: Option<PunchSuitability>,
+) -> PeerEndpoints {
+    let mut wanted = peer(key, vip, endpoints);
+    wanted.punch_suitability = verdict;
+    wanted
+}
+
+fn costly() -> PunchSuitability {
+    PunchSuitability::Costly {
+        behavior: NatMappingBehavior::AddressAndPortDependent,
+    }
+}
+
+fn punch_plan(
+    wanted: &[PeerEndpoints],
+    local: Option<&PunchSuitability>,
+    current: &mut BTreeMap<String, DirectPeer>,
+) -> (Vec<DirectUpdate>, Vec<PeerDecisionRecord>) {
+    plan_updates_logged_with_trust(
+        wanted,
+        &[cidr(HOME)],
+        &[],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        current,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+        local,
+    )
+}
+
+#[test]
+fn both_ends_costly_defers_the_public_punch() {
+    let wanted = vec![peer_with_verdict(
+        "dev-b",
+        "10.240.0.3",
+        &[public("203.0.113.7", 51821)],
+        Some(costly()),
+    )];
+    let mut current = BTreeMap::new();
+    let (updates, records) = punch_plan(&wanted, Some(&costly()), &mut current);
+    assert!(
+        updates.is_empty(),
+        "a both-symmetric pair never lands a public punch: no promote issued"
+    );
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].action, "defer");
+    assert_eq!(records[0].from_mode, "hub_relay");
+    assert_eq!(records[0].to_mode, "hub_relay");
+    assert!(records[0].reason.contains("nat evidence"));
+    assert!(
+        records[0].reason.contains("address_and_port_dependent"),
+        "the reason names both ends' behavior labels"
+    );
+    // The peer stays managed on relay (the state machine keeps its entry).
+    assert_eq!(
+        current.get("dev-b").map(|p| p.state),
+        Some(PeerLinkState::Relay)
+    );
+}
+
+#[test]
+fn pending_in_flight_is_not_yanked_by_the_budget_gate() {
+    // Same verdict pair but the peer is already mid-promotion: the gate is
+    // Relay-only, so an in-flight pending just keeps waiting on its own
+    // evidence clock (Unknown → bump attempts) — punch exhaustion then demote
+    // stays the existing fallback, no demote is invented from NAT evidence.
+    let wanted = vec![peer_with_verdict(
+        "dev-b",
+        "10.240.0.3",
+        &[public("203.0.113.7", 51821)],
+        Some(costly()),
+    )];
+    let mut current = BTreeMap::new();
+    current.insert(
+        "dev-b".into(),
+        direct_peer(
+            "dev-b",
+            "10.240.0.3",
+            PeerLinkState::DirectPending { attempts: 1 },
+        ),
+    );
+    let (updates, records) = punch_plan(&wanted, Some(&costly()), &mut current);
+    assert!(
+        updates.is_empty() && records.iter().all(|r| r.action != "demote"),
+        "pending rides its own clock; the budget gate never yanks it"
+    );
+    assert_eq!(
+        current.get("dev-b").map(|p| p.state),
+        Some(PeerLinkState::DirectPending { attempts: 2 })
+    );
+}
+
+#[test]
+fn single_costly_side_still_punches() {
+    // Local symmetric + remote endpoint-independent: our dial lands on the
+    // peer's stable mapping (round-14 analysis) — the punch stays worth it.
+    let suitable = PunchSuitability::Suitable {
+        mapping: "203.0.113.7:51821".parse().unwrap(),
+    };
+    let wanted = vec![peer_with_verdict(
+        "dev-b",
+        "10.240.0.3",
+        &[public("203.0.113.7", 51821)],
+        Some(suitable),
+    )];
+    let mut current = BTreeMap::new();
+    let (updates, records) = punch_plan(&wanted, Some(&costly()), &mut current);
+    assert!(matches!(&updates[0], DirectUpdate::Promote { .. }));
+    assert_eq!(records[0].action, "promote");
+}
+
+#[test]
+fn missing_verdicts_never_suppress_the_punch() {
+    // Red line: absence of evidence (no STUN configured / probes failed /
+    // older peer version) must not kill the IPv4 punch.
+    let wanted = vec![peer_with_verdict(
+        "dev-b",
+        "10.240.0.3",
+        &[public("203.0.113.7", 51821)],
+        Some(costly()),
+    )];
+    let mut current = BTreeMap::new();
+    let (updates, _) = punch_plan(&wanted, None, &mut current);
+    assert!(matches!(&updates[0], DirectUpdate::Promote { .. }));
+
+    // Reverse: local Costly, peer on an older build (verdict None).
+    let wanted = vec![peer("dev-b", "10.240.0.3", &[public("203.0.113.7", 51821)])];
+    let mut current = BTreeMap::new();
+    let (updates, _) = punch_plan(&wanted, Some(&costly()), &mut current);
+    assert!(matches!(&updates[0], DirectUpdate::Promote { .. }));
+}
+
+#[test]
+fn both_costly_leaves_lan_faces_and_established_links_alone() {
+    // A same-LAN face never punches through NAT mappings: both-Costly must
+    // not block it.
+    let wanted = vec![peer_with_verdict(
+        "dev-b",
+        "10.240.0.3",
+        &[lan("192.168.1.50", 51821)],
+        Some(costly()),
+    )];
+    let mut current = BTreeMap::new();
+    let (updates, records) = punch_plan(&wanted, Some(&costly()), &mut current);
+    assert!(matches!(&updates[0], DirectUpdate::Promote { .. }));
+    assert_eq!(records[0].action, "promote");
+
+    // An established direct link with both ends Costly: the gate is
+    // promote-only — no demote is invented from NAT evidence (fresh
+    // handshake keeps the link; the demote paths are untouched).
+    let mut current = BTreeMap::new();
+    let mut entry = direct_peer("dev-b", "10.240.0.3", PeerLinkState::Direct);
+    entry.endpoint = "203.0.113.7:51821".into();
+    current.insert("dev-b".into(), entry);
+    let mut ages = BTreeMap::new();
+    ages.insert("dev-b".into(), 5u64);
+    let (updates, records) = plan_updates_logged_with_trust(
+        &wanted,
+        &[cidr(HOME)],
+        &[],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &mut current,
+        &ages,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+        Some(&costly()),
+    );
+    assert!(
+        !updates
+            .iter()
+            .any(|u| matches!(u, DirectUpdate::Demote { .. })),
+        "NAT evidence never demotes an established link"
+    );
+    assert!(records.iter().all(|r| r.action != "demote"));
 }

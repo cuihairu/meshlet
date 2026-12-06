@@ -101,7 +101,13 @@ impl super::Agent {
             .unwrap_or_default();
         let lan_scan = self.backend.lan_addresses_sync();
         let lan_addrs = self.refresh_own_endpoints(&lan_scan);
-        direct_report_from(self.resolved_direct_port, lan_addrs, underlay_addrs)
+        let nat_verdict = self.direct.nat_verdict().cloned();
+        direct_report_from(
+            self.resolved_direct_port,
+            lan_addrs,
+            underlay_addrs,
+            nat_verdict,
+        )
     }
 
     /// NET-STAB-05 wiring: feed this scan cycle into the endpoint refresh

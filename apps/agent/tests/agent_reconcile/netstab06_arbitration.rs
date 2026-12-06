@@ -336,6 +336,7 @@ fn wanted_peer(ns_public_key: &str) -> PeerEndpoints {
             NS_UNDERLAY.parse().unwrap(),
             NS_PORT,
         )],
+        punch_suitability: None,
     }
 }
 
