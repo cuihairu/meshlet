@@ -9,6 +9,8 @@ use std::net::Ipv4Addr;
 #[allow(clippy::module_inception)]
 mod tests {
     use super::*;
+    use crate::linux::egress::{plan_active_backup, EgressRoute};
+    use crate::linux::parser::parse_default_routes;
     use crate::nat::{NatAction, NatChain, NatRule};
 
     #[test]
@@ -905,5 +907,83 @@ mod tests {
         );
         assert!(parse_route_line_destination("default via 10.0.0.1 dev eth0").is_none());
         assert!(parse_route_line_destination("broadcast 10.0.0.0 dev eth0").is_none());
+    }
+
+    // ---------------------------------------------------- NET-STAB-09 egress
+
+    #[test]
+    fn parse_default_routes_reads_every_line_with_via_and_metric_forms() {
+        // Measured kernel rendering (2026-12-06 scratch netns): one line per
+        // default route; the via-less form carries `scope link`.
+        let out = "\
+default via 10.199.8.1 dev up1 metric 100\n\
+default via 10.199.9.1 dev up2 metric 200\n\
+default dev up3 scope link metric 300\n\
+203.0.113.0/24 dev up1 proto kernel scope link src 10.199.8.2\n";
+        let routes = parse_default_routes(out);
+        assert_eq!(routes.len(), 3, "only default lines");
+        assert_eq!(routes[0].interface, "up1");
+        assert_eq!(routes[0].gateway, Some(Ipv4Addr::new(10, 199, 8, 1)));
+        assert_eq!(routes[0].metric, 100);
+        assert_eq!(routes[1].interface, "up2");
+        assert_eq!(routes[2].gateway, None, "interface-scoped default");
+        assert_eq!(routes[2].metric, 300);
+
+        // A missing metric is the kernel's default priority 0, not a skip.
+        let no_metric = parse_default_routes("default via 10.0.0.1 dev eth0\n");
+        assert_eq!(no_metric.len(), 1);
+        assert_eq!(no_metric[0].metric, 0);
+
+        // A dev-less line cannot be re-weighted: skipped, never invented.
+        assert!(parse_default_routes("unreachable default\n").is_empty());
+        assert!(parse_default_routes("").is_empty());
+    }
+
+    #[test]
+    fn plan_active_backup_orders_named_uplinks_and_parks_the_rest() {
+        let outlet = |name: &str, gw: u8, metric: u32| EgressRoute {
+            interface: name.to_string(),
+            gateway: Some(Ipv4Addr::new(10, 199, gw, 1)),
+            metric,
+        };
+        let outlets = vec![outlet("up1", 8, 100), outlet("up2", 9, 200)];
+
+        // Already in the wanted order: no deltas, no commands.
+        let none = plan_active_backup(&outlets, &["up1".to_string(), "up2".to_string()]).unwrap();
+        assert!(none.is_empty(), "idempotent plan is empty");
+
+        // Flip: both routes move, keeping their nexthops.
+        let flip = plan_active_backup(&outlets, &["up2".to_string(), "up1".to_string()]).unwrap();
+        assert_eq!(flip.len(), 2);
+        assert_eq!(flip[0].0.interface, "up1");
+        assert_eq!(flip[0].1, 200, "up1 falls back to the second slot");
+        assert_eq!(flip[1].0.interface, "up2");
+        assert_eq!(flip[1].1, 100, "up2 takes the active slot");
+
+        // A partial order parks unnamed uplinks below the order.
+        let partial = plan_active_backup(&outlets, &["up2".to_string()]).unwrap();
+        assert_eq!(partial.len(), 2);
+        let parked = partial.iter().find(|(r, _)| r.interface == "up1").unwrap();
+        assert_eq!(parked.1, 1000, "unnamed uplink parked at the 1000 floor");
+
+        // An uplink with no kernel default is never invented into existence.
+        let err = plan_active_backup(&outlets, &["up9".to_string()]).unwrap_err();
+        assert!(err.to_string().contains("up9"));
+        assert!(plan_active_backup(&outlets, &[]).is_err(), "empty order");
+        assert!(
+            plan_active_backup(&outlets, &["up1".to_string(), "up1".to_string()]).is_err(),
+            "duplicate entries"
+        );
+
+        // Ten ordered uplinks run into the 1000 parking floor: named error,
+        // not a silent shared metric.
+        let many: Vec<EgressRoute> = (0..11)
+            .map(|i| outlet(&format!("up{i}"), 8, (i as u32 + 1) * 100))
+            .collect();
+        let order: Vec<String> = (0..10).map(|i| format!("up{i}")).collect();
+        assert!(
+            plan_active_backup(&many, &order).is_err(),
+            "metric collision"
+        );
     }
 }

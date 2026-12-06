@@ -28,6 +28,7 @@
 //! (`with_netns(..).with_sudo()`).
 
 mod backend;
+mod egress;
 mod operations;
 mod parser;
 
@@ -288,6 +289,7 @@ pub(crate) use parser::{
 pub(crate) use parser::{foreign_route_line, parse_route_line_destination};
 
 pub use backend::LinuxNetworkBackend;
+pub use egress::EgressRoute;
 pub use parser::{parse_ping_rtt_ms, run_ping_rtt};
 
 #[cfg(test)]

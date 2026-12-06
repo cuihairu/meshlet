@@ -1,3 +1,4 @@
+use super::egress::EgressRoute;
 use crate::{WgPeerDiagnostic, DEFAULT_TUNNEL_MTU};
 use meshlet_domain::Ipv4Cidr;
 use std::net::Ipv4Addr;
@@ -30,6 +31,45 @@ pub(crate) fn parse_default_route_interface(route_show: &str) -> Option<String> 
         }
     }
     None
+}
+
+/// Parse **every** default route out of `ip -4 route show default` (one line
+/// per route; multi-uplink hosts carry several, each an egress outlet for
+/// NET-STAB-09's active-backup). Lines look like
+/// `default via 10.199.8.1 dev up1 metric 100`, or the interface-scoped
+/// `default dev up3 scope link metric 300` (no `via`). A missing `metric`
+/// reads as 0 (the kernel's default priority); a line without `dev` is
+/// skipped — it cannot be re-weighted (`ip route add/del` need the device)
+/// and inventing one is not an option. Kernel order preserved; sorting is
+/// the reader's concern ([`super::egress`]). Pure function, covered by unit
+/// tests.
+pub(crate) fn parse_default_routes(route_show: &str) -> Vec<EgressRoute> {
+    let mut routes = Vec::new();
+    for line in route_show.lines() {
+        let mut tokens = line.split_whitespace();
+        if tokens.next() != Some("default") {
+            continue;
+        }
+        let mut gateway = None;
+        let mut interface = None;
+        let mut metric = 0;
+        while let Some(token) = tokens.next() {
+            match token {
+                "via" => gateway = tokens.next().and_then(|v| v.parse().ok()),
+                "dev" => interface = tokens.next().map(str::to_string),
+                "metric" => metric = tokens.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+                _ => {}
+            }
+        }
+        if let Some(interface) = interface {
+            routes.push(EgressRoute {
+                interface,
+                gateway,
+                metric,
+            });
+        }
+    }
+    routes
 }
 
 /// Parse `(interface, IPv4 address)` pairs out of `ip -4 -o addr show`
