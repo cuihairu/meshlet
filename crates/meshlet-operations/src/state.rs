@@ -71,13 +71,13 @@ pub struct MeshState {
     /// `direct_states`): reported in the agent heartbeat, and the default alias
     /// source for SSH alias distribution (hostname > peer name); not persisted —
     /// the next heartbeat after a hub restart restores it.
-    pub(crate) device_hostnames: BTreeMap<DeviceId, String>,
+    pub device_hostnames: BTreeMap<DeviceId, String>,
     /// Each node's reported agent build version (**in-memory state**, same
     /// discipline as `device_hostnames`): reported in every heartbeat and
     /// handed back to the other nodes of the network so the tray can mark the
     /// ones behind the highest version. Not persisted - a hub restart is
     /// repaired by the next heartbeat of every node.
-    pub(crate) device_versions: BTreeMap<DeviceId, String>,
+    pub device_versions: BTreeMap<DeviceId, String>,
     /// R-DIAG network diagnostics three snapshots (**in-memory state**, same
     /// discipline as `direct_states`): re-reported on every heartbeat and not
     /// persisted — persisting would only add staleness risk. A `None` report
