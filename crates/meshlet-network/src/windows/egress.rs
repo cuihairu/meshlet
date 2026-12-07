@@ -262,8 +262,11 @@ fn parse_gateway(via: &str) -> Option<Ipv4Addr> {
 ///
 /// Rejections (all [`NetworkError::Io`] with a named cause, kernel untouched):
 /// an empty order, duplicate entries, an order naming an uplink that has no
-/// kernel default route (we never invent one), an ordered interface whose
-/// metrics cannot be read, and planned metrics colliding.
+/// kernel default route (we never invent one), an order naming an uplink that
+/// is not positively physical — a virtual overlay or an `Unknown` medium
+/// (`plan_interface_metrics` refuses to arm a failover path it cannot
+/// identify, and re-weights nothing that is not a real NIC), an ordered
+/// interface whose metrics cannot be read, and planned metrics colliding.
 pub fn plan_interface_metrics(
     outlets: &[WindowsEgressOutlet],
     if_metrics: &[(String, u32)],
@@ -293,12 +296,25 @@ pub fn plan_interface_metrics(
                 )));
             }
         };
-        // A virtual overlay rides on a physical uplink: when the uplink dies,
-        // the overlay dies with it, so it is never an independent failover
-        // path. Reject the order before any kernel change (named cause).
-        if outlet.media == MediaType::Virtual {
+        // Only a positively-identified physical NIC may be armed: a virtual
+        // overlay rides on a physical uplink (when the uplink dies the overlay
+        // dies with it, so it is never an independent failover path), and an
+        // `Unknown` medium means `Get-NetAdapter` reported neither 802.11 nor
+        // 802.3 and the name classifier matched nothing — no evidence this is
+        // a real uplink, so fail closed. Reject before any kernel change
+        // (named cause, never a silent skip).
+        let non_physical = match outlet.media {
+            MediaType::Virtual => {
+                Some("is a virtual overlay (rides on a physical uplink)")
+            }
+            MediaType::Unknown => Some(
+                "has no positive physical-medium evidence (Get-NetAdapter reported neither Wi-Fi nor Ethernet)",
+            ),
+            MediaType::Wifi | MediaType::Ethernet => None,
+        };
+        if let Some(reason) = non_physical {
             return Err(NetworkError::Io(format!(
-                "active-backup order names uplink {name} which is a virtual overlay (rides on a physical uplink); only physical NICs (Wi-Fi / Ethernet) are failover outlets"
+                "active-backup order names uplink {name} which {reason}; only physical NICs (Wi-Fi / Ethernet) are failover outlets"
             )));
         }
     }
@@ -313,9 +329,10 @@ pub fn plan_interface_metrics(
             continue;
         }
         // Virtual overlays manage their own metrics (ZeroTier pins 9999 to
-        // stay below physical paths); an order that does not name them must
-        // never re-weight them — leave the interface metric untouched.
-        if outlet.media == MediaType::Virtual {
+        // stay below physical paths), and an `Unknown` medium has no evidence
+        // it is a real uplink: neither is something we may re-weight. Leave
+        // the interface metric untouched.
+        if !matches!(outlet.media, MediaType::Wifi | MediaType::Ethernet) {
             continue;
         }
         target.insert(outlet.interface.clone(), unordered);
@@ -354,22 +371,45 @@ pub fn plan_interface_metrics(
 }
 
 /// Verify the post-apply default-route ordering agrees with `order`: every
-/// ordered outlet that still has a default route must sit strictly below the
-/// next one. A vanished route or a non-ascending order is a named error —
-/// the read-back gate that lets the caller claim success.
+/// ordered outlet must be present with a readable effective metric, must sit
+/// strictly below the next one, and must beat every other physical outlet we
+/// re-weighted. Any of those failing is a named error — the read-back gate
+/// that lets the caller claim success.
+///
+/// The metric compared here is the kernel's **effective** metric
+/// (`RouteMetric + InterfaceMetric`), read straight off the routes. That is
+/// what the ladder is worth nothing without: an interface metric of 100 is
+/// only a preference when the route's own metric does not add enough to put
+/// it below a neighbour parked at 1000 — so the gate checks the composed
+/// value, never the interface metric alone.
+///
+/// Outlets we never manage are not gated: a virtual overlay keeps its own
+/// metric by design (`plan_interface_metrics` leaves it untouched), and an
+/// outlet with an unreadable metric is simply unverifiable — we cannot claim
+/// the ladder did not put it first, but failing the whole apply over a bad
+/// reading is worse than letting a verified ordered ladder stand.
 pub fn verify_ordering(
     after: &[WindowsEgressOutlet],
     order: &[String],
 ) -> Result<(), NetworkError> {
     let mut present: Vec<(&String, u32)> = Vec::new();
     for name in order {
-        // An ordered outlet losing its default route after a re-weight is the
-        // kernel revoking the path; the manager re-reads outlets next round
-        // and the plan layer refuses to invent one. Not a gate failure by
-        // itself.
-        if let Some(outlet) = after.iter().find(|o| &o.interface == name) {
-            present.push((name, outlet.metric));
+        let outlet = after
+            .iter()
+            .find(|o| &o.interface == name)
+            .ok_or_else(|| {
+                NetworkError::Io(format!(
+                    "active-backup read-back mismatch: ordered uplink {name} has no default route after the re-weight (the kernel revoked it; the plan layer refuses to re-arm an absent uplink)"
+                ))
+            })?;
+        // `0` is the "metric not obtained" reading; a route whose effective
+        // metric we cannot read cannot be verified to sit where we put it.
+        if outlet.metric == 0 {
+            return Err(NetworkError::Io(format!(
+                "active-backup read-back mismatch: ordered uplink {name} has an unreadable effective metric (the gate cannot verify where the kernel put it)"
+            )));
         }
+        present.push((name, outlet.metric));
     }
     for pair in present.windows(2) {
         if pair[0].1 >= pair[1].1 {
@@ -377,6 +417,29 @@ pub fn verify_ordering(
                 "active-backup read-back mismatch: {} sits at metric {} (>= {} of {})",
                 pair[0].0, pair[0].1, pair[1].1, pair[1].0
             )));
+        }
+    }
+    // The ordered ladder must also beat every physical outlet the planner
+    // parked below it. A neighbour whose route metric is large enough to put
+    // it above an ordered uplink would silently win the kernel's path choice
+    // — exactly the defect this read-back exists to catch.
+    if let Some(top) = present.last().map(|(_, metric)| *metric) {
+        for outlet in after {
+            if order.iter().any(|n| n == &outlet.interface) {
+                continue;
+            }
+            if outlet.media != MediaType::Wifi && outlet.media != MediaType::Ethernet {
+                continue;
+            }
+            if outlet.metric == 0 {
+                continue;
+            }
+            if outlet.metric <= top {
+                return Err(NetworkError::Io(format!(
+                    "active-backup read-back mismatch: unordered uplink {} sits at metric {} (<= {} of {}), so the re-weight did not put the configured order first",
+                    outlet.interface, outlet.metric, top, order.iter().last().map(String::as_str).unwrap_or_default()
+                )));
+            }
         }
     }
     Ok(())
@@ -656,9 +719,83 @@ mod tests {
         ];
         assert!(verify_ordering(&tie, &["wan".to_string(), "lte".to_string()]).is_err());
 
-        // An ordered outlet vanishing is not a gate failure by itself.
+        // An ordered outlet vanishing IS a gate failure: the caller must not
+        // claim a switch to an uplink the kernel no longer routes through
+        // (the plan layer already refuses to re-arm an absent one).
         let vanished = vec![outlet("lte", Some("10.0.0.1"), 210)];
-        verify_ordering(&vanished, &["wan".to_string(), "lte".to_string()]).unwrap();
+        let err = verify_ordering(&vanished, &["wan".to_string(), "lte".to_string()]).unwrap_err();
+        assert!(format!("{err}").contains("has no default route"), "{err}");
+    }
+
+    #[test]
+    fn verify_ordering_beats_unordered_effective_metrics() {
+        // An interface metric is a preference, not a guarantee: the ladder put
+        // `wan` at interface metric 100, but its route metric composes to an
+        // effective 1600 — below the neighbour parked at 1000. The kernel
+        // would pick the neighbour, so the gate must say the re-weight failed.
+        let offset = vec![
+            outlet("wan", Some("192.168.1.1"), 1600),
+            outlet("stray", Some("172.16.0.1"), 1000),
+        ];
+        let err = verify_ordering(&offset, &["wan".to_string()]).unwrap_err();
+        assert!(
+            format!("{err}").contains("did not put the configured order first"),
+            "{err}"
+        );
+
+        // The same reading with a good ladder passes.
+        let good = vec![
+            outlet("wan", Some("192.168.1.1"), 100),
+            outlet("stray", Some("172.16.0.1"), 1000),
+        ];
+        verify_ordering(&good, &["wan".to_string()]).unwrap();
+
+        // A virtual overlay keeps its own metric by design (the planner never
+        // re-weights it), so it is not gated — no false failure.
+        let overlay = vec![
+            outlet("wan", Some("192.168.1.1"), 100),
+            virtual_outlet(
+                "ZeroTier One [db64858fedb29f06]",
+                Some("25.255.255.254"),
+                34,
+            ),
+        ];
+        verify_ordering(&overlay, &["wan".to_string()]).unwrap();
+
+        // An unreadable ordered metric cannot be verified — never a silent win.
+        let unreadable = vec![outlet("wan", Some("192.168.1.1"), 0)];
+        let err = verify_ordering(&unreadable, &["wan".to_string()]).unwrap_err();
+        assert!(format!("{err}").contains("unreadable"), "{err}");
+    }
+
+    #[test]
+    fn plan_rejects_unknown_media_in_order() {
+        let outlets = vec![WindowsEgressOutlet {
+            media: MediaType::Unknown,
+            ..outlet("以太网", Some("192.168.1.1"), 35)
+        }];
+        let metrics = vec![("以太网".to_string(), 25)];
+        let err = plan_interface_metrics(&outlets, &metrics, &["以太网".to_string()]).unwrap_err();
+        // No positive physical-medium evidence is no evidence at all: an
+        // adapter whose medium we cannot identify is not armed as a failover
+        // path (the name classifier misses localized NIC names).
+        let text = format!("{err}");
+        assert!(text.contains("physical-medium evidence"), "{text}");
+    }
+
+    #[test]
+    fn plan_leaves_unknown_media_metrics_untouched() {
+        let outlets = vec![
+            wifi_outlet("WLAN 7", Some("192.168.88.1"), 35),
+            WindowsEgressOutlet {
+                media: MediaType::Unknown,
+                ..outlet("以太网", Some("192.168.1.1"), 4000)
+            },
+        ];
+        let metrics = vec![("WLAN 7".to_string(), 25), ("以太网".to_string(), 9999)];
+        let deltas = plan_interface_metrics(&outlets, &metrics, &["WLAN 7".to_string()]).unwrap();
+        // Only the positively-physical uplink is re-weighted.
+        assert_eq!(deltas, vec![("WLAN 7".to_string(), 100)]);
     }
 
     #[test]
