@@ -113,37 +113,64 @@ Windows CI (`windows-latest`) is where they run.
   --no-run`: compiles (Windows test binary built).
 - `git diff --check`: clean.
 
-## Residual (honest)
+## Review findings 1–3 — fixed
 
-The four review findings on the Windows kernel that are **not** addressed in
-this slice (all `cfg(windows)` executor-side, all needing a real Windows
-multi-uplink machine to validate, which is the same real-machine window the
-rest of NET-STAB-09 is waiting on):
+`verify_ordering` and `plan_interface_metrics` are pure functions over parsed
+readings, so the three logic-side findings were fixed here rather than held
+for hardware. All three are named errors (the kernel is never left in a
+partly-applied, silently-claimed state).
 
-1. **Metric plan vs. route-metric offset**: the planner assigns *interface*
-   metrics, but effective metric = route metric + interface metric. An
-   unconfigured outlet carrying a non-zero route metric can stay preferred
-   even though `verify_ordering` sees the ordered pair ascending. Fix =
-   verify against **effective** metrics across *all* outlets (including the
-   unordered park), not just the ordered pair.
-2. **Read-back accepts a missing ordered route as success**: if the primary
-   loses its default route mid-apply and a backup remains, the one-element
-   `present` list passes and `apply_active_backup_sync` returns `Ok` while the
-   agent records a switch to an outlet that has no route. The unit test
-   currently encodes this as intentional (`verify_ordering_gate`'s "vanished
-   is not a gate failure" case). Revisit: distinguish "kernel revoked the path
-   during a re-weight" (benign) from "the ordered outlet we just switched to is
-   gone" (failure).
-3. **`MediaType::Unknown` passes the physical gate**: `plan_interface_metrics`
-   rejects only `Virtual`, so an adapter whose physical medium is unreadable
-   (`Unknown`, e.g. `Get-NetAdapter` fell back to name classification for a
-   non-physical name) can still be armed and re-weighted. Tighten to reject
-   `Unknown` too, or require positive `Wifi`/`Ethernet` evidence.
+1. **Metric plan vs. route-metric offset** — `verify_ordering` now also
+   checks the ordered ladder against every present **physical** outlet the
+   planner parked below it, not just against itself. A neighbour whose route
+   metric is large enough to compose to an effective metric below an ordered
+   uplink fails the gate with "did not put the configured order first".
+   Virtual overlays are explicitly exempt (the planner never re-weights them,
+   so gating them would be a false failure).
+2. **Read-back accepts a missing ordered route as success** — a missing
+   ordered outlet is now a named gate failure. The plan layer already refuses
+   to re-arm an absent uplink on the next round ("no kernel default route"),
+   so the gate no longer blesses a switch to an outlet the kernel does not
+   route through. An ordered outlet with an unreadable effective metric
+   (`0`) is likewise a failure — the gate cannot verify where the kernel put
+   it, and "cannot verify" is never a win. The old test that encoded
+   "vanished is not a gate failure" is flipped.
+3. **`MediaType::Unknown` passes the physical gate** — `plan_interface_metrics`
+   now arms only positive `Wifi`/`Ethernet` evidence. `Unknown` means
+   `Get-NetAdapter` reported neither 802.11 nor 802.3 *and* the name
+   classifier matched nothing (localized NIC names such as `以太网`), so it is
+   rejected before any kernel change and its metric is left untouched, the same
+   way an unnamed overlay's is.
+
+New tests: `verify_ordering_beats_unordered_effective_metrics`,
+`plan_rejects_unknown_media_in_order`,
+`plan_leaves_unknown_media_metrics_untouched` (15 → 18).
+
+## Residual
+
+One finding remains, and it is genuinely a Windows-executor-side read:
+
 4. **`interface_ipv4_sync` wildcard alias**: `Get-NetIPAddress -InterfaceAlias
    '<alias>'` treats bracketed aliases as wildcard patterns (already noted for
    the diagnostics collector, which queries by `InterfaceIndex` instead). Use
-   `InterfaceIndex` or escape wildcards for the probe source lookup.
+   `InterfaceIndex` or escape wildcards for the probe source lookup. Fixing it
+   means threading an interface index through `WindowsEgressOutlet`, which
+   touches the read/plan/verify surface — left for the real-machine window
+   rather than re-shaped without a Windows host to observe it on.
 
-None of these are exercised by the local gates (Windows-only paths, not run
-on this host) and none are claimed fixed here; they are recorded so the
-real-machine window picks them up.
+## Test execution (honest)
+
+The 18 `egress` unit tests are `#[cfg(target_os = "windows")]`. They
+**compile** under
+`cargo test -p meshlet-network --lib --target x86_64-pc-windows-gnu --no-run`
+and, on this host, **execute under Wine**:
+
+```
+wine64 <meshlet_network-<hash>.exe egress --test-threads=1
+  → 18 passed; 0 failed   (crate-wide: 225 passed; 0 failed)
+```
+
+That covers the pure-logic plan/gate/parse path (`plan_*`, `verify_*`,
+`parse_*`, `media_*`, `outlets_*`) — no test here spawns `netsh`, `ping` or
+`powershell`, so Wine execution is a faithful run of exactly this code.
+Nothing that shells out is asserted; that remains the real-machine window.
