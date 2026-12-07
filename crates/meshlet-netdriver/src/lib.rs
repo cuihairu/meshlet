@@ -48,6 +48,12 @@ pub use types::{InterfaceDiagnostic, NetworkDiagnostics, WgPeerDiagnostic};
 pub mod doctor;
 pub mod keys;
 pub mod nat;
+pub mod netcheck;
+
+pub use netcheck::{
+    classify as classify_netcheck, physical_default_route, Finding, NetCheckVerdict, Overall,
+    ProbeOutcomes, Severity,
+};
 
 pub mod macos;
 pub mod macos_dns;

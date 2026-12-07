@@ -112,6 +112,7 @@ impl WindowsNetworkBackend {
             interfaces,
             wg,
             link: Some(link),
+            netcheck: None,
         })
     }
 

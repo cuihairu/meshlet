@@ -1,0 +1,11 @@
+[package]
+name = "meshlet-netjournal"
+description = "NET-DIAG-2 local SQLite ledger for netcheck runs: every check recorded, aggregated offline, reported when online"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+meshlet-netdriver = { workspace = true }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde_json = { workspace = true }

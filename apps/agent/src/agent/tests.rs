@@ -307,6 +307,7 @@ mod tests {
                 },
             ],
             link: None,
+            netcheck: None,
         };
         let ages = dump_handshake_ages(Some(&net), now);
         assert_eq!(ages.len(), 1);

@@ -300,6 +300,7 @@ impl LinuxNetworkBackend {
             interfaces,
             wg,
             link: Some(link),
+            netcheck: None,
         })
     }
 

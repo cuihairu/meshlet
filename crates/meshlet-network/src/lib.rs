@@ -21,8 +21,13 @@
 //! consumes typed tunnel/route/NAT plans and never executes arbitrary shell commands handed down by the server.
 
 // Facade: plan/error/types/reconcile moved to meshlet-netdriver; doctor/keys/
-// nat were public modules and stay public through the re-export.
-pub use meshlet_netdriver::{doctor, keys, nat};
+// nat/netcheck were public modules and stay public through the re-export.
+pub use meshlet_netdriver::{doctor, keys, nat, netcheck};
+
+pub use meshlet_netdriver::classify_netcheck;
+pub use meshlet_netdriver::netcheck::{
+    Finding, NetCheckVerdict, Overall, ProbeOutcomes, Severity,
+};
 
 pub use meshlet_netdriver::plan::{
     derive_tunnel_mtu, ApplyResult, ConfigRevisionRef, DevicePlan, NetworkSnapshot, PeerConfig,
@@ -45,6 +50,7 @@ pub use meshlet_netdriver::NetworkBackend;
 
 pub mod diag;
 pub mod dial;
+pub mod netcheck_probe;
 pub mod probe;
 pub mod ssh_alias;
 pub mod stun;

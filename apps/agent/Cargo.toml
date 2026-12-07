@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 meshlet-config = { workspace = true }
 meshlet-network = { workspace = true }
+meshlet-netjournal = { workspace = true }
 meshlet-domain = { workspace = true }
 meshlet-publish = { workspace = true }
 meshlet-local-ipc = { workspace = true }

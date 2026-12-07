@@ -11,6 +11,7 @@ ureq = { workspace = true }
 semver = { workspace = true }
 meshlet-config = { workspace = true }
 meshlet-network = { workspace = true }
+meshlet-netjournal = { workspace = true }
 meshlet-commands = { workspace = true }
 meshlet-domain = { workspace = true }
 meshlet-updater = { workspace = true }

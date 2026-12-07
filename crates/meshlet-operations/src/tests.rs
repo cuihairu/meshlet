@@ -280,6 +280,7 @@ mod forwarding_tests {
                 tx_bytes: 128,
             }],
             link: None,
+            netcheck: None,
         };
         let did = DeviceId(device_id);
         record_diagnostics(&mut state, &did, Some(snap.clone()));

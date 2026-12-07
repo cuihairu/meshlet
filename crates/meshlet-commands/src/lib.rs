@@ -79,6 +79,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         args: &[],
     },
     CommandSpec {
+        name: "agent netcheck",
+        group: GROUP_DIAGNOSTICS,
+        summary: "One-command fault-location check (probes + findings + SQLite ledger)",
+        args: &["--history [N]", "--analyze"],
+    },
+    CommandSpec {
         name: "networks",
         group: GROUP_CONFIG,
         summary: "List subnets/routes",

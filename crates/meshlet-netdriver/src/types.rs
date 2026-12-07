@@ -30,6 +30,10 @@ pub struct NetworkDiagnostics {
     /// `#[serde(default)]` keeps old JSON decoding unchanged (§7.5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<crate::link::LinkDiagnostics>,
+    /// NET-DIAG-2 netcheck verdict (named findings + overall). `None` = not
+    /// classified (older agents & snapshots). Additive `#[serde(default)]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netcheck: Option<crate::netcheck::NetCheckVerdict>,
 }
 
 /// One interface diagnostic entry (R-DIAG "interface inventory: includes address/state/MTU").

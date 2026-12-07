@@ -72,7 +72,26 @@ impl super::Agent {
         // R-DIAG: report the three local network diagnostics snapshots (routing table / interfaces / wg readings)
         // with the heartbeat. A collection failure is reported as `None` (server and console show "no snapshot",
         // so the missing evidence is visible), and never swallows the heartbeat itself.
-        let diagnostics = self.backend.diagnostics_sync().ok();
+        let mut diagnostics = self.backend.diagnostics_sync().ok();
+        // NET-DIAG-2: classify the snapshot into named findings and record the
+        // local ledger. No live probes here (the heartbeat must stay fast —
+        // the CLI `netcheck` runs the full probed pipeline); the verdict still
+        // carries the link image + wg staleness layers. Ledger failures only
+        // log — evidence must never break the dataplane or the heartbeat.
+        if let Some(diag) = diagnostics.as_mut() {
+            let verdict = meshlet_network::classify_netcheck(diag, None, now_secs());
+            diag.netcheck = Some(verdict.clone());
+            match meshlet_netjournal::NetJournal::open_in(&self.state_dir) {
+                Ok(journal) => {
+                    if let Err(error) =
+                        journal.append_if_changed(&verdict, now_secs() as i64, meshlet_netjournal::LEDGER_DEDUP_SECS)
+                    {
+                        tracing::debug!(%error, "netcheck ledger append failed");
+                    }
+                }
+                Err(error) => tracing::debug!(%error, "netcheck ledger unavailable"),
+            }
+        }
         let receipt = server::heartbeat(
             &self.server_url,
             &self.token,
@@ -85,6 +104,15 @@ impl super::Agent {
             &self.hub_compat,
         )
         .map_err(|e| format!("heartbeat failed: {e}"))?;
+        // NET-DIAG-2: the hub was actually reachable, so the whole offline
+        // ledger backlog is observably deliverable — flip the `reported`
+        // flags. ("等有网的时候汇报" is honest: pending stays pending until a
+        // heartbeat really succeeded.) Failures only log.
+        if let Ok(journal) = meshlet_netjournal::NetJournal::open_in(&self.state_dir) {
+            if let Err(error) = journal.mark_all_reported() {
+                tracing::debug!(%error, "netcheck ledger mark-reported failed");
+            }
+        }
         // The receipt carries the hub's and every node's build version: publish
         // them for the local tray. A write failure only logs - versions are a
         // display concern and must not fail the heartbeat.
