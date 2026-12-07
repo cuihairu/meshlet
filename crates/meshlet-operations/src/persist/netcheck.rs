@@ -70,33 +70,40 @@ pub struct NetCheckTimelineBucket {
     pub runs: i64,
 }
 
+/// Column values for one `netcheck_runs` row. Borrowed fields keep the insert
+/// allocation-free at the heartbeat call site; grouping them also keeps the
+/// insert under clippy's argument-count lint.
+#[derive(Debug, Clone, Copy)]
+pub struct NetCheckRunDraft<'a> {
+    pub network_id: &'a str,
+    pub device_id: &'a str,
+    pub collected_at: Option<&'a str>,
+    pub overall: &'a str,
+    pub score: u8,
+    pub findings: &'a [NetCheckFindingRow],
+    pub reported_at: &'a str,
+}
+
 /// Append one verdict row. `reported_at` is the hub's receipt time (ISO-8601);
 /// `collected_at` is the agent's own stamp (may be null). `findings` is only
 /// the aggregation projection, not the full finding text.
 pub async fn insert_netcheck_run(
     pool: &SqlitePool,
-    network_id: &str,
-    device_id: &str,
-    collected_at: Option<&str>,
-    overall: &str,
-    score: u8,
-    findings: &[NetCheckFindingRow],
-    reported_at: &str,
+    run: &NetCheckRunDraft<'_>,
 ) -> Result<(), sqlx::Error> {
-    let findings_json =
-        serde_json::to_string(findings).unwrap_or_else(|_| "[]".to_string());
+    let findings_json = serde_json::to_string(run.findings).unwrap_or_else(|_| "[]".to_string());
     sqlx::query(
         "INSERT INTO netcheck_runs \
          (network_id, device_id, collected_at, overall, score, findings, reported_at) \
          VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
-    .bind(network_id)
-    .bind(device_id)
-    .bind(collected_at)
-    .bind(overall)
-    .bind(score as i64)
+    .bind(run.network_id)
+    .bind(run.device_id)
+    .bind(run.collected_at)
+    .bind(run.overall)
+    .bind(run.score as i64)
     .bind(findings_json)
-    .bind(reported_at)
+    .bind(run.reported_at)
     .execute(pool)
     .await?;
     Ok(())
@@ -165,14 +172,16 @@ pub async fn aggregate_netcheck(
     for (overall, _device, _score, findings, _collected) in &runs {
         let unhealthy = matches!(overall.as_str(), "degraded" | "down");
         for f in findings {
-            let entry = stats.entry(f.id.clone()).or_insert_with(|| NetCheckFindingStat {
-                id: f.id.clone(),
-                title: f.title.clone(),
-                severity: f.severity.clone(),
-                unhealthy_runs: 0,
-                healthy_runs: 0,
-                devices: 0,
-            });
+            let entry = stats
+                .entry(f.id.clone())
+                .or_insert_with(|| NetCheckFindingStat {
+                    id: f.id.clone(),
+                    title: f.title.clone(),
+                    severity: f.severity.clone(),
+                    unhealthy_runs: 0,
+                    healthy_runs: 0,
+                    devices: 0,
+                });
             if unhealthy {
                 entry.unhealthy_runs += 1;
             } else {
@@ -187,9 +196,7 @@ pub async fn aggregate_netcheck(
             std::collections::HashMap::new();
         for (_overall, device, _score, findings, _collected) in &runs {
             for f in findings {
-                seen.entry(f.id.clone())
-                    .or_default()
-                    .insert(device.clone());
+                seen.entry(f.id.clone()).or_default().insert(device.clone());
             }
         }
         for stat in stats.values_mut() {
@@ -201,7 +208,9 @@ pub async fn aggregate_netcheck(
     findings.sort_by(|a, b| {
         b.unhealthy_runs
             .cmp(&a.unhealthy_runs)
-            .then_with(|| (b.unhealthy_runs + b.healthy_runs).cmp(&(a.unhealthy_runs + a.healthy_runs)))
+            .then_with(|| {
+                (b.unhealthy_runs + b.healthy_runs).cmp(&(a.unhealthy_runs + a.healthy_runs))
+            })
             .then_with(|| a.id.cmp(&b.id))
     });
 
@@ -209,7 +218,10 @@ pub async fn aggregate_netcheck(
     let mut per_device: std::collections::BTreeMap<String, (i64, i64, String, String, i64)> =
         std::collections::BTreeMap::new(); // device_id -> (latest_score, sum, latest_overall, latest_collected, count)
     for (overall, device, score, _findings, collected) in &runs {
-        let entry = per_device.entry(device.clone()).or_insert((0, 0, String::new(), String::new(), 0));
+        let entry =
+            per_device
+                .entry(device.clone())
+                .or_insert((0, 0, String::new(), String::new(), 0));
         if entry.4 == 0 {
             entry.0 = *score;
             entry.2 = overall.clone();
@@ -220,22 +232,24 @@ pub async fn aggregate_netcheck(
     }
     let mut devices: Vec<NetCheckDeviceStat> = per_device
         .into_iter()
-        .map(|(device_id, (latest_score, sum, latest_overall, latest_collected, count))| {
-            let name = names.get(&device_id).cloned().unwrap_or_default();
-            NetCheckDeviceStat {
-                device_id,
-                name,
-                latest_score,
-                latest_overall,
-                avg_score: sum as f64 / count as f64,
-                runs: count,
-                last_reported_at: if latest_collected.is_empty() {
-                    None
-                } else {
-                    Some(latest_collected)
-                },
-            }
-        })
+        .map(
+            |(device_id, (latest_score, sum, latest_overall, latest_collected, count))| {
+                let name = names.get(&device_id).cloned().unwrap_or_default();
+                NetCheckDeviceStat {
+                    device_id,
+                    name,
+                    latest_score,
+                    latest_overall,
+                    avg_score: sum as f64 / count as f64,
+                    runs: count,
+                    last_reported_at: if latest_collected.is_empty() {
+                        None
+                    } else {
+                        Some(latest_collected)
+                    },
+                }
+            },
+        )
         .collect();
     devices.sort_by(|a, b| b.last_reported_at.cmp(&a.last_reported_at));
 
@@ -297,9 +311,51 @@ mod tests {
             .execute(&pool).await.unwrap();
 
         // Three runs: two degraded (with a shared finding), one healthy.
-        insert_netcheck_run(&pool, "net-1", "dev-1", Some("2026-12-01T00:00:00Z"), "degraded", 60, &[finding("weak-wifi", "warn")], "2026-12-01T00:01:00Z").await.unwrap();
-        insert_netcheck_run(&pool, "net-1", "dev-1", Some("2026-12-01T00:02:00Z"), "degraded", 55, &[finding("weak-wifi", "warn"), finding("multi-default-routes", "warn")], "2026-12-01T00:03:00Z").await.unwrap();
-        insert_netcheck_run(&pool, "net-1", "dev-1", Some("2026-12-02T00:00:00Z"), "healthy", 100, &[], "2026-12-02T00:01:00Z").await.unwrap();
+        insert_netcheck_run(
+            &pool,
+            &NetCheckRunDraft {
+                network_id: "net-1",
+                device_id: "dev-1",
+                collected_at: Some("2026-12-01T00:00:00Z"),
+                overall: "degraded",
+                score: 60,
+                findings: &[finding("weak-wifi", "warn")],
+                reported_at: "2026-12-01T00:01:00Z",
+            },
+        )
+        .await
+        .unwrap();
+        insert_netcheck_run(
+            &pool,
+            &NetCheckRunDraft {
+                network_id: "net-1",
+                device_id: "dev-1",
+                collected_at: Some("2026-12-01T00:02:00Z"),
+                overall: "degraded",
+                score: 55,
+                findings: &[
+                    finding("weak-wifi", "warn"),
+                    finding("multi-default-routes", "warn"),
+                ],
+                reported_at: "2026-12-01T00:03:00Z",
+            },
+        )
+        .await
+        .unwrap();
+        insert_netcheck_run(
+            &pool,
+            &NetCheckRunDraft {
+                network_id: "net-1",
+                device_id: "dev-1",
+                collected_at: Some("2026-12-02T00:00:00Z"),
+                overall: "healthy",
+                score: 100,
+                findings: &[],
+                reported_at: "2026-12-02T00:01:00Z",
+            },
+        )
+        .await
+        .unwrap();
 
         let agg = aggregate_netcheck(&pool, "net-1", 100).await.unwrap();
 

@@ -15,8 +15,8 @@
 //! Exit code: `1` when the overall verdict is Down (gates for scripts), `2`
 //! when the diagnostics snapshot itself could not be collected.
 
-use meshlet_network::{Finding, NetCheckVerdict, Overall, Severity};
 use meshlet_netjournal::{NetJournal, LEDGER_DEDUP_SECS};
+use meshlet_network::{Finding, NetCheckVerdict, Overall, Severity};
 
 pub(crate) fn cmd_agent_netcheck(rest: &[String]) {
     // `--history [N]`: optional count directly after the flag.
@@ -58,10 +58,7 @@ fn cmd_run_now() {
 fn print_verdict(verdict: &NetCheckVerdict) {
     println!(
         "== meshlet agent netcheck ({}) ==",
-        verdict
-            .collected_at
-            .as_deref()
-            .unwrap_or("时间未采集")
+        verdict.collected_at.as_deref().unwrap_or("时间未采集")
     );
     println!(
         "总评: {}  得分: {}/100",
@@ -96,7 +93,12 @@ fn print_verdict(verdict: &NetCheckVerdict) {
         println!("  (无发现)");
     } else {
         for finding in &verdict.findings {
-            println!("  [{}] {}: {}", severity_badge(finding), finding.id, finding.title);
+            println!(
+                "  [{}] {}: {}",
+                severity_badge(finding),
+                finding.id,
+                finding.title
+            );
             println!("        成因: {}", finding.cause);
             println!("        方案: {}", finding.remediation);
         }

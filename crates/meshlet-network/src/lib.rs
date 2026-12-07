@@ -25,9 +25,7 @@
 pub use meshlet_netdriver::{doctor, keys, nat, netcheck};
 
 pub use meshlet_netdriver::classify_netcheck;
-pub use meshlet_netdriver::netcheck::{
-    Finding, NetCheckVerdict, Overall, ProbeOutcomes, Severity,
-};
+pub use meshlet_netdriver::netcheck::{Finding, NetCheckVerdict, Overall, ProbeOutcomes, Severity};
 
 pub use meshlet_netdriver::plan::{
     derive_tunnel_mtu, ApplyResult, ConfigRevisionRef, DevicePlan, NetworkSnapshot, PeerConfig,

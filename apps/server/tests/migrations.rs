@@ -387,9 +387,10 @@ async fn migrations_are_idempotent_across_reopens() {
     // diagnostics_runs (§12.7 diagnostics snapshots); 008 adds bootstrap_tokens +
     // device_registrations (device bootstrap registration, Pending stays out of devices); 012 adds
     // the four publish object kinds + the probe health mirror (R-06); 015 adds tasks (MT-002 task channel);
-    // 016 only adds columns to tasks (confirmed_at/rejected_at/parent_task_id), no new table.
+    // 016 only adds columns to tasks (confirmed_at/rejected_at/parent_task_id), no new table;
+    // 018 adds netcheck_runs (NET-DIAG-2/3 per-device netcheck verdict ledger).
     let tables = tables(&pool).await;
-    assert_eq!(tables.len(), 26);
+    assert_eq!(tables.len(), 27);
     assert!(tables.contains(&"mesh_meta".to_string()), "{tables:?}");
     assert!(tables.contains(&"tasks".to_string()), "{tables:?}");
     assert!(
@@ -412,6 +413,7 @@ async fn migrations_are_idempotent_across_reopens() {
         tables.contains(&"publish_probe_reports".to_string()),
         "{tables:?}"
     );
+    assert!(tables.contains(&"netcheck_runs".to_string()), "{tables:?}");
 }
 
 #[tokio::test]

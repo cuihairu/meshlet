@@ -405,11 +405,7 @@ pub async fn heartbeat_handler(
         // failure) is simply not appended — absence is not a fault, and the
         // ledger only records what the agent actually classified. Failure to
         // append must not break the heartbeat (the control plane keeps going).
-        if let Some(verdict) = req
-            .diagnostics
-            .as_ref()
-            .and_then(|d| d.netcheck.as_ref())
-        {
+        if let Some(verdict) = req.diagnostics.as_ref().and_then(|d| d.netcheck.as_ref()) {
             let findings: Vec<meshlet_operations::persist::NetCheckFindingRow> = verdict
                 .findings
                 .iter()
@@ -421,13 +417,15 @@ pub async fn heartbeat_handler(
                 .collect();
             let _ = crate::persist::insert_netcheck_run(
                 state.auth.pool(),
-                &network_id,
-                &device_id.0,
-                verdict.collected_at.as_deref(),
-                verdict.overall.as_str(),
-                verdict.score,
-                &findings,
-                &now,
+                &meshlet_operations::persist::NetCheckRunDraft {
+                    network_id: &network_id,
+                    device_id: &device_id.0,
+                    collected_at: verdict.collected_at.as_deref(),
+                    overall: verdict.overall.as_str(),
+                    score: verdict.score,
+                    findings: &findings,
+                    reported_at: &now,
+                },
             )
             .await;
         }

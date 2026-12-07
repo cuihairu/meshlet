@@ -96,11 +96,11 @@ async fn backup_file_is_independent_snapshot_not_written_back() {
         c.pool.close().await;
     }
 
-    // The backup file opens independently: all 26 tables + migrations present; the content is frozen at the
+    // The backup file opens independently: all 27 tables + migrations present; the content is frozen at the
     // moment of backup (1 route, route_seq=1) and is not written back as the live DB changes.
     let (tables, migrations, routes, seq) = inspect_backup(&backup_path).await;
-    assert_eq!(tables, 26, "schema complete in backup");
-    assert_eq!(migrations, 17, "migrations 001-017 recorded in backup");
+    assert_eq!(tables, 27, "schema complete in backup");
+    assert_eq!(migrations, 18, "migrations 001-018 recorded in backup");
     assert_eq!(routes, 1, "backup frozen at snapshot moment");
     assert_eq!(seq.as_deref(), Some("1"));
 

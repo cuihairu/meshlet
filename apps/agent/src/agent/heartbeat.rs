@@ -83,9 +83,11 @@ impl super::Agent {
             diag.netcheck = Some(verdict.clone());
             match meshlet_netjournal::NetJournal::open_in(&self.state_dir) {
                 Ok(journal) => {
-                    if let Err(error) =
-                        journal.append_if_changed(&verdict, now_secs() as i64, meshlet_netjournal::LEDGER_DEDUP_SECS)
-                    {
+                    if let Err(error) = journal.append_if_changed(
+                        &verdict,
+                        now_secs() as i64,
+                        meshlet_netjournal::LEDGER_DEDUP_SECS,
+                    ) {
                         tracing::debug!(%error, "netcheck ledger append failed");
                     }
                 }

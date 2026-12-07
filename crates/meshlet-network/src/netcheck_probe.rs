@@ -80,9 +80,7 @@ fn ping_command(target: &str) -> Option<std::process::Command> {
     #[cfg(target_os = "linux")]
     {
         let mut command = std::process::Command::new("ping");
-        command
-            .args(["-c", "1", "-W", "1"])
-            .arg(target);
+        command.args(["-c", "1", "-W", "1"]).arg(target);
         Some(command)
     }
     #[cfg(target_os = "macos")]

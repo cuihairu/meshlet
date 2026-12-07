@@ -24,10 +24,6 @@ pub use backup::{
 pub use diagnostics::{
     alias_rows, commit_application, commit_rollback, insert_diagnostics_run, latest_diagnostics_run,
 };
-pub use netcheck::{
-    aggregate_netcheck, insert_netcheck_run, NetCheckAggregate, NetCheckDeviceStat,
-    NetCheckFindingRow, NetCheckFindingStat, NetCheckTimelineBucket,
-};
 pub use entities::{
     commit_alias, commit_approve_registration, commit_device_labels, commit_enrollment,
     commit_host_forward, commit_network, commit_revoke_device, commit_route, commit_route_delete,
@@ -37,6 +33,10 @@ pub use entities::{
     revoke_bootstrap_token_db, save_bootstrap_token, save_invite, update_desired_status,
     update_device_presence, update_device_status, update_registration_report,
     update_revision_status,
+};
+pub use netcheck::{
+    aggregate_netcheck, insert_netcheck_run, NetCheckAggregate, NetCheckDeviceStat,
+    NetCheckFindingRow, NetCheckFindingStat, NetCheckRunDraft, NetCheckTimelineBucket,
 };
 pub use shared::{
     insert_audit_tx, insert_revision_tx, save_seq_tx, AuditDraft, MeshStatePersistedView,

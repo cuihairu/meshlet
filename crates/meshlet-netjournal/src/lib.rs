@@ -146,7 +146,8 @@ impl NetJournal {
             ids.sort_unstable();
             format!("{}|{}", v.overall.as_str(), ids.join(","))
         };
-        let last = self.conn
+        let last = self
+            .conn
             .query_row(
                 "SELECT report_json FROM netcheck_runs ORDER BY id DESC LIMIT 1",
                 [],
@@ -177,23 +178,29 @@ impl NetJournal {
     /// Returns the number of rows flipped.
     pub fn mark_all_reported(&self) -> Result<usize, LedgerError> {
         self.conn
-            .execute("UPDATE netcheck_runs SET reported = 1 WHERE reported = 0", [])
+            .execute(
+                "UPDATE netcheck_runs SET reported = 1 WHERE reported = 0",
+                [],
+            )
             .map_err(|e| LedgerError(format!("mark reported: {e}")))
     }
 
     /// Rows still pending their first delivery observation.
     pub fn pending_count(&self) -> Result<usize, LedgerError> {
         self.conn
-            .query_row("SELECT COUNT(*) FROM netcheck_runs WHERE reported = 0", [], |r| {
-                r.get::<_, i64>(0)
-            })
+            .query_row(
+                "SELECT COUNT(*) FROM netcheck_runs WHERE reported = 0",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
             .map(|n| n as usize)
             .map_err(|e| LedgerError(format!("pending count: {e}")))
     }
 
     /// The most recent `limit` rows, newest first.
     pub fn recent(&self, limit: usize) -> Result<Vec<JournalRow>, LedgerError> {
-        let mut stmt = self.conn
+        let mut stmt = self
+            .conn
             .prepare(
                 "SELECT id, collected_at, overall, score, reported, report_json
                  FROM netcheck_runs ORDER BY id DESC LIMIT ?",
@@ -240,17 +247,10 @@ impl NetJournal {
         };
         for row in &rows {
             out.pending_report += usize::from(!row.reported);
-            let unhealthy = matches!(
-                row.verdict.overall,
-                Overall::Degraded | Overall::Down
-            );
+            let unhealthy = matches!(row.verdict.overall, Overall::Degraded | Overall::Down);
             out.unhealthy_runs += usize::from(unhealthy);
             for finding in &row.verdict.findings {
-                let stat = match out
-                    .stats
-                    .iter_mut()
-                    .find(|s| s.id == finding.id)
-                {
+                let stat = match out.stats.iter_mut().find(|s| s.id == finding.id) {
                     Some(stat) => stat,
                     None => {
                         out.stats.push(FindingStat {
@@ -272,15 +272,12 @@ impl NetJournal {
             }
         }
         // Most-implicated first; ties by total occurrences.
-        out.stats
-            .sort_by(|a, b| {
-                b.unhealthy_runs
-                    .cmp(&a.unhealthy_runs)
-                    .then_with({
-                        let total = |s: &FindingStat| s.unhealthy_runs + s.healthy_runs;
-                        move || total(b).cmp(&total(a))
-                    })
-            });
+        out.stats.sort_by(|a, b| {
+            b.unhealthy_runs.cmp(&a.unhealthy_runs).then_with({
+                let total = |s: &FindingStat| s.unhealthy_runs + s.healthy_runs;
+                move || total(b).cmp(&total(a))
+            })
+        });
         Ok(out)
     }
 }
@@ -339,7 +336,8 @@ mod tests {
     }
 
     fn tmp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("netjournal-test-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("netjournal-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -350,7 +348,12 @@ mod tests {
         let dir = tmp_dir("roundtrip");
         let journal = NetJournal::open_in(&dir).unwrap();
         let id = journal
-            .append(&verdict(Overall::Degraded, 60, &["multi-default-routes"], "2026-12-07T01:00:00Z"))
+            .append(&verdict(
+                Overall::Degraded,
+                60,
+                &["multi-default-routes"],
+                "2026-12-07T01:00:00Z",
+            ))
             .unwrap();
         assert_eq!(id, 1);
         let rows = journal.recent(10).unwrap();
@@ -366,10 +369,20 @@ mod tests {
         let dir = tmp_dir("reported");
         let journal = NetJournal::open_in(&dir).unwrap();
         journal
-            .append(&verdict(Overall::Down, 10, &["gateway-unreachable"], "2026-12-07T01:00:00Z"))
+            .append(&verdict(
+                Overall::Down,
+                10,
+                &["gateway-unreachable"],
+                "2026-12-07T01:00:00Z",
+            ))
             .unwrap();
         journal
-            .append(&verdict(Overall::Degraded, 60, &["tunnel-overload"], "2026-12-07T01:05:00Z"))
+            .append(&verdict(
+                Overall::Degraded,
+                60,
+                &["tunnel-overload"],
+                "2026-12-07T01:05:00Z",
+            ))
             .unwrap();
         assert_eq!(journal.pending_count().unwrap(), 2);
         assert_eq!(journal.mark_all_reported().unwrap(), 2);
@@ -385,19 +398,36 @@ mod tests {
             let ts = parse_epoch_secs("2026-12-07T01:00:00Z").unwrap() + mins * 60;
             let days = ts.div_euclid(86_400);
             let secs = ts.rem_euclid(86_400);
-            format!("2026-12-{:02}T{:02}:{:02}:00Z", 7 + days, secs / 3600, (secs % 3600) / 60)
+            format!(
+                "2026-12-{:02}T{:02}:{:02}:00Z",
+                7 + days,
+                secs / 3600,
+                (secs % 3600) / 60
+            )
         };
         let first = verdict(Overall::Degraded, 60, &["tunnel-overload"], &at(0));
-        assert!(journal.append_if_changed(&first, parse_epoch_secs(&at(0)).unwrap(), 600).unwrap().is_some());
+        assert!(journal
+            .append_if_changed(&first, parse_epoch_secs(&at(0)).unwrap(), 600)
+            .unwrap()
+            .is_some());
         // Same situation 5 minutes later: suppressed (interval 600s not reached).
         let same = verdict(Overall::Degraded, 60, &["tunnel-overload"], &at(5));
-        assert!(journal.append_if_changed(&same, parse_epoch_secs(&at(5)).unwrap(), 600).unwrap().is_none());
+        assert!(journal
+            .append_if_changed(&same, parse_epoch_secs(&at(5)).unwrap(), 600)
+            .unwrap()
+            .is_none());
         // Same situation 15 minutes later: recorded (interval passed).
         let later = verdict(Overall::Degraded, 60, &["tunnel-overload"], &at(15));
-        assert!(journal.append_if_changed(&later, parse_epoch_secs(&at(15)).unwrap(), 600).unwrap().is_some());
+        assert!(journal
+            .append_if_changed(&later, parse_epoch_secs(&at(15)).unwrap(), 600)
+            .unwrap()
+            .is_some());
         // Different situation right away: recorded despite the interval.
         let changed = verdict(Overall::Down, 10, &["gateway-unreachable"], &at(16));
-        assert!(journal.append_if_changed(&changed, parse_epoch_secs(&at(16)).unwrap(), 600).unwrap().is_some());
+        assert!(journal
+            .append_if_changed(&changed, parse_epoch_secs(&at(16)).unwrap(), 600)
+            .unwrap()
+            .is_some());
         assert_eq!(journal.recent(10).unwrap().len(), 3);
     }
 
@@ -409,14 +439,29 @@ mod tests {
         // 2 healthy runs where tunnel-overload also appeared once.
         for i in 0..3 {
             journal
-                .append(&verdict(Overall::Degraded, 60, &["multi-default-routes"], &format!("2026-12-07T0{i}:00:00Z")))
+                .append(&verdict(
+                    Overall::Degraded,
+                    60,
+                    &["multi-default-routes"],
+                    &format!("2026-12-07T0{i}:00:00Z"),
+                ))
                 .unwrap();
         }
         journal
-            .append(&verdict(Overall::Down, 10, &["multi-default-routes", "gateway-unreachable"], "2026-12-07T03:00:00Z"))
+            .append(&verdict(
+                Overall::Down,
+                10,
+                &["multi-default-routes", "gateway-unreachable"],
+                "2026-12-07T03:00:00Z",
+            ))
             .unwrap();
         journal
-            .append(&verdict(Overall::Healthy, 100, &["tunnel-overload"], "2026-12-07T04:00:00Z"))
+            .append(&verdict(
+                Overall::Healthy,
+                100,
+                &["tunnel-overload"],
+                "2026-12-07T04:00:00Z",
+            ))
             .unwrap();
         journal
             .append(&verdict(Overall::Healthy, 100, &[], "2026-12-07T05:00:00Z"))
@@ -427,7 +472,11 @@ mod tests {
         let ids: Vec<&str> = stats.stats.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(
             ids,
-            vec!["multi-default-routes", "gateway-unreachable", "tunnel-overload"],
+            vec![
+                "multi-default-routes",
+                "gateway-unreachable",
+                "tunnel-overload"
+            ],
             "ranked by unhealthy co-occurrence, ties by total"
         );
         let multi = &stats.stats[0];

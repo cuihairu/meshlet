@@ -21,7 +21,7 @@
 //! never guessed into a verdict (§7.5); no evidence at all degrades to
 //! [Overall::Unknown], never to "healthy".
 
-use crate::link::{assess_link, MediaType, LinkDiagnostics};
+use crate::link::{assess_link, LinkDiagnostics, MediaType};
 use crate::types::NetworkDiagnostics;
 use serde::{Deserialize, Serialize};
 
@@ -204,8 +204,10 @@ fn link_findings(link: &LinkDiagnostics) -> Vec<Finding> {
         }
     }
     for counters in &link.interface_errors {
-        let total =
-            counters.recv_discards + counters.send_discards + counters.recv_errors + counters.send_errors;
+        let total = counters.recv_discards
+            + counters.send_discards
+            + counters.recv_errors
+            + counters.send_errors;
         if total > 0 {
             out.push(Finding::new(
                 "interface-errors",
@@ -330,10 +332,9 @@ pub fn classify(
             score = score.min(SCORE_CAP_DNS_FAULT);
         }
     }
-    let wg_stale = diag
-        .wg
-        .iter()
-        .any(|p| p.last_handshake > 0 && now_secs.saturating_sub(p.last_handshake) > WG_STALE_HANDSHAKE_SECS);
+    let wg_stale = diag.wg.iter().any(|p| {
+        p.last_handshake > 0 && now_secs.saturating_sub(p.last_handshake) > WG_STALE_HANDSHAKE_SECS
+    });
     if wg_stale {
         score = score.min(SCORE_CAP_WG_STALE);
     }
@@ -342,10 +343,7 @@ pub fn classify(
     // at all → Unknown; only then Healthy.
     let overall = if !has_evidence(diag, probes) {
         Overall::Unknown
-    } else if findings
-        .iter()
-        .any(|f| f.severity == Severity::Fault)
-    {
+    } else if findings.iter().any(|f| f.severity == Severity::Fault) {
         Overall::Down
     } else if findings.iter().any(|f| f.severity == Severity::Warn) || score < 70 {
         Overall::Degraded
@@ -435,7 +433,14 @@ mod tests {
         assert_eq!(verdict.overall, Overall::Degraded);
         assert_eq!(verdict.score, 60);
         let ids: Vec<&str> = verdict.findings.iter().map(|f| f.id.as_str()).collect();
-        assert_eq!(ids, vec!["multi-default-routes", "tunnel-overload", "interface-errors"]);
+        assert_eq!(
+            ids,
+            vec![
+                "multi-default-routes",
+                "tunnel-overload",
+                "interface-errors"
+            ]
+        );
         for finding in &verdict.findings {
             assert!(!finding.remediation.is_empty(), "{}", finding.id);
         }
@@ -506,7 +511,10 @@ mod tests {
         let diag = NetworkDiagnostics::default();
         let verdict = classify(&diag, None, now());
         assert_eq!(verdict.overall, Overall::Unknown);
-        assert!(!verdict.findings.iter().any(|f| f.severity == Severity::Fault));
+        assert!(!verdict
+            .findings
+            .iter()
+            .any(|f| f.severity == Severity::Fault));
     }
 
     /// A stale wg handshake flags degraded even when the link image is clean.
@@ -587,7 +595,11 @@ mod tests {
         };
         let verdict = classify(&marginal, None, now());
         assert_eq!(verdict.findings[0].severity, Severity::Info);
-        assert_eq!(verdict.overall, Overall::Healthy, "info alone stays healthy");
+        assert_eq!(
+            verdict.overall,
+            Overall::Healthy,
+            "info alone stays healthy"
+        );
     }
 
     /// Old snapshots without the `netcheck` key must still decode (additive
