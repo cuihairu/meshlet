@@ -5,13 +5,23 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Meshlet</title>
   <style>
+    /* Same discipline as the other two windows: paint the DOM root the window's
+       own colour. Without this the <html> canvas stays WebView2's default white
+       and shows around the edges of the dark body. */
+    :root { color-scheme: dark; }
+    html { background: #1a1a2e; height: 100%; }
     * { margin: 0; padding: 0; box-sizing: border-box; }
+    ::-webkit-scrollbar { width: 10px; height: 10px; }
+    ::-webkit-scrollbar-track { background: #1a1a2e; }
+    ::-webkit-scrollbar-thumb { background: #33445a; border-radius: 5px; border: 2px solid #1a1a2e; }
+    ::-webkit-scrollbar-corner { background: #1a1a2e; }
     body {
       font-family: "Segoe UI", system-ui, sans-serif;
       background: #1a1a2e;
       color: #e0e0e0;
       padding: 18px 20px;
       font-size: 14px;
+      min-height: 100%;
     }
     .hint { color: #80868c; margin-bottom: 10px; }
     input {

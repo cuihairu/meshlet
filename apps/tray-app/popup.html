@@ -14,6 +14,13 @@
        So <html> is a plain full-bleed dark rectangle; rounded corners belong on
        <body> only, whose parent is already the same dark color. */
     html { background: #101821; height: 100%; }
+    /* Inner scroll areas (peer lists, <pre> blocks) would otherwise keep the
+       WebView2 default light scrollbar and show a white stripe. */
+    ::-webkit-scrollbar { width: 10px; height: 10px; }
+    ::-webkit-scrollbar-track { background: #101821; }
+    ::-webkit-scrollbar-thumb { background: #33445a; border-radius: 5px; border: 2px solid #101821; }
+    ::-webkit-scrollbar-thumb:hover { background: #46607e; }
+    ::-webkit-scrollbar-corner { background: #101821; }
     body {
       font-family: "Segoe UI", "PingFang SC", system-ui, sans-serif;
       background: #101821; color: #e6edf3; font-size: 13px;

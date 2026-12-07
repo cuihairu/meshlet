@@ -224,6 +224,12 @@ fn build_settings_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     .inner_size(760.0, 600.0)
     .min_inner_size(600.0, 480.0)
     .resizable(true)
+    // The settings window keeps its native decorations (unlike the popup), so
+    // the title bar is painted by DWM: on a light-theme system it is a white
+    // strip above an otherwise dark panel. Pin the window theme to Dark so the
+    // caption, border and the WebView2 scrollbars follow the app instead of
+    // the OS setting.
+    .theme(Some(tauri::Theme::Dark))
     .background_color(DARK_BACKGROUND)
     .build()
     {
@@ -252,6 +258,9 @@ pub(crate) fn open_exit_guard_window<R: tauri::Runtime>(app: &tauri::AppHandle<R
     .center()
     .always_on_top(true)
     .skip_taskbar(true)
+    // Same reason as the settings window: a decorated window on a light-theme
+    // system gets a white caption bar.
+    .theme(Some(tauri::Theme::Dark))
     .background_color(EXIT_GUARD_BACKGROUND)
     .build()
     {

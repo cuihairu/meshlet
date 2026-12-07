@@ -6,11 +6,21 @@
   <title>Meshlet</title>
   <style>
     :root { color-scheme: dark; }
-    html { background: #101821; }
+    /* The settings panel is taller than its window, so the page scrolls. WebView2
+       does NOT derive the scrollbar colours from `color-scheme` on Windows: an
+       unstyled scroller keeps the system (light) track and shows up as a white
+       stripe down the right edge. Paint it explicitly. */
+    html { background: #101821; height: 100%; }
     * { margin: 0; padding: 0; box-sizing: border-box; }
+    ::-webkit-scrollbar { width: 10px; height: 10px; }
+    ::-webkit-scrollbar-track { background: #101821; }
+    ::-webkit-scrollbar-thumb { background: #33445a; border-radius: 5px; border: 2px solid #101821; }
+    ::-webkit-scrollbar-thumb:hover { background: #46607e; }
+    ::-webkit-scrollbar-corner { background: #101821; }
     body {
       font-family: "Segoe UI", "PingFang SC", system-ui, sans-serif;
       background: #101821; color: #e6edf3; font-size: 13px; line-height: 1.55;
+      min-height: 100%;
     }
     body.no-anim *, body.no-anim *::before, body.no-anim *::after { transition: none !important; animation: none !important; }
     .top { display: flex; align-items: center; gap: 9px; padding: 14px 18px; background: #16212e; border-bottom: 1px solid #273446; }

@@ -102,4 +102,40 @@ mod tests {
             );
         }
     }
+
+    /// Every window paints the `<html>` canvas: WebView2's default is opaque
+    /// WHITE, so a page that only colours `<body>` shows a white rim wherever
+    /// the body does not reach the window edge (and `exit-guard.html` did
+    /// exactly that). Also pin `color-scheme: dark` + an explicit scrollbar
+    /// style — WebView2 on Windows does not derive the scroller colours from
+    /// the page, so an unstyled one renders as a light stripe.
+    #[test]
+    fn every_window_paints_its_root_and_scrollbars() {
+        for name in ["index.html", "popup.html", "exit-guard.html"] {
+            let html = std::fs::read_to_string(asset_dir().join(name))
+                .unwrap_or_else(|e| panic!("read {name}: {e}"));
+            let css: String = html
+                .split("<style")
+                .filter_map(|chunk| chunk.split_once('>').map(|(_, rest)| rest))
+                .filter_map(|rest| rest.split("</style>").next())
+                .collect();
+
+            assert!(
+                css.contains("html {") && css.contains("background:"),
+                "{name}: <html> must carry an explicit background (the WebView2 \
+                 default canvas is white and shows as a rim)"
+            );
+            assert!(
+                css.contains("color-scheme: dark"),
+                "{name}: missing `color-scheme: dark` (native scrollbars/form \
+                 controls would stay light)"
+            );
+            assert!(
+                css.contains("::-webkit-scrollbar"),
+                "{name}: missing explicit scrollbar styling (WebView2 does not \
+                 inherit it from color-scheme; an unstyled scroller is a light \
+                 stripe down the edge)"
+            );
+        }
+    }
 }
