@@ -35,6 +35,16 @@ pub enum Severity {
     Fault,
 }
 
+impl Severity {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Severity::Info => "info",
+            Severity::Warn => "warn",
+            Severity::Fault => "fault",
+        }
+    }
+}
+
 /// Overall verdict of one netcheck run.
 /// `Unknown` = no evidence at all was collected — absence of evidence is not
 /// health (§7.5), so it is explicitly distinct from [Overall::Healthy].

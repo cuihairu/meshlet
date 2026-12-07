@@ -10,6 +10,7 @@
 pub mod backup;
 pub mod diagnostics;
 pub mod entities;
+pub mod netcheck;
 pub mod publish;
 pub mod shared;
 pub mod tasks;
@@ -22,6 +23,10 @@ pub use backup::{
 };
 pub use diagnostics::{
     alias_rows, commit_application, commit_rollback, insert_diagnostics_run, latest_diagnostics_run,
+};
+pub use netcheck::{
+    aggregate_netcheck, insert_netcheck_run, NetCheckAggregate, NetCheckDeviceStat,
+    NetCheckFindingRow, NetCheckFindingStat, NetCheckTimelineBucket,
 };
 pub use entities::{
     commit_alias, commit_approve_registration, commit_device_labels, commit_enrollment,

@@ -2,6 +2,7 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
 import { DirectPeersBlock } from './pages/diagnostics/DirectPeersBlock';
+import { NetCheckAggregateBlock } from './pages/diagnostics/NetCheckAggregateBlock';
 import { NetworkSnapshotBlock } from './pages/diagnostics/NetworkSnapshotBlock';
 
 const device = (over: Partial<api.Device>): api.Device => ({
@@ -182,5 +183,39 @@ describe('NetworkSnapshotBlock', () => {
 
     expect(await screen.findByText(/observed 203\.0\.113\.7:51820/)).toBeTruthy();
     expect(screen.getByText(/public 203\.0\.113\.7:51820/)).toBeTruthy();
+  });
+});
+
+describe('NetCheckAggregateBlock', () => {
+  it('renders the layered fault statistics from the aggregate endpoint', async () => {
+    vi.spyOn(api.api, 'getNetcheckAggregate').mockResolvedValue({
+      total_runs: 3,
+      overall_counts: { degraded: 2, healthy: 1 },
+      findings: [
+        { id: 'weak-wifi', title: 'weak wifi', severity: 'warn', unhealthy_runs: 2, healthy_runs: 0, devices: 1 },
+      ],
+      devices: [
+        { device_id: 'dev-1', name: 'node-a', latest_score: 100, latest_overall: 'healthy', avg_score: 72, runs: 3, last_reported_at: '2026-12-02T00:00:00Z' },
+      ],
+      timeline: [{ day: '2026-12-01', avg_score: 57.5, min_score: 55, runs: 2 }],
+    });
+    render(<NetCheckAggregateBlock networkId="net-1" />);
+
+    // overall distribution + the ranked finding + device + timeline day.
+    expect(await screen.findByText(/node-a/)).toBeTruthy();
+    expect(screen.getByText(/weak wifi/)).toBeTruthy();
+    expect(screen.getByText('2026-12-01')).toBeTruthy();
+  });
+
+  it('shows the empty hint when no device has reported a verdict', async () => {
+    vi.spyOn(api.api, 'getNetcheckAggregate').mockResolvedValue({
+      total_runs: 0,
+      overall_counts: {},
+      findings: [],
+      devices: [],
+      timeline: [],
+    });
+    render(<NetCheckAggregateBlock networkId="net-1" />);
+    expect(await screen.findByText(/has reported a netcheck verdict yet|上报网络体检结论/)).toBeTruthy();
   });
 });

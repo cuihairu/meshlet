@@ -5,6 +5,10 @@
 
 pub use meshlet_operations::persist::{alias_rows, insert_diagnostics_run, latest_diagnostics_run};
 pub use meshlet_operations::persist::{
+    aggregate_netcheck, insert_netcheck_run, NetCheckAggregate, NetCheckDeviceStat,
+    NetCheckFindingRow, NetCheckFindingStat, NetCheckTimelineBucket,
+};
+pub use meshlet_operations::persist::{
     backup_once, backup_to, restore_from_backup, validate_backup, BackupError, BackupReport,
     RestoreReport,
 };

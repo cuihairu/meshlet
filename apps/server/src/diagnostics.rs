@@ -882,10 +882,15 @@ fn ago(ts: &str, now: &str) -> String {
 /// Diagnostics routes (management API: GET reads the snapshot, POST triggers a
 /// new run — write requests require write permission + CSRF).
 pub fn routes() -> Router<SharedAppState> {
-    Router::new().route(
-        "/api/v1/networks/{network_id}/diagnostics",
-        get(get_diagnostics_handler).post(run_diagnostics_handler),
-    )
+    Router::new()
+        .route(
+            "/api/v1/networks/{network_id}/diagnostics",
+            get(get_diagnostics_handler).post(run_diagnostics_handler),
+        )
+        .route(
+            "/api/v1/networks/{network_id}/netcheck",
+            get(get_netcheck_aggregate_handler),
+        )
 }
 
 /// `POST /api/v1/networks/{network_id}/diagnostics`: computes the 13 checks,
@@ -964,4 +969,33 @@ pub async fn get_diagnostics_handler(
             "no diagnostics run recorded for network {network_id} — trigger one with POST /api/v1/networks/{network_id}/diagnostics"
         ))),
     }
+}
+
+/// NET-DIAG-3 aggregation window: the latest N netcheck runs per network that
+/// feed the layered statistics. Small enough to bound memory/latency, large
+/// enough to expose recurring-instability patterns across a fleet.
+const NETCHECK_AGGREGATE_WINDOW: u32 = 2000;
+
+/// `GET /api/v1/networks/{network_id}/netcheck`: layered fault statistics
+/// aggregated across every device that reported a netcheck verdict — overall
+/// distribution, finding co-occurrence (ranked by unhealthy runs), per-device
+/// score trend and a day-bucketed timeline. An empty ledger returns an empty
+/// aggregate (200), never an error: "no data yet" is a real answer, not a fault.
+pub async fn get_netcheck_aggregate_handler(
+    State(state): State<SharedAppState>,
+    AuthenticatedUser(_user): AuthenticatedUser,
+    Path(network_id): Path<String>,
+) -> Result<Json<meshlet_operations::persist::NetCheckAggregate>, ServiceError> {
+    {
+        let guard = state.mesh.lock().unwrap();
+        service::require_network(&guard, &network_id)?;
+    }
+    let aggregate = crate::persist::aggregate_netcheck(
+        state.auth.pool(),
+        &network_id,
+        NETCHECK_AGGREGATE_WINDOW,
+    )
+    .await
+    .map_err(crate::persist::internal)?;
+    Ok(Json(aggregate))
 }

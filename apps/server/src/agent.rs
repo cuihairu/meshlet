@@ -400,6 +400,37 @@ pub async fn heartbeat_handler(
         crate::persist::update_device_presence(state.auth.pool(), device)
             .await
             .map_err(|e| AgentApiError::Internal(e.to_string()))?;
+        // NET-DIAG-3: persist the netcheck verdict for the console's layered
+        // fault aggregation. A missing verdict (older agent / collection
+        // failure) is simply not appended — absence is not a fault, and the
+        // ledger only records what the agent actually classified. Failure to
+        // append must not break the heartbeat (the control plane keeps going).
+        if let Some(verdict) = req
+            .diagnostics
+            .as_ref()
+            .and_then(|d| d.netcheck.as_ref())
+        {
+            let findings: Vec<meshlet_operations::persist::NetCheckFindingRow> = verdict
+                .findings
+                .iter()
+                .map(|f| meshlet_operations::persist::NetCheckFindingRow {
+                    id: f.id.clone(),
+                    severity: f.severity.as_str().to_string(),
+                    title: f.title.clone(),
+                })
+                .collect();
+            let _ = crate::persist::insert_netcheck_run(
+                state.auth.pool(),
+                &network_id,
+                &device_id.0,
+                verdict.collected_at.as_deref(),
+                verdict.overall.as_str(),
+                verdict.score,
+                &findings,
+                &now,
+            )
+            .await;
+        }
     } else {
         // Pending application: the evidence goes to device_registrations (the only evidence channel before approval).
         let evidence = req

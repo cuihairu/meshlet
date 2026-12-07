@@ -165,6 +165,51 @@ export interface NetworkDiagnostics {
   netcheck: NetCheckVerdict | null;
 }
 
+/** One finding's aggregated stat across a fleet (NET-DIAG-3). */
+export interface NetCheckFindingStat {
+  id: string;
+  title: string;
+  severity: NetCheckSeverity;
+  /** Runs where this finding appeared and the overall was degraded/down. */
+  unhealthy_runs: number;
+  /** Runs where this finding appeared and the overall was healthy. */
+  healthy_runs: number;
+  /** Distinct devices that ever reported it. */
+  devices: number;
+}
+
+/** Per-device netcheck rollup (NET-DIAG-3). */
+export interface NetCheckDeviceStat {
+  device_id: string;
+  name: string;
+  latest_score: number;
+  latest_overall: NetCheckOverall;
+  avg_score: number;
+  runs: number;
+  last_reported_at: string | null;
+}
+
+/** One day-bucketed score point (NET-DIAG-3). */
+export interface NetCheckTimelineBucket {
+  day: string;
+  avg_score: number;
+  min_score: number;
+  runs: number;
+}
+
+/** Layered fault statistics across all devices of a network (NET-DIAG-3). */
+export interface NetCheckAggregate {
+  total_runs: number;
+  /** overall → run count. */
+  overall_counts: Record<string, number>;
+  /** Findings ranked by unhealthy co-occurrence. */
+  findings: NetCheckFindingStat[];
+  /** Per-device latest/average scores, newest first. */
+  devices: NetCheckDeviceStat[];
+  /** Score timeline bucketed by day, oldest first. */
+  timeline: NetCheckTimelineBucket[];
+}
+
 export interface Device {
   id: string;
   network_id: string;
@@ -774,6 +819,9 @@ export const api = {
   /** Run the 13 checks now and persist the snapshot. */
   runDiagnostics: (networkId: string) =>
     request<DiagnosticsReport>('POST', `/networks/${networkId}/diagnostics`, {}),
+  /** NET-DIAG-3: layered fault statistics across all devices. */
+  getNetcheckAggregate: (networkId: string) =>
+    request<NetCheckAggregate>('GET', `/networks/${networkId}/netcheck`),
   // --- operations: audit / backup / API tokens (backend already implemented) ---
   listAudit: (limit = 20, offset = 0) =>
     request<AuditPage>('GET', `/audit?limit=${limit}&offset=${offset}`),
