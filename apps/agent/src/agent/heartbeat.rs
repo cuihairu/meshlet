@@ -85,7 +85,8 @@ impl super::Agent {
                 return;
             }
         }
-        self.last_offline_netcheck.set(Some(std::time::Instant::now()));
+        self.last_offline_netcheck
+            .set(Some(std::time::Instant::now()));
         let diag = match self.backend.diagnostics_sync() {
             Ok(diag) => diag,
             Err(error) => {

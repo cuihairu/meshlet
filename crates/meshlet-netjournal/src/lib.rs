@@ -189,7 +189,8 @@ impl NetJournal {
     /// backlog upload drains in collection order and the caller can mark
     /// exactly the rows it sent via [`Self::mark_reported_through`]).
     pub fn pending_rows(&self, limit: usize) -> Result<Vec<JournalRow>, LedgerError> {
-        let mut stmt = self.conn
+        let mut stmt = self
+            .conn
             .prepare(
                 "SELECT id, collected_at, overall, score, reported, report_json
                  FROM netcheck_runs WHERE reported = 0 ORDER BY id ASC LIMIT ?",
@@ -449,13 +450,28 @@ mod tests {
         let dir = tmp_dir("pending-through");
         let journal = NetJournal::open_in(&dir).unwrap();
         journal
-            .append(&verdict(Overall::Down, 10, &["gateway-unreachable"], "2026-12-07T01:00:00Z"))
+            .append(&verdict(
+                Overall::Down,
+                10,
+                &["gateway-unreachable"],
+                "2026-12-07T01:00:00Z",
+            ))
             .unwrap();
         journal
-            .append(&verdict(Overall::Degraded, 60, &["tunnel-overload"], "2026-12-07T01:05:00Z"))
+            .append(&verdict(
+                Overall::Degraded,
+                60,
+                &["tunnel-overload"],
+                "2026-12-07T01:05:00Z",
+            ))
             .unwrap();
         journal
-            .append(&verdict(Overall::Down, 10, &["dns-failure"], "2026-12-07T01:10:00Z"))
+            .append(&verdict(
+                Overall::Down,
+                10,
+                &["dns-failure"],
+                "2026-12-07T01:10:00Z",
+            ))
             .unwrap();
         let pending = journal.pending_rows(10).unwrap();
         assert_eq!(pending.len(), 3);
@@ -465,8 +481,15 @@ mod tests {
         assert_eq!(journal.mark_reported_through(max_id).unwrap(), 2);
         let rest = journal.pending_rows(10).unwrap();
         assert_eq!(rest.len(), 1);
-        assert_eq!(rest[0].id, pending[2].id, "only the unsent tail stays pending");
-        assert_eq!(journal.mark_reported_through(max_id).unwrap(), 0, "idempotent");
+        assert_eq!(
+            rest[0].id, pending[2].id,
+            "only the unsent tail stays pending"
+        );
+        assert_eq!(
+            journal.mark_reported_through(max_id).unwrap(),
+            0,
+            "idempotent"
+        );
         // The newest row keeps its verdict content through the roundtrip.
         assert_eq!(rest[0].verdict.findings[0].id, "dns-failure");
     }

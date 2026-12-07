@@ -425,11 +425,7 @@ pub async fn heartbeat_handler(
                 })
                 .collect::<Vec<meshlet_operations::persist::NetCheckFindingRow>>()
         };
-        if let Some(verdict) = req
-            .diagnostics
-            .as_ref()
-            .and_then(|d| d.netcheck.as_ref())
-        {
+        if let Some(verdict) = req.diagnostics.as_ref().and_then(|d| d.netcheck.as_ref()) {
             let findings = netcheck_finding_rows(verdict);
             let _ = crate::persist::insert_netcheck_run(
                 state.auth.pool(),

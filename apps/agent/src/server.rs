@@ -450,8 +450,14 @@ mod tests {
             "server returned 422: unknown field `netcheck_backlog`, expected one of `hostname`",
             "netcheck_backlog"
         ));
-        assert!(!is_field_rejected("server returned 400: bad timestamp", "netcheck_backlog"));
-        assert!(!is_field_rejected("server returned 401: unauthorized", "netcheck_backlog"));
+        assert!(!is_field_rejected(
+            "server returned 400: bad timestamp",
+            "netcheck_backlog"
+        ));
+        assert!(!is_field_rejected(
+            "server returned 401: unauthorized",
+            "netcheck_backlog"
+        ));
         assert!(!is_field_rejected(
             "transport failure: connection refused",
             "netcheck_backlog"
