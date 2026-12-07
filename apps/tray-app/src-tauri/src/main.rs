@@ -6,6 +6,8 @@ mod exit_guard;
 mod i18n;
 mod state;
 mod tray;
+#[cfg(test)]
+mod ui_assets;
 mod windows;
 
 use tauri::{tray::TrayIconBuilder, Manager};

@@ -236,18 +236,29 @@
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
 
     function applyI18n() {
+      // Every id here must exist in the markup. The version table's column
+      // headers are NOT static elements — they are rendered from `t` inside
+      // loadVersions — so they must not be listed as ids (doing so threw on a
+      // null lookup and aborted the whole script before the tab handlers were
+      // bound: every tab went dead).
       const map = {
         title: 'title', tabConn: 'tabConn', tabDirect: 'tabDirect', tabDiag: 'tabDiag', tabCmd: 'tabCmd', tabGen: 'tabGen',
         lblTunnelState: 'tunnelState', lblOverlayIp: 'overlayIp', lblServerVer: 'serverVer', lblLatestVer: 'latestVer', verTitle: 'verTitle',
-        thVerNode: 'verColNode', thVerVersion: 'verColVersion', thVerState: 'verColState',
         lblHubCfg: 'hubCfg', lblServer: 'server', lblDevice: 'device', lblHub: 'hub',
         btnSave: 'save', btnClose: 'close', peersTitle: 'peers', lblDirectTitle: 'directTitle', lblRoutes: 'routes', lblIfaces: 'ifaces', lblWg: 'wg',
         thIfName: 'ifName', thIfAddr: 'ifAddr', thIfState: 'ifState', thWgEndpoint: 'wgEndpoint', thWgHandshake: 'wgHandshake', thWgTraffic: 'wgTraffic',
         lblAutostart: 'autostart', lblAnim: 'anim', lblLang: 'lang', btnLogDir: 'logDir', lblGuardH2: 'guardH2', lblGuard: 'guard', lblGuardCurrent: 'guardCurrent', lblGuardNew: 'guardNew', btnGuardClear: 'guardClearBtn',
       };
-      for (const [id, key] of Object.entries(map)) document.getElementById(id).textContent = t[key];
-      document.getElementById('statusText').textContent = t.statusUnknown;
-      document.getElementById('diagState').textContent = t.diagLoading;
+      // Null-safe: a single missing element must never abort the panel (the
+      // tab handlers live further down this same script).
+      for (const [id, key] of Object.entries(map)) {
+        const el = document.getElementById(id);
+        if (el && t[key] != null) el.textContent = t[key];
+      }
+      const statusEl = document.getElementById('statusText');
+      if (statusEl) statusEl.textContent = t.statusUnknown;
+      const diagEl = document.getElementById('diagState');
+      if (diagEl) diagEl.textContent = t.diagLoading;
     }
     applyI18n();
     document.getElementById('langSel').value = lang;
