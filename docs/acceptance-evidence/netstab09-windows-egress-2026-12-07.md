@@ -62,9 +62,10 @@ catches the well-known overlay names), anything else → `Virtual`.
 IPv4 (`ping -S <iface-ip> <gw>`), so a dead primary cannot mask a live backup.
 An interface with no IPv4 → no pinned probe → the manager records the outlet
 as `probeless` (never fakes evidence — same discipline as the Linux side).
-`interface_ipv4_sync` single-quote-escapes the alias. The manager feeds the
-readings into the same `EgressTable`/`verify_switch` two-phase verification as
-Linux; the SLO `egress` section is host-level and identical on both platforms.
+`interface_ipv4_sync` single-quote-escapes the alias and matches it by exact
+equality (`6957084`); the manager feeds the readings into the same
+`EgressTable`/`verify_switch` two-phase verification as Linux; the SLO
+`egress` section is host-level and identical on both platforms.
 
 ## Agent wiring fix (`8a1f88c`)
 
@@ -146,9 +147,9 @@ New tests: `verify_ordering_beats_unordered_effective_metrics`,
 `plan_rejects_unknown_media_in_order`,
 `plan_leaves_unknown_media_metrics_untouched` (15 → 18).
 
-## Residual
+## Probe-source alias fix (`6957084`)
 
-One finding remains, and it is genuinely a Windows-executor-side read:
+Finding 4 below is fixed — without any outlet-structure change:
 
 4. **`interface_ipv4_sync` wildcard alias**: `Get-NetIPAddress -InterfaceAlias
    '<alias>'` treats bracketed aliases as wildcard patterns (already noted for
@@ -157,6 +158,29 @@ One finding remains, and it is genuinely a Windows-executor-side read:
    means threading an interface index through `WindowsEgressOutlet`, which
    touches the read/plan/verify surface — left for the real-machine window
    rather than re-shaped without a Windows host to observe it on.
+
+The "thread an index through the outlet" assumption was never the only shape.
+`interface_ipv4_sync` now enumerates every IPv4 address and picks the first
+row whose `InterfaceAlias` **equals** the interface name
+(`Where-Object { $_.InterfaceAlias -eq '<alias>' }`). `-eq` is plain string
+equality, so `ZeroTier One [db64858f…]` matches literally instead of being
+read as a wildcard character class; the read signature, `WindowsEgressOutlet`,
+and the plan/verify surface are untouched. Single-quote escaping is kept for
+aliases containing a quote. An alias with no wildcard metacharacters resolved
+identically before and after, so only the bracketed-alias case changes
+behaviour — and it changes from "matches nothing → probeless" to actually
+probing. The new test `interface_ipv4_script_matches_alias_exactly_not_as_wildcard`
+pins the script shape (equality comparison, no `-InterfaceAlias`, quote
+escaping). Gates: `cargo clippy -p meshlet-network --all-targets --target
+x86_64-pc-windows-gnu -- -D warnings` clean, host clippy clean,
+`cargo fmt -p meshlet-network -- --check` clean; under Wine the `egress`
+filter is **19 passed; 0 failed** and the crate-wide run **226 passed;
+0 failed** (18 → 19, 225 → 226).
+
+## Residual
+
+The stop-primary / fail-back live-fire acceptance remains, awaiting a
+real-machine window.
 
 ## Test execution (honest)
 
