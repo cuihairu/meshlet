@@ -379,7 +379,9 @@ impl super::Agent {
         // no candidate, policy or relay input, so it cannot touch switching,
         // candidates or peer state (zero new switch sources).
         self.direct.record_nat_evidence();
-        self.run_egress_round();
+        // NET-STAB-09 egress active-backup is driven from `Agent::tick` (its own
+        // cadence, independent of direct-connect) — not here, which would tie it
+        // to direct_connect.enabled and skip it whenever direct is off.
         // SEL-002: hysteresis switching. For a peer with an established direct link, if another
         // path in its candidate window is better for N consecutive samples and ≥30% better than the
         // current path, roam via `wg set endpoint` (zero disconnection) and append a switch event

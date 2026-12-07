@@ -840,6 +840,15 @@ impl Agent {
         // by the next round's candidate pull the data is already in place; a
         // direct failure only logs and does not affect the data-plane loop.
         self.reconcile_direct(&plan);
+        // NET-STAB-09: egress active-backup runs **here**, not inside
+        // `reconcile_direct` — multi-uplink failover is a separate concern from
+        // P2P overlay dialing and is driven by its own config subtree
+        // (`dataplane.egress.active_backup`), so it must keep running with
+        // `direct_connect.enabled = false`. Hosted in the direct round it would
+        // silently never fire (that round returns early when direct is off, and
+        // again on peer-endpoint/scope failures) — the manager gates its own
+        // 30s cadence, so one call per tick is right.
+        self.run_egress_round();
         // MT-002: the task channel (dispatch and receipts) is independent of
         // the data-plane loop — a task failure only logs and never interrupts
         // tunnel/routes/heartbeat; a pull failure likewise only logs and

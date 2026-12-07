@@ -94,6 +94,48 @@ mod tests {
         assert!(!err.is_empty(), "failure must be reported: {err}");
     }
 
+    /// NET-STAB-09 regression: the egress active-backup round must run **independently**
+    /// of `direct_connect.enabled`. `EgressManager` is built from its own config
+    /// subtree (`dataplane.egress.active_backup`), so it has no coupling to
+    /// P2P overlay dialing — but it was historically driven from *inside*
+    /// `reconcile_direct`, which early-returns when direct-connect is off (and
+    /// again on peer-endpoint/scope failures), so with `direct_connect.enabled =
+    /// false` the whole multi-uplink failover silently never fired. The round
+    /// now lives in `Agent::tick` next to the other direct-independent
+    /// maintenance work. Pin the call-site: if a future edit moves
+    /// `run_egress_round` back under `reconcile_direct`, this fails loudly.
+    ///
+    /// (A grep-synced structural assertion, in the same house style as the
+    /// mcp_loopback "exactly the read-only tool set" test — the coupling bug
+    /// is a call-site placement, not a value a runtime mock could reach.)
+    #[test]
+    fn egress_round_is_driven_from_tick_not_the_direct_reconcile() {
+        let tick_src = include_str!("mod.rs");
+        let direct_src = include_str!("direct.rs");
+
+        // `reconcile_direct` must not own the egress round.
+        let direct_body = direct_src
+            .split("pub fn reconcile_direct")
+            .nth(1)
+            .expect("reconcile_direct exists");
+        assert!(
+            !direct_body.contains("run_egress_round"),
+            "egress round must not be called from reconcile_direct (it early-returns when direct_connect is off)"
+        );
+
+        // `tick` owns it, exactly once.
+        let tick_body = tick_src.split("pub fn tick(").nth(1).expect("tick exists");
+        assert!(
+            tick_body.contains("self.run_egress_round()"),
+            "tick must drive the egress active-backup round"
+        );
+        assert_eq!(
+            tick_body.matches("self.run_egress_round()").count(),
+            1,
+            "the egress round runs once per tick (idempotent, cadence-gated inside)"
+        );
+    }
+
     fn probe_plan(mtu: Option<u32>, hub: Option<&str>, own: &str) -> DevicePlan {
         DevicePlan {
             desired_revision: 0,
