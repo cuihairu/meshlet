@@ -78,7 +78,7 @@ pub fn run<F: FnOnce()>(
     let state_dir = PathBuf::from(&config.state_dir);
     // Local IPC starts before the dataplane gate so local clients can query
     // this agent (and get an honest "unknown" status) even before a plan exists.
-    let _local_ipc = match crate::local_ipc::start(&state_dir) {
+    let _local_ipc = match crate::local_ipc::start(&state_dir, &config.dataplane.interface) {
         Ok(server) => {
             tracing::info!(socket = %server.socket_path().display(), "local IPC listening");
             Some(server)

@@ -12,16 +12,26 @@ use meshlet_network::SystemBackend;
 use serde_json::{json, Value};
 
 /// Start the IPC listener; the returned guard owns the socket and handoff file.
-pub fn start(state_dir: &Path) -> Result<Server, String> {
+///
+/// `interface` is the managed tunnel name from the agent config (`dataplane.
+/// interface`). The diagnostics snapshot must read the *same* interface the
+/// dataplane manages — a default-named backend silently answers an empty peer
+/// list (the tray showed "no peers" while the heartbeat's wg readings were
+/// fine, because only this path constructed `SystemBackend::new()` without
+/// `with_interface`).
+pub fn start(state_dir: &Path, interface: &str) -> Result<Server, String> {
     let owned = state_dir.to_path_buf();
-    meshlet_local_ipc::start_server(state_dir, move |request| handle(&owned, request))
+    let interface = interface.to_string();
+    meshlet_local_ipc::start_server(state_dir, move |request| {
+        handle(&owned, &interface, request)
+    })
 }
 
-fn handle(state_dir: &Path, request: Request) -> Response {
+fn handle(state_dir: &Path, interface: &str, request: Request) -> Response {
     match request {
         Request::Ping => Response::success(json!({"ok": true})),
         Request::Status => Response::success(read_status(state_dir)),
-        Request::Peers => match peers(state_dir) {
+        Request::Peers => match peers(state_dir, interface) {
             Ok(value) => Response::success(value),
             Err(error) => Response::failure(error),
         },
@@ -37,7 +47,7 @@ fn handle(state_dir: &Path, request: Request) -> Response {
             read_json(&crate::agent::versions::versions_path(state_dir))
                 .unwrap_or_else(|| Value::Object(Default::default())),
         ),
-        Request::Diagnostics => match diagnostics() {
+        Request::Diagnostics => match diagnostics(interface) {
             Ok(value) => Response::success(value),
             Err(error) => Response::failure(error),
         },
@@ -50,8 +60,8 @@ fn read_status(state_dir: &Path) -> Value {
         .unwrap_or_else(|| json!({"state": "unknown", "tooltip": "Meshlet"}))
 }
 
-fn peers(state_dir: &Path) -> Result<Value, String> {
-    let diagnostics = diagnostics()?;
+fn peers(state_dir: &Path, interface: &str) -> Result<Value, String> {
+    let diagnostics = diagnostics(interface)?;
     let wg = diagnostics
         .get("wg")
         .and_then(Value::as_array)
@@ -86,8 +96,9 @@ fn peers(state_dir: &Path) -> Result<Value, String> {
     Ok(Value::Array(rows))
 }
 
-fn diagnostics() -> Result<Value, String> {
+fn diagnostics(interface: &str) -> Result<Value, String> {
     let snapshot = SystemBackend::new()
+        .with_interface(interface)
         .diagnostics_sync()
         .map_err(|error| format!("diagnostics unavailable: {error}"))?;
     serde_json::to_value(snapshot).map_err(|error| format!("encode diagnostics: {error}"))
@@ -180,7 +191,7 @@ mod tests {
     #[test]
     fn response_for_direct_peers_is_always_an_array() {
         let dir = state_dir();
-        let response = handle(&dir, Request::DirectPeers);
+        let response = handle(&dir, "wg-meshlet", Request::DirectPeers);
         assert!(response.ok);
         assert!(response.data.as_array().is_some());
     }
@@ -188,7 +199,7 @@ mod tests {
     #[test]
     fn response_for_versions_is_an_object_even_before_the_first_heartbeat() {
         let dir = state_dir();
-        let response = handle(&dir, Request::Versions);
+        let response = handle(&dir, "wg-meshlet", Request::Versions);
         assert!(response.ok);
         assert_eq!(
             response.data,
@@ -202,7 +213,7 @@ mod tests {
             &crate::server::HeartbeatReceipt::default(),
         );
         crate::agent::versions::write_snapshot(&dir, &snapshot).unwrap();
-        let response = handle(&dir, Request::Versions);
+        let response = handle(&dir, "wg-meshlet", Request::Versions);
         assert_eq!(response.data["self_name"], "alpha");
         assert_eq!(
             response.data["self_version"],
