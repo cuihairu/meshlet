@@ -48,6 +48,17 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// NET-DIAG-4: how many pending ledger rows one heartbeat may carry as the
+/// backlog upload (oldest first). The unsent tail simply stays pending and
+/// rides the next heartbeat — the flag only flips for rows actually delivered.
+const NETCHECK_BACKLOG_CAP: usize = 100;
+
+/// NET-DIAG-4: minimum spacing between offline auto-rechecks. A heartbeat
+/// failure triggers the full probe pipeline (three legs, ~3 s worst case);
+/// with the backoff loop retrying every few seconds while offline, the gate
+/// keeps the probing from becoming its own load on a marginal link.
+const OFFLINE_NETCHECK_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
 impl super::Agent {
     /// Report the heartbeat and return whether it was delivered (a failure only logs; it must not make the dataplane loop back off).
     pub(super) fn report_heartbeat(&self, plan: Option<&DevicePlan>) -> bool {
@@ -58,6 +69,51 @@ impl super::Agent {
                 tracing::warn!(error = %e, "heartbeat not delivered");
                 false
             }
+        }
+    }
+
+    /// NET-DIAG-4: when the control plane breaks, answer "断在哪一层" by
+    /// running the full netcheck pipeline (snapshot + three probe legs:
+    /// physical-uplink gateway / public anycast / system DNS) and recording the
+    /// verdict in the local ledger as pending — the backlog upload delivers it
+    /// once the hub is reachable again. Throttled so a marginal link (the
+    /// backoff loop retrying every few seconds) does not turn the probing
+    /// itself into load; failures only log and never touch the dataplane.
+    pub(super) fn run_offline_netcheck(&self, trigger: &str) {
+        if let Some(last) = self.last_offline_netcheck.get() {
+            if last.elapsed() < OFFLINE_NETCHECK_MIN_INTERVAL {
+                return;
+            }
+        }
+        self.last_offline_netcheck.set(Some(std::time::Instant::now()));
+        let diag = match self.backend.diagnostics_sync() {
+            Ok(diag) => diag,
+            Err(error) => {
+                tracing::debug!(%error, trigger, "offline auto-netcheck: no diagnostics snapshot");
+                return;
+            }
+        };
+        let probes = meshlet_network::netcheck_probe::probe_connectivity(&diag);
+        let verdict = meshlet_network::classify_netcheck(&diag, Some(&probes), now_secs());
+        let finding_ids: Vec<&str> = verdict.findings.iter().map(|f| f.id.as_str()).collect();
+        tracing::warn!(
+            trigger,
+            overall = verdict.overall.as_str(),
+            score = verdict.score,
+            ?finding_ids,
+            "offline auto-netcheck: control plane broken, layer verdict recorded locally"
+        );
+        match meshlet_netjournal::NetJournal::open_in(&self.state_dir) {
+            Ok(journal) => {
+                if let Err(error) = journal.append_if_changed(
+                    &verdict,
+                    now_secs() as i64,
+                    meshlet_netjournal::LEDGER_DEDUP_SECS,
+                ) {
+                    tracing::debug!(%error, "offline netcheck ledger append failed");
+                }
+            }
+            Err(error) => tracing::debug!(%error, "netcheck ledger unavailable"),
         }
     }
 
@@ -73,25 +129,41 @@ impl super::Agent {
         // with the heartbeat. A collection failure is reported as `None` (server and console show "no snapshot",
         // so the missing evidence is visible), and never swallows the heartbeat itself.
         let mut diagnostics = self.backend.diagnostics_sync().ok();
+        // NET-DIAG-2/4: one journal handle serves both the backlog read and the
+        // current verdict append. The backlog is read BEFORE the current
+        // verdict is appended, so the same run is never double-delivered (once
+        // in the backlog, once as `diagnostics.netcheck`).
+        let journal = meshlet_netjournal::NetJournal::open_in(&self.state_dir).ok();
+        let backlog = journal
+            .as_ref()
+            .and_then(|j| j.pending_rows(NETCHECK_BACKLOG_CAP).ok())
+            .unwrap_or_default();
         // NET-DIAG-2: classify the snapshot into named findings and record the
         // local ledger. No live probes here (the heartbeat must stay fast —
-        // the CLI `netcheck` runs the full probed pipeline); the verdict still
-        // carries the link image + wg staleness layers. Ledger failures only
-        // log — evidence must never break the dataplane or the heartbeat.
+        // the CLI `netcheck` and the offline auto-recheck run the full probed
+        // pipeline); the verdict still carries the link image + wg staleness
+        // layers. Ledger failures only log — evidence must never break the
+        // dataplane or the heartbeat.
+        let mut report_through = backlog.last().map(|row| row.id);
         if let Some(diag) = diagnostics.as_mut() {
             let verdict = meshlet_network::classify_netcheck(diag, None, now_secs());
             diag.netcheck = Some(verdict.clone());
-            match meshlet_netjournal::NetJournal::open_in(&self.state_dir) {
-                Ok(journal) => {
-                    if let Err(error) = journal.append_if_changed(
-                        &verdict,
-                        now_secs() as i64,
-                        meshlet_netjournal::LEDGER_DEDUP_SECS,
-                    ) {
-                        tracing::debug!(%error, "netcheck ledger append failed");
+            if let Some(journal) = &journal {
+                match journal.append_if_changed(
+                    &verdict,
+                    now_secs() as i64,
+                    meshlet_netjournal::LEDGER_DEDUP_SECS,
+                ) {
+                    // This run rides the same heartbeat (as
+                    // `diagnostics.netcheck`), so it counts as delivered too.
+                    Ok(Some(id)) => {
+                        report_through = Some(report_through.map_or(id, |through| through.max(id)));
                     }
+                    // Suppressed = identical to a recent row; that row is
+                    // either already in the backlog or already reported.
+                    Ok(None) => {}
+                    Err(error) => tracing::debug!(%error, "netcheck ledger append failed"),
                 }
-                Err(error) => tracing::debug!(%error, "netcheck ledger unavailable"),
             }
         }
         let receipt = server::heartbeat(
@@ -103,15 +175,23 @@ impl super::Agent {
             direct_links,
             diagnostics,
             crate::ssh_sync::local_hostname(),
+            // NET-DIAG-4: "等有网的时候汇报" made literal — the verdicts that
+            // accumulated while the machine was offline ride the heartbeat as
+            // the backlog, and only then flip their `reported` flags.
+            &backlog
+                .iter()
+                .map(|row| row.verdict.clone())
+                .collect::<Vec<_>>(),
             &self.hub_compat,
         )
         .map_err(|e| format!("heartbeat failed: {e}"))?;
-        // NET-DIAG-2: the hub was actually reachable, so the whole offline
-        // ledger backlog is observably deliverable — flip the `reported`
-        // flags. ("等有网的时候汇报" is honest: pending stays pending until a
-        // heartbeat really succeeded.) Failures only log.
-        if let Ok(journal) = meshlet_netjournal::NetJournal::open_in(&self.state_dir) {
-            if let Err(error) = journal.mark_all_reported() {
+        // NET-DIAG-2/4: the hub was actually reachable, so every row up to the
+        // newest one this heartbeat carried (the backlog slice + the current
+        // verdict) is observably delivered — flip exactly those `reported`
+        // flags. A backlog beyond the cap keeps its tail pending (honest:
+        // "pending" stays until it really rode a heartbeat). Failures only log.
+        if let (Some(journal), Some(through)) = (&journal, report_through) {
+            if let Err(error) = journal.mark_reported_through(through) {
                 tracing::debug!(%error, "netcheck ledger mark-reported failed");
             }
         }

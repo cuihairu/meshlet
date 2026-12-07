@@ -185,6 +185,58 @@ impl NetJournal {
             .map_err(|e| LedgerError(format!("mark reported: {e}")))
     }
 
+    /// NET-DIAG-4: the oldest `limit` rows still pending delivery (ASC, so a
+    /// backlog upload drains in collection order and the caller can mark
+    /// exactly the rows it sent via [`Self::mark_reported_through`]).
+    pub fn pending_rows(&self, limit: usize) -> Result<Vec<JournalRow>, LedgerError> {
+        let mut stmt = self.conn
+            .prepare(
+                "SELECT id, collected_at, overall, score, reported, report_json
+                 FROM netcheck_runs WHERE reported = 0 ORDER BY id ASC LIMIT ?",
+            )
+            .map_err(|e| LedgerError(format!("query pending: {e}")))?;
+        let raw: Vec<(i64, String, String, i64, i64, String)> = stmt
+            .query_map(params![limit as i64], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            })
+            .map_err(|e| LedgerError(format!("query pending: {e}")))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| LedgerError(format!("read row: {e}")))?;
+        raw.into_iter()
+            .map(|(id, collected_at, overall, score, reported, json)| {
+                let verdict: NetCheckVerdict = serde_json::from_str(&json)
+                    .map_err(|e| LedgerError(format!("decode verdict: {e}")))?;
+                Ok(JournalRow {
+                    id,
+                    collected_at,
+                    overall,
+                    score: score as u8,
+                    reported: reported != 0,
+                    verdict,
+                })
+            })
+            .collect()
+    }
+
+    /// NET-DIAG-4: flip `reported` only for rows that were actually carried by
+    /// a successful heartbeat (ids `<= max_id`; a backlog capped below the
+    /// true backlog keeps the unsent tail pending). Returns rows flipped.
+    pub fn mark_reported_through(&self, max_id: i64) -> Result<usize, LedgerError> {
+        self.conn
+            .execute(
+                "UPDATE netcheck_runs SET reported = 1 WHERE reported = 0 AND id <= ?",
+                params![max_id],
+            )
+            .map_err(|e| LedgerError(format!("mark reported: {e}")))
+    }
+
     /// Rows still pending their first delivery observation.
     pub fn pending_count(&self) -> Result<usize, LedgerError> {
         self.conn
@@ -388,6 +440,35 @@ mod tests {
         assert_eq!(journal.mark_all_reported().unwrap(), 2);
         assert_eq!(journal.pending_count().unwrap(), 0);
         assert_eq!(journal.mark_all_reported().unwrap(), 0, "idempotent");
+    }
+
+    /// NET-DIAG-4: the pending backlog drains in collection order and only
+    /// rows that were actually carried by a successful heartbeat get marked.
+    #[test]
+    fn pending_rows_drain_in_order_and_mark_through_is_exact() {
+        let dir = tmp_dir("pending-through");
+        let journal = NetJournal::open_in(&dir).unwrap();
+        journal
+            .append(&verdict(Overall::Down, 10, &["gateway-unreachable"], "2026-12-07T01:00:00Z"))
+            .unwrap();
+        journal
+            .append(&verdict(Overall::Degraded, 60, &["tunnel-overload"], "2026-12-07T01:05:00Z"))
+            .unwrap();
+        journal
+            .append(&verdict(Overall::Down, 10, &["dns-failure"], "2026-12-07T01:10:00Z"))
+            .unwrap();
+        let pending = journal.pending_rows(10).unwrap();
+        assert_eq!(pending.len(), 3);
+        assert!(pending.windows(2).all(|w| w[0].id < w[1].id), "ASC order");
+        // A capped upload (first two rows only) leaves the tail pending.
+        let max_id = pending[1].id;
+        assert_eq!(journal.mark_reported_through(max_id).unwrap(), 2);
+        let rest = journal.pending_rows(10).unwrap();
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].id, pending[2].id, "only the unsent tail stays pending");
+        assert_eq!(journal.mark_reported_through(max_id).unwrap(), 0, "idempotent");
+        // The newest row keeps its verdict content through the roundtrip.
+        assert_eq!(rest[0].verdict.findings[0].id, "dns-failure");
     }
 
     #[test]

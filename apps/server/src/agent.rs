@@ -292,6 +292,15 @@ pub struct HeartbeatRequest {
     /// to the other nodes of the network in the heartbeat response.
     #[serde(default)]
     pub agent_version: Option<String>,
+    /// NET-DIAG-4: the agent's offline netcheck ledger backlog (verdicts that
+    /// accumulated while the machine could not reach the hub, oldest first).
+    /// Each row is appended to the aggregation ledger with its ORIGINAL
+    /// collection time, so the cross-device fault statistics see the outage
+    /// window, not just the recovery heartbeat. Absent = a legacy agent that
+    /// never records offline (or a hub older than the field, which strict
+    /// deserialization rejects and the agent then stops sending).
+    #[serde(default)]
+    pub netcheck_backlog: Vec<meshlet_network::NetCheckVerdict>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -405,8 +414,8 @@ pub async fn heartbeat_handler(
         // failure) is simply not appended — absence is not a fault, and the
         // ledger only records what the agent actually classified. Failure to
         // append must not break the heartbeat (the control plane keeps going).
-        if let Some(verdict) = req.diagnostics.as_ref().and_then(|d| d.netcheck.as_ref()) {
-            let findings: Vec<meshlet_operations::persist::NetCheckFindingRow> = verdict
+        let netcheck_finding_rows = |verdict: &meshlet_network::NetCheckVerdict| {
+            verdict
                 .findings
                 .iter()
                 .map(|f| meshlet_operations::persist::NetCheckFindingRow {
@@ -414,7 +423,35 @@ pub async fn heartbeat_handler(
                     severity: f.severity.as_str().to_string(),
                     title: f.title.clone(),
                 })
-                .collect();
+                .collect::<Vec<meshlet_operations::persist::NetCheckFindingRow>>()
+        };
+        if let Some(verdict) = req
+            .diagnostics
+            .as_ref()
+            .and_then(|d| d.netcheck.as_ref())
+        {
+            let findings = netcheck_finding_rows(verdict);
+            let _ = crate::persist::insert_netcheck_run(
+                state.auth.pool(),
+                &meshlet_operations::persist::NetCheckRunDraft {
+                    network_id: &network_id,
+                    device_id: &device_id.0,
+                    collected_at: verdict.collected_at.as_deref(),
+                    overall: verdict.overall.as_str(),
+                    score: verdict.score,
+                    findings: &findings,
+                    reported_at: &now,
+                },
+            )
+            .await;
+        }
+        // NET-DIAG-4: the offline backlog rides the first heartbeat that got
+        // through — append every row with its original collection time so the
+        // aggregation timeline shows the outage window. Capped server-side
+        // (a flood guard; the honest agent caps itself lower). Same discipline:
+        // a failed append never breaks the heartbeat.
+        for verdict in req.netcheck_backlog.iter().take(200) {
+            let findings = netcheck_finding_rows(verdict);
             let _ = crate::persist::insert_netcheck_run(
                 state.auth.pool(),
                 &meshlet_operations::persist::NetCheckRunDraft {

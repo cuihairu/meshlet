@@ -208,9 +208,12 @@ pub struct HeartbeatReceipt {
 /// would fail with a 4xx. The first such rejection is retried once without the
 /// version field, and the hub is remembered as "older than this agent" for the
 /// rest of the process so later heartbeats go straight to the accepted shape.
+/// The same machinery covers the NET-DIAG-4 `netcheck_backlog` field (the
+/// offline ledger upload) independently of the version fields.
 #[derive(Debug, Default)]
 pub struct HubCompat {
     hub_lacks_versions: std::sync::atomic::AtomicBool,
+    hub_lacks_backlog: std::sync::atomic::AtomicBool,
 }
 
 impl HubCompat {
@@ -219,14 +222,25 @@ impl HubCompat {
             .hub_lacks_versions
             .load(std::sync::atomic::Ordering::Relaxed)
     }
+
+    fn backlog_accepted(&self) -> bool {
+        !self
+            .hub_lacks_backlog
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
-/// Whether an error is a hub rejecting the `agent_version` field itself (a
-/// strict request type meeting a field it does not know), as opposed to
-/// transport, authentication or availability failures - or a 4xx about some
-/// other field - that must keep their own meaning.
+/// Whether an error is a hub rejecting a specific heartbeat field (a strict
+/// request type meeting a field it does not know), as opposed to transport,
+/// authentication or availability failures - or a 4xx about some other field -
+/// that must keep their own meaning.
+fn is_field_rejected(error: &str, field: &str) -> bool {
+    error.contains("server returned 4") && error.contains(field)
+}
+
+/// Whether an error is a hub rejecting the `agent_version` field itself.
 fn is_body_rejected(error: &str) -> bool {
-    error.contains("server returned 4") && error.contains("agent_version")
+    is_field_rejected(error, "agent_version")
 }
 
 /// Heartbeat report: returns the hub's receipt (its build version + the other
@@ -243,14 +257,19 @@ pub fn heartbeat(
     direct_links: Vec<meshlet_domain::DirectLinkStatus>,
     diagnostics: Option<meshlet_network::NetworkDiagnostics>,
     hostname: Option<String>,
+    // NET-DIAG-4: the offline netcheck ledger backlog (oldest first). Rows
+    // already delivered are never in it again — the agent only passes what the
+    // local journal still marks pending. Empty = omit the field entirely, so
+    // an older hub never even sees it.
+    netcheck_backlog: &[meshlet_network::NetCheckVerdict],
     compat: &HubCompat,
 ) -> Result<HeartbeatReceipt, String> {
-    let send = |agent_version: Option<&str>| {
+    let send = |agent_version: Option<&str>, with_backlog: bool| {
         let url = format!(
             "{}/api/v1/agent/heartbeat",
             server_url.trim_end_matches('/')
         );
-        let payload = serde_json::json!({
+        let mut payload = serde_json::json!({
             "last_handshake_at": last_handshake_at,
             "dataplane": dataplane,
             "direct": direct,
@@ -258,27 +277,44 @@ pub fn heartbeat(
             "diagnostics": diagnostics,
             "hostname": hostname,
             "agent_version": agent_version,
-        })
-        .to_string();
+        });
+        if with_backlog && !netcheck_backlog.is_empty() {
+            payload["netcheck_backlog"] = serde_json::to_value(netcheck_backlog)
+                .map_err(|e| format!("encode netcheck backlog: {e}"))?;
+        }
         let req = http_agent()
             .post(&url)
             .set("authorization", &format!("Bearer {token}"))
             .set("content-type", "application/json")
-            .send(payload.as_bytes());
+            .send(payload.to_string().as_bytes());
         read(req)
     };
-    let body = if compat.version_fields_accepted() {
-        match send(Some(meshlet_domain::build_version())) {
-            Err(error) if is_body_rejected(&error) => {
+    let with_backlog = compat.backlog_accepted() && !netcheck_backlog.is_empty();
+    // Backward-compatible send loop: a hub older than this agent may lack the
+    // version fields, the backlog field, or both — each rejection of a known-
+    // new field is remembered and retried once without it (a hub that answers
+    // with a 4xx about something else, transport or auth failures keep their
+    // own meaning and are returned as-is).
+    let mut agent_version = compat
+        .version_fields_accepted()
+        .then(meshlet_domain::build_version);
+    let mut with_backlog = with_backlog;
+    let body = loop {
+        match send(agent_version, with_backlog) {
+            Err(error) if with_backlog && is_field_rejected(&error, "netcheck_backlog") => {
+                compat
+                    .hub_lacks_backlog
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                with_backlog = false;
+            }
+            Err(error) if agent_version.is_some() && is_body_rejected(&error) => {
                 compat
                     .hub_lacks_versions
                     .store(true, std::sync::atomic::Ordering::Relaxed);
-                send(None)?
+                agent_version = None;
             }
-            result => result?,
+            result => break result?,
         }
-    } else {
-        send(None)?
     };
     // A receipt without the version fields is still a valid receipt: default-filling keeps a
     // heartbeat to an older hub successful rather than turning it into an error.
@@ -403,6 +439,23 @@ mod tests {
             "server returned 503: dataplane not enabled"
         ));
         assert!(!is_body_rejected("transport failure: connection refused"));
+    }
+
+    /// NET-DIAG-4: the backlog upload rides the same compat machinery — only a
+    /// 4xx that names the field itself disables it, everything else keeps its
+    /// own meaning.
+    #[test]
+    fn only_a_rejection_of_the_backlog_field_disables_the_backlog() {
+        assert!(is_field_rejected(
+            "server returned 422: unknown field `netcheck_backlog`, expected one of `hostname`",
+            "netcheck_backlog"
+        ));
+        assert!(!is_field_rejected("server returned 400: bad timestamp", "netcheck_backlog"));
+        assert!(!is_field_rejected("server returned 401: unauthorized", "netcheck_backlog"));
+        assert!(!is_field_rejected(
+            "transport failure: connection refused",
+            "netcheck_backlog"
+        ));
     }
 
     #[test]

@@ -239,6 +239,10 @@ pub struct Agent {
     /// a healthy contact; while set, the last-good restore — a restart from
     /// local state — is withheld.
     auth_voided: bool,
+    /// NET-DIAG-4: last time the offline auto-netcheck ran (a control-plane
+    /// break triggered the full probe pipeline); throttled by
+    /// [`crate::agent::heartbeat::OFFLINE_NETCHECK_MIN_INTERVAL`].
+    last_offline_netcheck: std::cell::Cell<Option<std::time::Instant>>,
     /// NET-STAB-06: the last route/NIC-change wake from the net watcher
     /// (`None` = none since boot). Diagnostic context for the path health
     /// arbitration — an underlay change explains *why* a path went quiet; it
@@ -566,6 +570,7 @@ impl Agent {
             endpoint_ledger,
             autonomy: std::cell::RefCell::new(meshlet_domain::AutonomyLedger::new()),
             auth_voided: false,
+            last_offline_netcheck: std::cell::Cell::new(None),
             last_net_wake: None,
             task_runtime: crate::tasks::TaskRuntime::start(
                 server_url,
@@ -799,6 +804,14 @@ impl Agent {
             Err(e) => {
                 self.slo.note_plan_fetch(false);
                 self.note_control_plane_contact(&e);
+                // NET-DIAG-4: the hub is unreachable at the transport layer —
+                // find out which network layer actually broke (local link /
+                // upstream egress / resolver) and record the verdict in the
+                // local ledger for the recovery backlog. Throttled internally;
+                // status errors (the server answered) skip the probing.
+                if matches!(e, server::PlanFetchError::Transport(_)) {
+                    self.run_offline_netcheck("plan-fetch-transport");
+                }
                 return Err(e.message());
             }
         };
@@ -835,6 +848,12 @@ impl Agent {
         let decision = result?;
         let control_ok = self.report_heartbeat(Some(&plan));
         self.slo.note_heartbeat(control_ok);
+        // NET-DIAG-4: the plan came through but the heartbeat did not land —
+        // the link degraded between the two calls (or the hub died mid-round).
+        // Auto-recheck the network layers and record the verdict locally.
+        if !control_ok {
+            self.run_offline_netcheck("heartbeat-not-delivered");
+        }
         // §12: probe direct only after the heartbeat (which carries this
         // machine's direct candidates) — the server sees our endpoints first, so
         // by the next round's candidate pull the data is already in place; a

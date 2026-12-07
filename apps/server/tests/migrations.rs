@@ -398,6 +398,10 @@ async fn migrations_are_idempotent_across_reopens() {
         "{tables:?}"
     );
     assert!(
+        tables.contains(&"netcheck_runs".to_string()),
+        "{tables:?}"
+    );
+    assert!(
         tables.contains(&"bootstrap_tokens".to_string()),
         "{tables:?}"
     );
