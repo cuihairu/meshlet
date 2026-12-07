@@ -149,6 +149,28 @@ pub fn parse_interface_ipv4_json(value: serde_json::Value) -> Option<String> {
     })
 }
 
+/// The pinned-probe source lookup script: enumerate every IPv4 address and
+/// pick the first row whose `InterfaceAlias` **equals** the interface name.
+/// `-eq` is plain string equality, so bracketed aliases (`ZeroTier One
+/// [db64858f…]`) match literally — `Get-NetIPAddress -InterfaceAlias
+/// '<alias>'` would instead read the alias as a wildcard pattern and match
+/// nothing, silently degrading the probe to probeless (the same trap that
+/// moved the diagnostics collector onto `InterfaceIndex`). Matching by
+/// equality keeps this read free of any outlet-structure change (no
+/// interface index threaded through [`WindowsEgressOutlet`]). Single-quote
+/// escaping keeps an alias containing a quote from breaking out of the
+/// PowerShell string literal.
+fn interface_ipv4_script(interface: &str) -> String {
+    let alias = interface.replace('\'', "''");
+    format!(
+        "Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | \
+         Where-Object {{ $_.InterfaceAlias -eq '{alias}' }} | \
+         Select-Object -First 1 | \
+         ForEach-Object {{ [PSCustomObject]@{{ ip_address=$_.IPAddress }} }} | \
+         ConvertTo-Json -Compress"
+    )
+}
+
 /// Parse the `Get-NetAdapter` JSON into `(interface, physical media)` rows.
 pub fn parse_adapter_media_json(value: serde_json::Value) -> Vec<(String, String)> {
     let rows: Vec<serde_json::Value> = match value {
@@ -529,12 +551,7 @@ impl super::backend::WindowsNetworkBackend {
     /// when the interface has none (no pinned probe is possible — the manager
     /// treats the outlet as probeless evidence, never as healthy).
     pub fn interface_ipv4_sync(&self, interface: &str) -> Option<String> {
-        // Single-quote escaping keeps an interface alias containing a quote
-        // from breaking out of the PowerShell string literal.
-        let alias = interface.replace('\'', "''");
-        let value = super::diagnostics::powershell_json(&format!(
-            "Get-NetIPAddress -InterfaceAlias '{alias}' -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1 | ForEach-Object {{ [PSCustomObject]@{{ ip_address=$_.IPAddress }} }} | ConvertTo-Json -Compress"
-        ))?;
+        let value = super::diagnostics::powershell_json(&interface_ipv4_script(interface))?;
         parse_interface_ipv4_json(value)
     }
 
@@ -947,5 +964,20 @@ mod tests {
             Some("192.168.88.20".to_string())
         );
         assert_eq!(parse_interface_ipv4_json(serde_json::json!(null)), None);
+    }
+
+    #[test]
+    fn interface_ipv4_script_matches_alias_exactly_not_as_wildcard() {
+        // A bracketed alias is a wildcard character class for `-InterfaceAlias`,
+        // so the script must compare by equality and carry the alias verbatim.
+        let script = interface_ipv4_script("ZeroTier One [db64858fedb29f06]");
+        assert!(
+            script.contains("-eq 'ZeroTier One [db64858fedb29f06]'"),
+            "{script}"
+        );
+        assert!(!script.contains("-InterfaceAlias"), "{script}");
+        // A quote in the alias cannot break out of the PowerShell literal.
+        let quoted = interface_ipv4_script("it's");
+        assert!(quoted.contains("-eq 'it''s'"), "{quoted}");
     }
 }
