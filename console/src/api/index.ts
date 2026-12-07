@@ -114,6 +114,45 @@ export interface WgPeerDiagnostic {
   tx_bytes: number;
 }
 
+/** Severity of one netcheck finding (snake_case over the wire). */
+export type NetCheckSeverity = 'info' | 'warn' | 'fault';
+
+/** Overall netcheck verdict (snake_case over the wire). */
+export type NetCheckOverall = 'healthy' | 'degraded' | 'down' | 'unknown';
+
+/** One named root-cause finding with its targeted fix (NET-DIAG-2). */
+export interface NetCheckFinding {
+  /** Stable identifier (the ledger aggregates by it). */
+  id: string;
+  severity: NetCheckSeverity;
+  /** One-line verdict. */
+  title: string;
+  /** Why this leads to instability / breakage. */
+  cause: string;
+  /** The targeted fix for this exact situation. */
+  remediation: string;
+}
+
+/** Connectivity probe readings; every field null = not probed (no guessing). */
+export interface NetCheckProbes {
+  gateway: string | null;
+  gateway_ok: boolean | null;
+  public_target: string | null;
+  public_ok: boolean | null;
+  dns_target: string | null;
+  dns_ok: boolean | null;
+}
+
+/** The verdict of one netcheck run (NET-DIAG-2), attached to a snapshot. */
+export interface NetCheckVerdict {
+  collected_at: string | null;
+  overall: NetCheckOverall;
+  score: number;
+  findings: NetCheckFinding[];
+  /** null = probes did not run on this pass (agent heartbeat path). */
+  probes: NetCheckProbes | null;
+}
+
 /** R-DIAG network diagnostics: three snapshots the agent reports each heartbeat. */
 export interface NetworkDiagnostics {
   /** Agent-local ISO-8601 collection time; null = incomplete collection. */
@@ -122,6 +161,8 @@ export interface NetworkDiagnostics {
   route_table: string[];
   interfaces: InterfaceDiagnostic[];
   wg: WgPeerDiagnostic[];
+  /** NET-DIAG-2 fault-location verdict; null = older snapshot without it. */
+  netcheck: NetCheckVerdict | null;
 }
 
 export interface Device {

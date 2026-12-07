@@ -3,6 +3,7 @@ import { api } from '../../api';
 import type { Device } from '../../api';
 import { useLanguage } from '../../i18n/language-context';
 import { formatBytes, formatTime } from '../../lib/format';
+import { NetCheckBlock } from './NetCheckBlock';
 
 /** R-DIAG: the network-snapshot block on the diagnostics page — for every device
  *  that reported one, the route table / interface list / wg-mlt readings from its
@@ -53,6 +54,11 @@ export function NetworkSnapshotBlock({ networkId }: { networkId: string }) {
                     .join(' · ')}
                 </p>
               ) : null}
+
+              {/* NET-DIAG-2: the fault-location verdict (overall + score + named
+                  findings with cause and remediation), rendered above the raw
+                  snapshots so the diagnosis is the first thing an operator sees. */}
+              {snap.netcheck ? <NetCheckBlock verdict={snap.netcheck} /> : null}
 
               <h4>{t('diagnostics.snapshotsRoutes')}</h4>
               {snap.route_table.length === 0 ? (

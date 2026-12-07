@@ -141,6 +141,7 @@ describe('NetworkSnapshotBlock', () => {
         tx_bytes: 128,
       },
     ],
+    netcheck: null,
   };
 
   it('renders routes, interfaces and wg readings for a device that reported', async () => {
