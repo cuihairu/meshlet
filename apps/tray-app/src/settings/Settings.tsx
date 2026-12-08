@@ -4,7 +4,39 @@ import { invoke } from '../shared/tauri';
 
 type Zone = 'conn' | 'direct' | 'diag' | 'cmd' | 'gen';
 type Tier = 'online' | 'degraded' | 'error' | 'offline';
-type Json = Record<string, any>;
+type Json = {
+  [key: string]: unknown;
+  name?: string;
+  endpoint?: string;
+  allowed_ips?: string;
+  public_key?: string;
+  connected?: boolean;
+  rx_bytes?: number;
+  tx_bytes?: number;
+  last_handshake?: number | string | null;
+  last_handshake_at?: number | string | null;
+  device_id?: string;
+  virtual_ipv4?: string;
+  mode?: string;
+  rtt_ms?: number | null;
+  rtt_source?: string;
+  ipv4?: string;
+  prefix?: number;
+  state?: string;
+  mtu?: number;
+  interfaces?: Json[];
+  route_table?: string[];
+  wg?: Json[];
+  server_version?: string;
+  latest_version?: string;
+  self_version?: string;
+  self_name?: string;
+  server_outdated?: boolean;
+  self_outdated?: boolean;
+  agent_version?: string;
+  outdated?: boolean;
+  peers?: Json[];
+};
 type Message = { text: string; error?: boolean } | null;
 
 const t = dictionary({
@@ -119,20 +151,39 @@ export function Settings() {
   }, [animations, lang]);
   useEffect(() => {
     let active = true;
+    let timer = 0;
     const started = Date.now();
     const poll = () => {
       const ready = Boolean((window as Window & { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__?.invoke);
       if (ready) {
-        if (active) { setIpcReady(true); void refresh(); void loadConfig(); void loadDiag(); void loadDirect(); void loadCommands(); void invoke('exit_guard_status').then(setGuardSet).catch(() => setGuardSet(false)); }
+        if (active) {
+          setIpcReady(true);
+          void refresh();
+          void loadConfig();
+          void loadDiag();
+          void loadDirect();
+          void loadCommands();
+          void invoke('exit_guard_status').then(setGuardSet).catch(() => setGuardSet(false));
+        }
         return;
       }
-      if (Date.now() - started >= 5000) { if (active) { setIpcReady(false); setReadError(text.ipcMissing); } return; }
-      window.setTimeout(poll, 50);
+      if (Date.now() - started >= 5000) {
+        if (active) { setIpcReady(false); setReadError(text.ipcMissing); }
+        return;
+      }
+      timer = window.setTimeout(poll, 50);
     };
     poll();
-    const timer = window.setInterval(() => { void refresh(); if (zone === 'diag') void loadDiag(); }, 5000);
-    return () => { active = false; window.clearInterval(timer); };
-  }, [refresh, loadConfig, loadDiag, loadDirect, loadCommands, text.ipcMissing, zone]);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [refresh, loadConfig, loadDiag, loadDirect, loadCommands, text.ipcMissing]);
+  useEffect(() => {
+    if (!ipcReady) return;
+    const timer = window.setInterval(() => {
+      void refresh();
+      if (zone === 'diag') void loadDiag();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [ipcReady, refresh, loadDiag, zone]);
   useEffect(() => {
     const w = window as Window & { __gotoZone?: (value: string) => void };
     w.__gotoZone = (value) => {
