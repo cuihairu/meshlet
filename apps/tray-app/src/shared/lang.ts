@@ -12,9 +12,17 @@ export function currentLang(): Lang {
  * other language must provide exactly the same keys (a missing or extra key
  * is a compile error).
  */
-export function dictionary<T extends Record<string, string>>(tables: {
+type Localized<T> = {
+  [K in keyof T]: T[K] extends (...args: infer A) => infer R
+    ? (...args: A) => R
+    : T[K] extends object
+      ? Localized<T[K]>
+      : string;
+};
+
+export function dictionary<const T extends Record<string, unknown>>(tables: {
   en: T;
-  zh: { [K in keyof T]: string };
+  zh: Localized<T>;
 }): (lang: Lang) => T {
   return (lang) => (lang === 'zh' ? (tables.zh as T) : tables.en);
 }

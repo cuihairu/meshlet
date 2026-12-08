@@ -17,6 +17,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         'exit-guard': resolve(import.meta.dirname, 'exit-guard.html'),
+        popup: resolve(import.meta.dirname, 'popup.html'),
       },
     },
   },

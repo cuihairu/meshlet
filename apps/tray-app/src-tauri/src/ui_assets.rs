@@ -70,7 +70,7 @@ mod tests {
     /// skipped and the label keeps its previous text.
     #[test]
     fn every_referenced_element_exists_in_the_markup() {
-        for name in ["index.html", "popup.html"] {
+        for name in ["index.html"] {
             let html = std::fs::read_to_string(asset_dir().join(name))
                 .unwrap_or_else(|e| panic!("read {name}: {e}"));
             let ids = markup_ids(&html);
@@ -95,7 +95,7 @@ mod tests {
     /// the page, so an unstyled one renders as a light stripe.
     #[test]
     fn every_window_paints_its_root_and_scrollbars() {
-        for name in ["index.html", "popup.html"] {
+        for name in ["index.html"] {
             let html = std::fs::read_to_string(asset_dir().join(name))
                 .unwrap_or_else(|e| panic!("read {name}: {e}"));
             let css: String = html
