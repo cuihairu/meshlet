@@ -253,7 +253,7 @@ where
     E: Executor<'e, Database = sqlx::Sqlite> + 'e,
 {
     // Callers use fixed schema table names, never user input.
-    let n: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+    let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
         .fetch_one(pool)
         .await?;
     Ok(usize::try_from(n).unwrap_or(0))

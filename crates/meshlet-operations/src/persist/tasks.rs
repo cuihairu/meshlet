@@ -493,10 +493,11 @@ pub async fn load(
     // Bootstrap tokens and registration requests each keep one sequence
     // (`bt-N` / `dev-reg-N`; the prefixes do not collide).
     for key in ["bootstrap_seq", "registration_seq"] {
-        let value: Option<String> =
-            sqlx::query_scalar(&format!("SELECT value FROM mesh_meta WHERE key = '{key}'"))
-                .fetch_optional(pool)
-                .await?;
+        let value: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT value FROM mesh_meta WHERE key = '{key}'"
+        )))
+        .fetch_optional(pool)
+        .await?;
         if let Some(v) = value {
             let seq: u64 = v
                 .parse()

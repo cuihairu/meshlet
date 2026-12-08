@@ -254,10 +254,12 @@ pub async fn commit_delete(
         "unexpected publish table {table}"
     );
     let mut tx = pool.begin().await?;
-    sqlx::query(&format!("DELETE FROM {table} WHERE id = ?"))
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DELETE FROM {table} WHERE id = ?"
+    )))
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     save_seq_tx(&mut tx, "publish_seq", publish_seq).await?;
     insert_revision_tx(&mut tx, revision).await?;
     insert_audit_tx(&mut tx, audit).await?;

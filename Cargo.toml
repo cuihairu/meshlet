@@ -46,7 +46,7 @@ hmac = "0.12"
 data-encoding = "2"
 rand = "0.9"
 chrono = "0.4"
-sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio", "macros", "migrate"] }
+sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio", "macros", "migrate"] }
 argon2 = "0.5"
 ureq = "2"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
