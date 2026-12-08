@@ -19,6 +19,7 @@ export interface Commands {
   get_versions: { args: undefined; result: Record<string, unknown> };
   get_commands: { args: undefined; result: { name: string; group: string; args?: string[]; summary: string }[] };
   get_diag: { args: undefined; result: Record<string, unknown> };
+  get_autostart: { args: undefined; result: boolean };
   set_autostart: { args: { enabled: boolean }; result: void };
   open_log_dir: { args: undefined; result: void };
   take_pending_goto: { args: undefined; result: string | null };

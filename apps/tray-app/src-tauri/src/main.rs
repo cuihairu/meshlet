@@ -31,6 +31,7 @@ fn main() {
             commands::get_versions,
             commands::get_commands,
             commands::get_diag,
+            commands::get_autostart,
             commands::set_autostart,
             commands::open_log_dir,
             commands::set_tray_lang,

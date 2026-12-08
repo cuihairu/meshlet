@@ -102,7 +102,7 @@ export function Settings() {
   const [diagMessage, setDiagMessage] = useState<string>(text.diagLoading);
   const [readError, setReadError] = useState('');
   const [ipcReady, setIpcReady] = useState(false);
-  const [autostart, setAutostart] = useState(() => localStorage.getItem('meshlet-autostart') === 'on');
+  const [autostart, setAutostart] = useState(false);
   const [animations, setAnimations] = useState(localStorage.getItem('meshlet-anim') !== 'off');
   const [guardSet, setGuardSet] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
@@ -163,6 +163,7 @@ export function Settings() {
           void loadDiag();
           void loadDirect();
           void loadCommands();
+          void invoke('get_autostart').then(setAutostart).catch(() => setAutostart(false));
           void invoke('exit_guard_status').then(setGuardSet).catch(() => setGuardSet(false));
         }
         return;
@@ -198,10 +199,10 @@ export function Settings() {
     catch (error) { notify({ text: `${text.saveFailed}${String(error)}`, error: true }); }
   };
   const changeAutostart = async (enabled: boolean) => {
+    const previous = autostart;
     setAutostart(enabled);
-    localStorage.setItem('meshlet-autostart', enabled ? 'on' : 'off');
     try { await invoke('set_autostart', { enabled }); notify({ text: `${text.autostart}: ${enabled ? 'on' : 'off'}` }); }
-    catch (error) { setAutostart(!enabled); notify({ text: `${text.autostartFailed}${String(error)}`, error: true }); }
+    catch (error) { setAutostart(previous); notify({ text: `${text.autostartFailed}${String(error)}`, error: true }); }
   };
   const changeLang = async (value: Lang) => {
     localStorage.setItem('meshlet-lang', value); try { await invoke('set_tray_lang', { lang: value }); } catch { /* UI still reloads in requested language */ } location.reload();

@@ -245,6 +245,11 @@ pub(crate) async fn get_diag() -> Result<meshlet_network::NetworkDiagnostics, St
 }
 
 #[tauri::command]
+pub(crate) fn get_autostart() -> Result<bool, String> {
+    get_autostart_impl()
+}
+
+#[tauri::command]
 pub(crate) fn set_autostart(enabled: bool) -> Result<(), String> {
     set_autostart_impl(enabled)
 }
@@ -257,6 +262,55 @@ const AUTOSTART_VALUE: &str = "meshlet";
 /// `reg.exe` child-process approach failed under a restricted token (`os error
 /// 5`) even though writing HKCU Run needs no elevation; calling the API
 /// directly removes that dependency and keeps the settings toggle working.
+#[cfg(windows)]
+fn get_autostart_registry() -> Result<bool, String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
+        REG_SZ,
+    };
+
+    fn wide(value: &str) -> Vec<u16> {
+        OsStr::new(value).encode_wide().chain(Some(0)).collect()
+    }
+
+    let subkey = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    unsafe {
+        let mut key: HKEY = std::ptr::null_mut();
+        let status = RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            wide(subkey).as_ptr(),
+            0,
+            KEY_QUERY_VALUE,
+            &mut key,
+        );
+        if status != ERROR_SUCCESS {
+            return Err(format!("open HKCU Run key: os error {status}"));
+        }
+
+        let mut value_type = 0;
+        let mut size = 0u32;
+        let status = RegQueryValueExW(
+            key,
+            wide(AUTOSTART_VALUE).as_ptr(),
+            std::ptr::null(),
+            &mut value_type,
+            std::ptr::null_mut(),
+            &mut size,
+        );
+        let _ = RegCloseKey(key);
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(false);
+        }
+        if status != ERROR_SUCCESS {
+            return Err(format!("query autostart value: os error {status}"));
+        }
+        Ok(value_type == REG_SZ && size > 0)
+    }
+}
+
 #[cfg(windows)]
 fn set_autostart_registry(enabled: bool) -> Result<(), String> {
     use std::ffi::OsStr;
@@ -322,6 +376,17 @@ fn set_autostart_registry(enabled: bool) -> Result<(), String> {
 
         let _ = RegCloseKey(key);
         result
+    }
+}
+
+fn get_autostart_impl() -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        get_autostart_registry()
+    }
+    #[cfg(not(windows))]
+    {
+        Err("autostart is only supported on Windows".into())
     }
 }
 
