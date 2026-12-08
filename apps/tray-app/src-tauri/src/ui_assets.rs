@@ -20,7 +20,9 @@ mod tests {
     const DYNAMIC_IDS: &[&str] = &["copyToast"];
 
     fn asset_dir() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("public")
     }
 
     /// `id="..."` occurrences in the markup.
@@ -85,24 +87,6 @@ mod tests {
         }
     }
 
-    /// The bundled copy must be the source file verbatim: Tauri serves
-    /// `dist/` (`frontendDist`), so an unsynced copy ships the old bug even
-    /// though the source was fixed.
-    #[test]
-    fn bundled_dist_matches_the_source_html() {
-        for name in ["index.html", "popup.html", "exit-guard.html"] {
-            let source = std::fs::read_to_string(asset_dir().join(name))
-                .unwrap_or_else(|e| panic!("read {name}: {e}"));
-            let bundled = std::fs::read_to_string(asset_dir().join("dist").join(name))
-                .unwrap_or_else(|e| panic!("read dist/{name}: {e}"));
-            assert_eq!(
-                source, bundled,
-                "dist/{name} is stale — copy {name} into dist/ before building (the \
-                 tray embeds dist/, not the source file)"
-            );
-        }
-    }
-
     /// Every window paints the `<html>` canvas: WebView2's default is opaque
     /// WHITE, so a page that only colours `<body>` shows a white rim wherever
     /// the body does not reach the window edge (and `exit-guard.html` did
@@ -111,7 +95,7 @@ mod tests {
     /// the page, so an unstyled one renders as a light stripe.
     #[test]
     fn every_window_paints_its_root_and_scrollbars() {
-        for name in ["index.html", "popup.html", "exit-guard.html"] {
+        for name in ["index.html", "popup.html"] {
             let html = std::fs::read_to_string(asset_dir().join(name))
                 .unwrap_or_else(|e| panic!("read {name}: {e}"));
             let css: String = html
@@ -137,5 +121,16 @@ mod tests {
                  stripe down the edge)"
             );
         }
+    }
+
+    /// React pages share src/shared/theme.css, so the same contract is
+    /// pinned there once instead of per page.
+    #[test]
+    fn shared_react_theme_paints_root_and_scrollbars() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/shared/theme.css");
+        let css = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read theme.css: {e}"));
+        assert!(css.contains("html {") && css.contains("background:"));
+        assert!(css.contains("color-scheme: dark"));
+        assert!(css.contains("::-webkit-scrollbar"));
     }
 }

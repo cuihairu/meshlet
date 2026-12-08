@@ -1,0 +1,12 @@
+/* Shared window chrome for every tray page. WebView2's default canvas is
+   opaque white and it does not derive scrollbar colours from color-scheme,
+   so each page must paint the root and style the scroller explicitly
+   (white-rim fixes 0a2df17 / 214afd4). Pages set --page-bg. */
+:root { color-scheme: dark; --page-bg: #101821; }
+html { background: var(--page-bg); height: 100%; }
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: var(--page-bg); min-height: 100%; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: var(--page-bg); }
+::-webkit-scrollbar-thumb { background: #33445a; border-radius: 5px; border: 2px solid var(--page-bg); }
+::-webkit-scrollbar-corner { background: var(--page-bg); }

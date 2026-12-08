@@ -26,6 +26,7 @@ rustc-ice-*.txt
 # Node / VitePress
 node_modules/
 console/dist/
+apps/tray-app/dist/
 docs/.vitepress/cache/
 docs/.vitepress/dist/
 docs/.vitepress/.temp/

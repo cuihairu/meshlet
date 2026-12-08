@@ -41,6 +41,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: apps/tray-app/src-tauri
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 12
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+      - name: Build tray frontend
+        working-directory: apps/tray-app
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run lint
+          pnpm run build
 
       # tauri-cli and the tauri crate are not released in lockstep: tauri 2.12.5 has no matching cli,
       # and the newest 2.x cli is 2.12.4 (same major, compatible with 2.x config).

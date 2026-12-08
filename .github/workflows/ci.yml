@@ -41,6 +41,19 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2.9.3
 
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 12
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+      - name: Build tray frontend
+        working-directory: apps/tray-app
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run lint
+          pnpm run build
+
       # 76ddfbc added apps/tray-app/src-tauri (Tauri v2, depends on glib/webkit) to
       # the workspace, so the ubuntu leg's clippy/test needs the GTK+WebKit system
       # libraries to compile (glib-sys resolves glib-2.0 via pkg-config; missing, the build script fails).
@@ -90,6 +103,18 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2.9.3
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 12
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+      - name: Build tray frontend
+        working-directory: apps/tray-app
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run lint
+          pnpm run build
 
       - name: Build installer payload
         timeout-minutes: 20

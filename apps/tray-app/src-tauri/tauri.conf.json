@@ -4,6 +4,9 @@
   "version": "0.1.0",
   "identifier": "site.cuihairu.meshlet.tray",
   "build": {
+    "beforeDevCommand": "pnpm --dir .. dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm --dir .. build",
     "frontendDist": "../dist"
   },
   "app": {

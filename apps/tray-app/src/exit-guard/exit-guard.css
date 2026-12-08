@@ -1,0 +1,16 @@
+:root { --page-bg: #1a1a2e; }
+body { font-family: "Segoe UI", system-ui, sans-serif; color: #e0e0e0; font-size: 14px; }
+.guard { padding: 18px 20px; }
+.hint { color: #80868c; margin-bottom: 10px; }
+.guard input {
+  width: 100%; padding: 8px 12px; background: #16213e; border: 1px solid #2a2a4a;
+  border-radius: 6px; color: #e0e0e0; font-size: 14px;
+}
+.guard input:focus { outline: none; border-color: #4e8fa6; }
+.actions { display: flex; gap: 10px; margin-top: 14px; }
+.btn { padding: 8px 20px; border: none; border-radius: 6px; font-size: 14px; cursor: pointer; }
+.btn-primary { background: #4e8fa6; color: #fff; }
+.btn-primary:hover { background: #5a9fb8; }
+.btn-secondary { background: #2a2a4a; color: #e0e0e0; }
+.btn-secondary:hover { background: #3a3a5a; }
+.err { color: #ef4444; font-size: 13px; margin-top: 10px; }
