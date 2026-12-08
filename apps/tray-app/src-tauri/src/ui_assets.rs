@@ -70,21 +70,23 @@ mod tests {
     /// skipped and the label keeps its previous text.
     #[test]
     fn every_referenced_element_exists_in_the_markup() {
-        for name in ["index.html"] {
-            let html = std::fs::read_to_string(asset_dir().join(name))
-                .unwrap_or_else(|e| panic!("read {name}: {e}"));
-            let ids = markup_ids(&html);
-            let refs = referenced_ids(&html);
-            let missing: Vec<&String> = refs
-                .iter()
-                .filter(|id| !ids.contains(*id) && !DYNAMIC_IDS.contains(&id.as_str()))
-                .collect();
-            assert!(
-                missing.is_empty(),
-                "{name} looks up elements that do not exist: {missing:?} \
-                 (a missing id aborts the script and kills the whole panel)"
-            );
-        }
+        // Only index.html still carries inline markup; popup.html moved to a
+        // React entry (src/popup) whose ids live in JSX, so there is nothing
+        // here to cross-check for it.
+        let [name] = ["index.html"];
+        let html = std::fs::read_to_string(asset_dir().join(name))
+            .unwrap_or_else(|e| panic!("read {name}: {e}"));
+        let ids = markup_ids(&html);
+        let refs = referenced_ids(&html);
+        let missing: Vec<&String> = refs
+            .iter()
+            .filter(|id| !ids.contains(*id) && !DYNAMIC_IDS.contains(&id.as_str()))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "{name} looks up elements that do not exist: {missing:?} \
+             (a missing id aborts the script and kills the whole panel)"
+        );
     }
 
     /// Every window paints the `<html>` canvas: WebView2's default is opaque
@@ -95,32 +97,33 @@ mod tests {
     /// the page, so an unstyled one renders as a light stripe.
     #[test]
     fn every_window_paints_its_root_and_scrollbars() {
-        for name in ["index.html"] {
-            let html = std::fs::read_to_string(asset_dir().join(name))
-                .unwrap_or_else(|e| panic!("read {name}: {e}"));
-            let css: String = html
-                .split("<style")
-                .filter_map(|chunk| chunk.split_once('>').map(|(_, rest)| rest))
-                .filter_map(|rest| rest.split("</style>").next())
-                .collect();
+        // The React entries (popup) inherit root/scrollbar theming from
+        // src/shared/theme.css, pinned by shared_react_theme_paints_root_and_scrollbars.
+        let [name] = ["index.html"];
+        let html = std::fs::read_to_string(asset_dir().join(name))
+            .unwrap_or_else(|e| panic!("read {name}: {e}"));
+        let css: String = html
+            .split("<style")
+            .filter_map(|chunk| chunk.split_once('>').map(|(_, rest)| rest))
+            .filter_map(|rest| rest.split("</style>").next())
+            .collect();
 
-            assert!(
-                css.contains("html {") && css.contains("background:"),
-                "{name}: <html> must carry an explicit background (the WebView2 \
+        assert!(
+            css.contains("html {") && css.contains("background:"),
+            "{name}: <html> must carry an explicit background (the WebView2 \
                  default canvas is white and shows as a rim)"
-            );
-            assert!(
-                css.contains("color-scheme: dark"),
-                "{name}: missing `color-scheme: dark` (native scrollbars/form \
+        );
+        assert!(
+            css.contains("color-scheme: dark"),
+            "{name}: missing `color-scheme: dark` (native scrollbars/form \
                  controls would stay light)"
-            );
-            assert!(
-                css.contains("::-webkit-scrollbar"),
-                "{name}: missing explicit scrollbar styling (WebView2 does not \
-                 inherit it from color-scheme; an unstyled scroller is a light \
-                 stripe down the edge)"
-            );
-        }
+        );
+        assert!(
+            css.contains("::-webkit-scrollbar"),
+            "{name}: missing explicit scrollbar styling (WebView2 does not \
+             inherit it from color-scheme; an unstyled scroller is a light \
+             stripe down the edge)"
+        );
     }
 
     /// React pages share src/shared/theme.css, so the same contract is
