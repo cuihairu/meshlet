@@ -73,12 +73,21 @@ export function Popup() {
   const [peers, setPeers] = useState<Peer[]>([]);
   const [ipcReady, setIpcReady] = useState(true);
 
-  const refresh = useCallback((next: Status) => {
-    setStatus(next);
-    void invoke('get_config').then(setConfig).catch(() => undefined);
-    void invoke('get_diag').then(setDiagnostics).catch(() => setDiagnostics({}));
-    void invoke('get_peers').then((value) => setPeers(value as Peer[])).catch(() => setPeers([]));
+  const refreshLive = useCallback(() => {
+    void invoke('get_peers').then(setPeers).catch(() => setPeers([]));
   }, []);
+  const refreshDiagnostics = useCallback(() => {
+    void invoke('get_diag').then(setDiagnostics).catch(() => setDiagnostics({}));
+  }, []);
+  const refreshStatus = useCallback((next: Status) => {
+    setStatus(next);
+    refreshLive();
+  }, [refreshLive]);
+  const loadInitialData = useCallback(() => {
+    void invoke('get_config').then(setConfig).catch(() => undefined);
+    refreshLive();
+    refreshDiagnostics();
+  }, [refreshDiagnostics, refreshLive]);
 
   useEffect(() => {
     let active = true;
@@ -88,7 +97,10 @@ export function Popup() {
       const internals = (window as Window & { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__;
       if (internals?.invoke) {
         void invoke('get_status').then((next) => {
-          if (active) refresh(next as Status);
+          if (active) {
+            refreshStatus(next as Status);
+            loadInitialData();
+          }
         }).catch(() => {
           if (active) setIpcReady(false);
         });
@@ -102,12 +114,17 @@ export function Popup() {
     };
     initialize();
     return () => { active = false; window.clearTimeout(timer); };
-  }, [refresh]);
+  }, [loadInitialData, refreshStatus]);
 
   useEffect(() => {
-    (window as Window & { __meshletRefresh?: (value: Status) => void }).__meshletRefresh = refresh;
+    (window as Window & { __meshletRefresh?: (value: Status) => void }).__meshletRefresh = refreshStatus;
     return () => { delete (window as Window & { __meshletRefresh?: (value: Status) => void }).__meshletRefresh; };
-  }, [refresh]);
+  }, [refreshStatus]);
+
+  useEffect(() => {
+    const timer = window.setInterval(refreshDiagnostics, 30000);
+    return () => window.clearInterval(timer);
+  }, [refreshDiagnostics]);
 
   const tier: Tier = ['online', 'degraded', 'error', 'offline'].includes(String(status.tier)) ? status.tier as Tier : tierOf(status.state);
   const online = peers.filter((peer) => peer.connected).length;
