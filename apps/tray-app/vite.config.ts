@@ -18,6 +18,7 @@ export default defineConfig({
       input: {
         'exit-guard': resolve(import.meta.dirname, 'exit-guard.html'),
         popup: resolve(import.meta.dirname, 'popup.html'),
+        index: resolve(import.meta.dirname, 'index.html'),
       },
     },
   },

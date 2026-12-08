@@ -1,0 +1,218 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { currentLang, dictionary, type Lang } from '../shared/lang';
+import { invoke } from '../shared/tauri';
+
+type Zone = 'conn' | 'direct' | 'diag' | 'cmd' | 'gen';
+type Tier = 'online' | 'degraded' | 'error' | 'offline';
+type Json = Record<string, any>;
+type Message = { text: string; error?: boolean } | null;
+
+const t = dictionary({
+  en: {
+    title: 'Meshlet Settings', tabs: { conn: 'Connection', direct: 'Direct', diag: 'Diagnostics', cmd: 'Commands', gen: 'General' },
+    tunnelState: 'Tunnel state', overlayIp: 'Overlay IP', serverVer: 'Server version', latestVer: 'Highest version', verTitle: 'Versions', hubCfg: 'Hub', server: 'Server URL', device: 'Device Name', hub: 'Hub Endpoint', save: 'Save', close: 'Close', saved: 'Saved. Restart agent to apply.', saveFailed: 'Save failed: ', peers: 'WireGuard peers', noPeers: 'No peers connected', lastHandshake: 'Last handshake', never: 'never',
+    directTitle: 'Direct peers', directCols: ['Name', 'VIP', 'Endpoint', 'Mode', 'RTT', 'Last handshake'], noDirect: 'No direct peers', directSummary: '{total} peers · {direct} direct · {pending} connecting', directHint: 'RTT and last handshake appear after a direct link is established; relayed peers have no direct handshake.', modeDirect: 'direct', modePending: 'connecting', modeRelay: 'via hub', rttMeasured: 'measured', rttProbeFailed: 'probe failed', rttUnprobed: 'not probed', rttHandshakeFresh: 'handshake fresh', rttNoPath: 'no direct path', handshakeHint: 'No handshake until a direct link is established', copyHint: 'Double-click to copy', copyFailed: 'Copy failed', copied: 'Copied',
+    verCols: ['Node', 'Version', 'State'], verServer: 'Server (hub)', verSelf: 'This device', verLatest: 'Up to date', verOutdated: 'Below the highest', verUnknown: 'Not reported', verSummary: '{outdated} below the highest version', verSummaryOk: 'The server and every node are on the highest version.', verNoData: 'No version information yet. It appears after the agent’s first heartbeat.', verHint: 'Red indicates a version below the highest. Nodes that do not report a version may be running an older agent.',
+    readFailed: 'Read failed: ', statusUnknown: 'Unknown', statusError: 'Cannot read status', ipcMissing: 'Tauri IPC unavailable', sourceSocket: 'agent socket', sourceFiles: 'local files', diagLoading: 'Collecting diagnostics...', diagFailed: 'Diagnostics failed: ', routes: 'Route table', ifaces: 'Interfaces', wg: 'WireGuard peers', diagCols: ['Interface', 'Address', 'State', 'MTU'], wgCols: ['Endpoint', 'AllowedIPs', 'Handshake', 'Traffic'], notCollected: '(not collected)', noPeersWg: '(no direct peers)',
+    autostart: 'Start with Windows', anim: 'Animations', lang: 'Language', logDir: 'Open log directory', logDirFailed: 'Open failed: ', autostartFailed: 'Autostart change failed: ', guardH2: 'Quit password', guard: 'Status', guardOn: 'On — password required to quit', guardOff: 'Not set', guardCurrent: 'Current password', guardNew: 'New password', guardSetBtn: 'Set password', guardChangeBtn: 'Change password', guardClearBtn: 'Remove password', guardMinLen: 'Password must be at least 4 characters', guardSetOk: 'Quit password set', guardChangeOk: 'Quit password changed', guardClearOk: 'Quit password removed', guardFailed: 'Operation failed: ', groupLabels: { connection: 'Connection management', diagnostics: 'Diagnostics', config: 'Configuration', service: 'Service control' }, copy: 'Copy',
+  },
+  zh: {
+    title: 'Meshlet 设置', tabs: { conn: '连接', direct: '直连', diag: '诊断', cmd: '命令', gen: '常规' },
+    tunnelState: '隧道状态', overlayIp: '本机 overlay IP', serverVer: '服务器版本', latestVer: '最高版本', verTitle: '版本', hubCfg: 'Hub 配置', server: '服务器地址', device: '设备名称', hub: 'Hub 端点', save: '保存', close: '关闭', saved: '已保存，重启 agent 后生效', saveFailed: '保存失败: ', peers: '直连节点', noPeers: '暂无直连节点', lastHandshake: '最近握手', never: '从未',
+    directTitle: '直连对端', directCols: ['名称', '虚拟 IP', '端点', '模式', 'RTT', '最近握手'], noDirect: '暂无直连对端', directSummary: '共 {total} 个对端 · {direct} 个直连 · {pending} 个建立中', directHint: 'RTT / 最近握手仅在直连建立后才有值；经 Hub 中继的对端没有直连握手。', modeDirect: '直连', modePending: '建立中', modeRelay: '经 Hub 中继', rttMeasured: '实测', rttProbeFailed: '探测失败', rttUnprobed: '未探测', rttHandshakeFresh: '握手新鲜', rttNoPath: '无直连路径', handshakeHint: '直连建立后才会产生握手', copyHint: '双击复制', copyFailed: '复制失败', copied: '已复制',
+    verCols: ['节点', '版本', '状态'], verServer: '服务器（Hub）', verSelf: '本机', verLatest: '已是最高', verOutdated: '低于最高版本', verUnknown: '未上报', verSummary: '{outdated} 个低于最高版本', verSummaryOk: '服务器和所有节点都是最高版本。', verNoData: '暂无版本信息，agent 首次心跳后出现。', verHint: '红色表示低于最高版本，建议优先升级。未上报版本的节点可能运行着较旧的 agent。',
+    readFailed: '读取失败: ', statusUnknown: '未知', statusError: '无法读取状态', ipcMissing: 'Tauri IPC 不可用', sourceSocket: 'agent socket', sourceFiles: '本地文件', diagLoading: '诊断采集中...', diagFailed: '诊断失败: ', routes: '路由表', ifaces: '接口清单', wg: 'WireGuard 对端', diagCols: ['接口', '地址', '状态', 'MTU'], wgCols: ['端点', 'AllowedIPs', '握手', '流量'], notCollected: '(未采集到)', noPeersWg: '(无直连对端)',
+    autostart: '开机自启', anim: '动效', lang: '语言', logDir: '打开日志目录', logDirFailed: '打开失败: ', autostartFailed: '自启设置失败: ', guardH2: '退出密码', guard: '状态', guardOn: '已开启（退出时需验证）', guardOff: '未设置', guardCurrent: '当前密码', guardNew: '新密码', guardSetBtn: '设置密码', guardChangeBtn: '修改密码', guardClearBtn: '清除密码', guardMinLen: '密码至少 4 位', guardSetOk: '退出密码已设置', guardChangeOk: '退出密码已修改', guardClearOk: '退出密码已清除', guardFailed: '操作失败: ', groupLabels: { connection: '连接管理', diagnostics: '诊断', config: '配置', service: '服务控制' }, copy: '复制',
+  },
+});
+
+type Texts = ReturnType<typeof t>;
+
+function tier(value: unknown): Tier {
+  const s = String(value ?? '').toLowerCase();
+  if (s.includes('tunnel only') || s.includes('tunnel_only') || s.includes('tunnel drift') || s.includes('tunnel_drift') || s.includes('degraded')) return 'degraded';
+  if (s.includes('error') || s.includes('failed')) return 'error';
+  if (s.includes('online') || ['connected', 'ready', 'up', 'ok'].includes(s)) return 'online';
+  return 'offline';
+}
+function bytes(value: unknown): string {
+  const n = Number(value) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1073741824) return `${(n / 1048576).toFixed(1)} MB`;
+  return `${(n / 1073741824).toFixed(2)} GB`;
+}
+function time(value: unknown, lang: Lang, t: Texts): string {
+  const epoch = Number(value) || 0;
+  if (epoch <= 0) return t.never;
+  const secs = Math.max(0, Math.floor(Date.now() / 1000) - epoch);
+  if (secs < 60) return lang === 'zh' ? `${secs} 秒前` : `${secs}s ago`;
+  if (secs < 3600) return lang === 'zh' ? `${Math.floor(secs / 60)} 分钟前` : `${Math.floor(secs / 60)}m ago`;
+  if (secs < 86400) return lang === 'zh' ? `${Math.floor(secs / 3600)} 小时前` : `${Math.floor(secs / 3600)}h ago`;
+  return new Date(epoch * 1000).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US');
+}
+function safe(value: unknown): string { return value == null ? '' : String(value); }
+function Icon({ children }: { children: React.ReactNode }) { return <svg viewBox="0 0 20 20" aria-hidden="true">{children}</svg>; }
+
+export function Settings() {
+  const lang = currentLang();
+  const text = useMemo(() => t(lang), [lang]);
+  const [zone, setZone] = useState<Zone>('conn');
+  const [status, setStatus] = useState<Json>({});
+  const [config, setConfig] = useState<Json>({ server_url: '', device_name: '', hub_endpoint: '' });
+  const [form, setForm] = useState({ serverUrl: '', deviceName: '', hubEndpoint: '' });
+  const [peers, setPeers] = useState<Json[]>([]);
+  const [direct, setDirect] = useState<Json[]>([]);
+  const [diag, setDiag] = useState<Json | null>(null);
+  const [versions, setVersions] = useState<Json | null>(null);
+  const [commands, setCommands] = useState<{ name: string; group: string; args?: string[]; summary: string }[]>([]);
+  const [message, setMessage] = useState<Message>(null);
+  const [diagMessage, setDiagMessage] = useState<string>(text.diagLoading);
+  const [readError, setReadError] = useState('');
+  const [ipcReady, setIpcReady] = useState(false);
+  const [autostart, setAutostart] = useState(() => localStorage.getItem('meshlet-autostart') === 'on');
+  const [animations, setAnimations] = useState(localStorage.getItem('meshlet-anim') !== 'off');
+  const [guardSet, setGuardSet] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [copyToast, setCopyToast] = useState('');
+
+  const notify = useCallback((next: Message) => {
+    setMessage(next);
+    window.setTimeout(() => setMessage(null), 3200);
+  }, []);
+  const refresh = useCallback(async () => {
+    try { setStatus(await invoke('get_status')); setReadError(''); } catch { setReadError(text.statusError); }
+    try { setPeers(await invoke('get_peers')); } catch (error) { setReadError(`${text.readFailed}${String(error)}`); }
+    try { setVersions(await invoke('get_versions')); } catch (error) { setReadError(`${text.readFailed}${String(error)}`); }
+  }, [text]);
+  const loadConfig = useCallback(async () => {
+    try {
+      const cfg = await invoke('get_config'); setConfig(cfg);
+      setForm({ serverUrl: cfg.server_url ?? '', deviceName: cfg.device_name ?? '', hubEndpoint: cfg.hub_endpoint ?? '' });
+    } catch { /* keep empty editable fields when config is unavailable */ }
+  }, []);
+  const loadDiag = useCallback(async () => {
+    setDiagMessage(text.diagLoading);
+    try { setDiag(await invoke('get_diag')); setDiagMessage(''); }
+    catch (error) { setDiag(null); setDiagMessage(`${text.diagFailed}${String(error)}`); }
+  }, [text]);
+  const loadDirect = useCallback(async () => {
+    try { setDirect(await invoke('get_direct_peers')); }
+    catch (error) { setReadError(`${text.readFailed}${String(error)}`); }
+  }, [text]);
+  const loadCommands = useCallback(async () => {
+    try { setCommands(await invoke('get_commands')); }
+    catch (error) { setReadError(`${text.readFailed}${String(error)}`); }
+  }, [text]);
+
+  const activate = useCallback((next: Zone, anchor?: string) => {
+    setZone(next);
+    if (next === 'direct') void loadDirect();
+    if (next === 'diag') void loadDiag();
+    if (anchor) window.setTimeout(() => document.getElementById(anchor)?.scrollIntoView({ block: 'start' }), 0);
+  }, [loadDiag, loadDirect]);
+
+  useEffect(() => {
+    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    document.body.classList.toggle('no-anim', !animations);
+  }, [animations, lang]);
+  useEffect(() => {
+    let active = true;
+    const started = Date.now();
+    const poll = () => {
+      const ready = Boolean((window as Window & { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__?.invoke);
+      if (ready) {
+        if (active) { setIpcReady(true); void refresh(); void loadConfig(); void loadDiag(); void loadDirect(); void loadCommands(); void invoke('exit_guard_status').then(setGuardSet).catch(() => setGuardSet(false)); }
+        return;
+      }
+      if (Date.now() - started >= 5000) { if (active) { setIpcReady(false); setReadError(text.ipcMissing); } return; }
+      window.setTimeout(poll, 50);
+    };
+    poll();
+    const timer = window.setInterval(() => { void refresh(); if (zone === 'diag') void loadDiag(); }, 5000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [refresh, loadConfig, loadDiag, loadDirect, loadCommands, text.ipcMissing, zone]);
+  useEffect(() => {
+    const w = window as Window & { __gotoZone?: (value: string) => void };
+    w.__gotoZone = (value) => {
+      const mapping: Record<string, [Zone, string?]> = { routes: ['diag', 'routes-anchor'], ifaces: ['diag', 'ifaces-anchor'], wg: ['diag', 'wg-anchor'], peers: ['conn', 'peers-anchor'], conn: ['conn'], direct: ['direct'], diag: ['diag'], cmd: ['cmd'], gen: ['gen'] };
+      const target = mapping[value]; if (target) activate(target[0], target[1]);
+    };
+    return () => { delete w.__gotoZone; };
+  }, [activate]);
+  useEffect(() => { if (!ipcReady) return; void invoke('take_pending_goto').then((value) => { if (value) (window as Window & { __gotoZone?: (value: string) => void }).__gotoZone?.(value); }).catch(() => undefined); }, [ipcReady]);
+  const save = async () => {
+    try { await invoke('save_config', form); setConfig({ ...config, server_url: form.serverUrl, device_name: form.deviceName, hub_endpoint: form.hubEndpoint }); notify({ text: text.saved }); }
+    catch (error) { notify({ text: `${text.saveFailed}${String(error)}`, error: true }); }
+  };
+  const changeAutostart = async (enabled: boolean) => {
+    setAutostart(enabled);
+    localStorage.setItem('meshlet-autostart', enabled ? 'on' : 'off');
+    try { await invoke('set_autostart', { enabled }); notify({ text: `${text.autostart}: ${enabled ? 'on' : 'off'}` }); }
+    catch (error) { setAutostart(!enabled); notify({ text: `${text.autostartFailed}${String(error)}`, error: true }); }
+  };
+  const changeLang = async (value: Lang) => {
+    localStorage.setItem('meshlet-lang', value); try { await invoke('set_tray_lang', { lang: value }); } catch { /* UI still reloads in requested language */ } location.reload();
+  };
+  const copy = async (value: unknown) => {
+    const str = safe(value); if (!str || str === '—') return;
+    try { await navigator.clipboard.writeText(str); setCopyToast(text.copied); }
+    catch { setCopyToast(text.copyFailed); }
+    window.setTimeout(() => setCopyToast(''), 1300);
+  };
+  const guardAction = async (clear: boolean) => {
+    if (!clear && newPassword.length < 4) { notify({ text: text.guardMinLen, error: true }); return; }
+    try {
+      if (clear) await invoke('clear_exit_guard', { current: guardSet ? currentPassword : null });
+      else await invoke('set_exit_guard', { current: guardSet ? currentPassword : null, new: newPassword });
+      setCurrentPassword(''); setNewPassword(''); setGuardSet(clear ? false : true);
+      notify({ text: clear ? text.guardClearOk : guardSet ? text.guardChangeOk : text.guardSetOk });
+    } catch (error) { notify({ text: `${text.guardFailed}${String(error)}`, error: true }); }
+  };
+
+  const statusTier = tier(status.tier ?? status.state);
+  const ifaceList: Json[] = diag?.interfaces ?? [];
+  const wgIfaces = ifaceList.filter((i) => /^(wg-meshlet|meshlet|wg-mlt)/i.test(String(i.name ?? '').trim()));
+  const wgIf = wgIfaces.find((i) => i.ipv4);
+  const tunnelUp = wgIfaces.some((i) => /^(up|connected)$/i.test(String(i.state ?? '').trim()));
+  const groups = useMemo(() => ['connection', 'diagnostics', 'config', 'service'].map((group) => ({ group, items: commands.filter((cmd) => cmd.group === group) })).filter((g) => g.items.length), [commands]);
+  const selfVersion = versions?.self_version;
+  const versionRows = selfVersion ? [{ name: versions?.server_version ? text.verServer : '', version: versions?.server_version, outdated: !!versions?.server_outdated }, { name: versions?.self_name ? `${text.verSelf} · ${versions.self_name}` : text.verSelf, version: selfVersion, outdated: !!versions?.self_outdated }, ...(versions?.peers ?? []).map((p: Json) => ({ name: p.name, version: p.agent_version, outdated: !!p.outdated }))].filter((row) => row.name) : [];
+  const outdated = versionRows.filter((row) => row.version && row.outdated).length;
+  const directCount = direct.filter((p) => p.mode === 'p2p_direct' || p.mode === 'direct').length;
+  const pendingCount = direct.filter((p) => p.mode === 'direct_pending').length;
+  const input = (key: keyof typeof form, label: string, placeholder = '') => <div className="row"><label htmlFor={key}>{label}</label><input id={key} type="text" placeholder={placeholder} value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })}/></div>;
+  const badge = status.source === 'socket' ? text.sourceSocket : text.sourceFiles;
+
+  return <>
+    <header className="settings-top"><svg width="22" height="22" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 3 L27 9.5 V22.5 L16 29 L5 22.5 V9.5 Z" stroke="#C97B2E" strokeWidth="2.6" strokeLinejoin="round"/><path d="M16 16 L16 8 M16 16 L9 20 M16 16 L23 20" stroke="#C97B2E" strokeWidth="1.6" strokeLinecap="round" opacity=".85"/><circle cx="16" cy="16" r="3" fill="#0F6E56"/></svg><strong>{text.title}</strong><span className={`source${status.source === 'socket' ? ' socket' : ''}`}>{badge}</span></header>
+    <nav className="tabs" aria-label={lang === 'zh' ? '设置分类' : 'Settings sections'}>{(['conn', 'direct', 'diag', 'cmd', 'gen'] as Zone[]).map((key) => <button key={key} className={`tab${zone === key ? ' active' : ''}`} onClick={() => activate(key)}><Icon>{key === 'conn' ? <><path d="M3 12a7 7 0 0 1 14 0"/><circle cx="10" cy="12" r="3"/></> : key === 'direct' ? <><path d="M3 14 8 9l3 3 6-6"/><path d="M13 6h4v4"/></> : key === 'diag' ? <path d="M3 10h3l2-5 4 10 2-5h3"/> : key === 'cmd' ? <><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M5.5 8h3M5.5 12h6"/></> : <><circle cx="10" cy="10" r="2.5"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4"/></>}</Icon><span>{text.tabs[key]}</span></button>)}</nav>
+
+    {zone === 'conn' && <section className="zone"><div className="card"><div className="row"><span className={`status-dot ${statusTier}`}/><span>{ipcReady ? String(status.tooltip ?? status.state ?? text.statusUnknown) : text.ipcMissing}</span></div><KV label={text.tunnelState} value={wgIfaces.length ? tunnelUp ? 'up (interface present)' : 'down (no interface)' : '—'}/><KV label={text.overlayIp} value={wgIf ? `${wgIf.ipv4}${wgIf.prefix != null ? `/${wgIf.prefix}` : ''}` : '—'}/><KV label={text.serverVer} value={safe(versions?.server_version) || '—'}/><KV label={text.latestVer} value={safe(versions?.latest_version) || '—'}/></div>
+      <h2>{text.verTitle}</h2><div className="card">{!selfVersion ? <div className="muted">{text.verNoData}</div> : <><div className={`ver-summary${outdated ? ' warn' : ''}`}>{outdated ? text.verSummary.replace('{outdated}', String(outdated)) : text.verSummaryOk}</div><table><thead><tr>{text.verCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{versionRows.map((row, i) => <tr key={`${row.name}-${i}`} className={row.outdated ? 'ver-outdated-row' : ''}><td><CopyValue value={row.name} onCopy={copy} hint={text.copyHint}/></td><td className={row.outdated ? 'ver-outdated' : ''}>{version(row.version, text)}</td><td>{row.version ? row.outdated ? <span className="ver-outdated">{text.verOutdated}</span> : <span className="ver-latest">{text.verLatest}</span> : <span className="ver-unknown">{text.verUnknown}</span>}</td></tr>)}</tbody></table><p className="ver-hint">{text.verHint}</p></>}</div>
+      <h2>{text.hubCfg}</h2><div className="card">{input('serverUrl', text.server, 'https://meshlet.example.com')}{input('deviceName', text.device)}{input('hubEndpoint', text.hub)}<div className="row"><button className="btn btn-primary" onClick={() => void save()}>{text.save}</button><button className="btn btn-ghost" onClick={() => window.close()}>{text.close}</button></div>{message && <MessageBox message={message}/>}</div>
+      <h2 id="peers-anchor">{text.peers}</h2><div className="card">{readError && <div className="error-text">{readError}</div>}{peers.length === 0 ? <div className="muted">{text.noPeers}</div> : [...peers].sort((a, b) => Number(b.last_handshake ?? 0) - Number(a.last_handshake ?? 0)).map((peer, i) => <div key={`${peer.endpoint}-${i}`} className="peer-card"><div className="peer-header"><span className={`peer-dot ${peer.connected ? 'on' : 'off'}`}/><span>{safe(peer.endpoint) || '—'}</span></div><div className="peer-detail">{safe(peer.allowed_ips)} · {safe(peer.public_key)}</div><div className="peer-detail">{text.lastHandshake}: {time(peer.last_handshake, lang, text)} · ↓{bytes(peer.rx_bytes)} ↑{bytes(peer.tx_bytes)}</div></div>)}</div></section>}
+
+    {zone === 'direct' && <section className="zone"><h2>{text.directTitle}</h2><div className="card">{direct.length === 0 ? <><div className="muted">{text.noDirect}</div><p className="direct-hint">{text.directHint}</p></> : <><p className="direct-summary">{text.directSummary.replace('{total}', String(direct.length)).replace('{direct}', String(directCount)).replace('{pending}', String(pendingCount))}</p><table><thead><tr>{text.directCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{[...direct].sort((a, b) => Number(b.last_handshake_at ?? 0) - Number(a.last_handshake_at ?? 0)).map((peer, i) => <tr key={`${peer.device_id}-${i}`}><td><CopyValue value={peer.name} onCopy={copy} hint={text.copyHint}/></td><td><CopyValue value={peer.virtual_ipv4} onCopy={copy} hint={text.copyHint}/></td><td><CopyValue value={peer.endpoint} onCopy={copy} hint={text.copyHint}/></td><td><span className={peer.mode === 'direct' || peer.mode === 'p2p_direct' ? 'mode-direct' : peer.mode === 'direct_pending' ? 'mode-pending' : 'mode-relay'}>{mode(peer.mode, text)}</span></td><td>{peer.rtt_ms == null ? '—' : `${peer.rtt_ms} ms`} <span className="muted">({rttReason(peer.rtt_source, text)})</span></td><td title={text.handshakeHint}>{time(peer.last_handshake_at, lang, text)}</td></tr>)}</tbody></table><p className="direct-hint">{text.directHint}</p></>}</div></section>}
+
+    {zone === 'diag' && <section className="zone">{diagMessage ? <div className="msg err">{diagMessage}</div> : diag && <><h2 id="routes-anchor">{text.routes}</h2><div className="card"><pre>{diag.route_table?.length ? diag.route_table.join('\n') : text.notCollected}</pre></div><h2 id="ifaces-anchor">{text.ifaces}</h2><div className="card"><table><thead><tr>{text.diagCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{ifaceList.length ? ifaceList.map((item, i) => <tr key={`${item.name}-${i}`}><td className="mono">{safe(item.name)}</td><td className="mono">{item.ipv4 ? `${item.ipv4}${item.prefix != null ? `/${item.prefix}` : ''}` : '—'}</td><td>{safe(item.state)}</td><td>{item.mtu ?? '?'}</td></tr>) : <tr><td colSpan={4} className="muted">{text.notCollected}</td></tr>}</tbody></table></div><h2 id="wg-anchor">{text.wg}</h2><div className="card"><table><thead><tr>{text.wgCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{diag.wg?.length ? diag.wg.map((peer: Json, i: number) => <tr key={`${peer.endpoint}-${i}`}><td className="mono">{safe(peer.endpoint) || '—'}</td><td className="mono">{safe(peer.allowed_ips) || '—'}</td><td>{time(peer.last_handshake, lang, text)}</td><td className="mono">↓{bytes(peer.rx_bytes)} ↑{bytes(peer.tx_bytes)}</td></tr>) : <tr><td colSpan={4} className="muted">{text.noPeersWg}</td></tr>}</tbody></table></div></>}</section>}
+
+    {zone === 'cmd' && <section className="zone">{readError && <div className="error-text">{readError}</div>}{groups.map(({ group, items }) => <div className="cmd-group" key={group}><h2>{text.groupLabels[group as keyof typeof text.groupLabels] ?? group}</h2><div className="card">{items.map((cmd) => { const args = cmd.args?.join(' ') ?? ''; const line = `meshlet ${cmd.name}${args ? ` ${args}` : ''}`; return <div className="cmd-row" key={cmd.name}><span className="cmd-name">{cmd.name}{args ? ` ${args}` : ''}</span><span className="cmd-summary">{cmd.summary}</span><button className="btn-mini" onClick={() => void copy(line)}>{text.copy}</button></div>; })}</div></div>)}</section>}
+
+    {zone === 'gen' && <section className="zone"><div className="card"><div className="row"><label htmlFor="autostart">{text.autostart}</label><input id="autostart" type="checkbox" checked={autostart} onChange={(e) => void changeAutostart(e.target.checked)}/></div><div className="row"><label htmlFor="animToggle">{text.anim}</label><input id="animToggle" type="checkbox" checked={animations} onChange={(e) => { setAnimations(e.target.checked); localStorage.setItem('meshlet-anim', e.target.checked ? 'on' : 'off'); }}/></div><div className="row"><label htmlFor="langSel">{text.lang}</label><select id="langSel" value={lang} onChange={(e) => void changeLang(e.target.value as Lang)}><option value="zh">中文</option><option value="en">English</option></select></div><div className="row"><button className="btn btn-ghost" onClick={() => void invoke('open_log_dir').catch((e) => notify({ text: `${text.logDirFailed}${String(e)}`, error: true }))}>{text.logDir}</button></div></div><h2>{text.guardH2}</h2><div className="card"><KV label={text.guard} value={guardSet ? text.guardOn : text.guardOff}/>{guardSet && <PasswordRow id="current-password" label={text.guardCurrent} value={currentPassword} onChange={setCurrentPassword}/>}<PasswordRow id="new-password" label={text.guardNew} value={newPassword} onChange={setNewPassword}/><div className="row"><button className="btn btn-primary" onClick={() => void guardAction(false)}>{guardSet ? text.guardChangeBtn : text.guardSetBtn}</button><button className="btn btn-ghost" onClick={() => void guardAction(true)}>{text.guardClearBtn}</button></div>{message && <MessageBox message={message}/>}</div></section>}
+    {copyToast && <div className="copy-toast show">{copyToast}</div>}
+  </>;
+}
+
+function KV({ label, value }: { label: string; value: string }) { return <div className="kv"><span className="k">{label}</span><span className="v">{value}</span></div>; }
+function MessageBox({ message }: { message: NonNullable<Message> }) { return <div className={`msg${message.error ? ' err' : ''}`}>{message.text}</div>; }
+function PasswordRow({ id, label, value, onChange }: { id: string; label: string; value: string; onChange: (value: string) => void }) { return <div className="row"><label htmlFor={id}>{label}</label><input id={id} type="password" value={value} onChange={(e) => onChange(e.target.value)}/></div>; }
+function CopyValue({ value, onCopy, hint }: { value: unknown; onCopy: (value: unknown) => void; hint: string }) { const str = safe(value); return str ? <span className="copy-wrap"><span className="copyable" title={hint} onDoubleClick={() => onCopy(str)}>{str}</span><button className="btn-copy" title={hint} aria-label={hint} onClick={() => onCopy(str)}>⧉</button></span> : <span className="muted">—</span>; }
+function mode(value: unknown, t: Texts): string { return value === 'direct' || value === 'p2p_direct' ? t.modeDirect : value === 'direct_pending' ? t.modePending : value === 'hub_relay' ? t.modeRelay : safe(value) || '—'; }
+function rttReason(value: unknown, t: Texts): string { const map: Record<string, string> = { probe_ok: t.rttMeasured, probe_failed: t.rttProbeFailed, unprobed: t.rttUnprobed, handshake_fresh: t.rttHandshakeFresh }; return map[String(value)] ?? (safe(value) || t.rttNoPath); }
+function version(value: unknown, t: Texts): React.ReactNode {
+  if (!value) return <span className="ver-unknown">{t.verUnknown}</span>;
+  const [pkg, meta] = String(value).split('+'); const [commit, rawDate = ''] = (meta ?? '').split('.'); const date = /^\d{8}$/.test(rawDate) ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}` : null;
+  return <>{pkg}{commit && <> · <span className="muted">{commit}</span></>}{date && <> · <span className="muted">{date}</span></>}</>;
+}

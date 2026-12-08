@@ -17,7 +17,7 @@ export interface Commands {
   get_peers: { args: undefined; result: Record<string, unknown>[] };
   get_direct_peers: { args: undefined; result: Record<string, unknown>[] };
   get_versions: { args: undefined; result: Record<string, unknown> };
-  get_commands: { args: undefined; result: unknown[] };
+  get_commands: { args: undefined; result: { name: string; group: string; args?: string[]; summary: string }[] };
   get_diag: { args: undefined; result: Record<string, unknown> };
   set_autostart: { args: { enabled: boolean }; result: void };
   open_log_dir: { args: undefined; result: void };
