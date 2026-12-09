@@ -76,19 +76,6 @@ pub fn run<F: FnOnce()>(
     init_logging(&config);
 
     let state_dir = PathBuf::from(&config.state_dir);
-    // Local IPC starts before the dataplane gate so local clients can query
-    // this agent (and get an honest "unknown" status) even before a plan exists.
-    let _local_ipc = match crate::local_ipc::start(&state_dir, &config.dataplane.interface) {
-        Ok(server) => {
-            tracing::info!(socket = %server.socket_path().display(), "local IPC listening");
-            Some(server)
-        }
-        Err(error) => {
-            tracing::warn!(error = %error, "local IPC unavailable; local clients will fall back to state files");
-            None
-        }
-    };
-
     tracing::info!(version = meshlet_domain::build_version(), "agent starting");
     tracing::info!(
         server_url = %config.server_url,
@@ -103,6 +90,10 @@ pub fn run<F: FnOnce()>(
     // SCM hosting must still report SERVICE_RUNNING and keep the local IPC
     // endpoint available until STOP; the plain CLI keeps its old one-shot exit.
     if !config.dataplane.enabled {
+        let _local_ipc = log_local_ipc_start(crate::local_ipc::start(
+            &state_dir,
+            &config.dataplane.interface,
+        ));
         tracing::info!("dataplane disabled: agent does not touch the kernel (see ADR-007)");
         on_ready();
         if let Some(flag) = shutdown {
@@ -139,12 +130,31 @@ pub fn run<F: FnOnce()>(
         }
     };
 
+    let _local_ipc = log_local_ipc_start(crate::local_ipc::start_with_backend(
+        &state_dir,
+        agent.local_ipc_backend(),
+    ));
     on_ready();
     match shutdown {
         Some(flag) => agent.run_until(flag),
         None => agent.run(),
     }
     Ok(())
+}
+
+fn log_local_ipc_start(
+    result: Result<meshlet_local_ipc::Server, String>,
+) -> Option<meshlet_local_ipc::Server> {
+    match result {
+        Ok(server) => {
+            tracing::info!(socket = %server.socket_path().display(), "local IPC listening");
+            Some(server)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "local IPC unavailable; local clients will fall back to state files");
+            None
+        }
+    }
 }
 
 #[cfg(test)]

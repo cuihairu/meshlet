@@ -330,6 +330,56 @@ async fn netcheck_batches_acknowledge_only_durable_reports_and_use_collection_ti
     assert_eq!(window.timeline.len(), 2);
 }
 
+#[tokio::test]
+async fn netcheck_current_recovers_before_the_history_backlog_is_drained() {
+    let c = ctx().await;
+    let (network_id, device_id, token) = net_with_device(&c).await;
+    let url = format!("/api/v1/networks/{network_id}/netcheck");
+    let collected_at = chrono::Utc::now();
+    let ago = |minutes| (collected_at - chrono::Duration::minutes(minutes)).to_rfc3339();
+    let healthy =
+        json!({"overall": "healthy", "score": 100, "collected_at": ago(0), "findings": []});
+    let old_reports: Vec<_> = (0..100)
+        .map(|index| {
+            json!({"id": format!("old-{index}"), "verdict": {
+                "overall": "down", "score": 20, "collected_at": ago(110 - index), "findings": []
+            }})
+        })
+        .collect();
+    let heartbeat = json!({
+        "diagnostics": {"route_table": [], "interfaces": [], "wg": [], "netcheck": healthy.clone()},
+        "netcheck_reports": old_reports,
+    });
+    let receipt = post_heartbeat(&c, &token, heartbeat).await;
+    assert_eq!(receipt["netcheck_ack"].as_array().unwrap().len(), 100);
+
+    let (status, aggregate) = json_get(&c, &url).await;
+    assert_eq!(status, StatusCode::OK, "{aggregate}");
+    assert_eq!(aggregate["total_runs"], 100);
+    assert_eq!(aggregate["overall_counts"], json!({"down": 100}));
+    assert_eq!(aggregate["devices"][0]["device_id"], device_id);
+    assert_eq!(aggregate["devices"][0]["latest_overall"], "healthy");
+    assert_eq!(aggregate["devices"][0]["latest_score"], 100);
+    assert_eq!(aggregate["devices"][0]["avg_score"], 20.0);
+    let (status, devices) = json_get(&c, &format!("/api/v1/networks/{network_id}/devices")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(devices[0]["diagnostics"]["netcheck"], healthy);
+
+    let tail = json!({"netcheck_reports": [{"id": "recovered", "verdict": healthy}]});
+    for _ in 0..2 {
+        assert_eq!(
+            post_heartbeat(&c, &token, tail.clone()).await["netcheck_ack"],
+            json!(["recovered"])
+        );
+    }
+    let (_, aggregate) = json_get(&c, &url).await;
+    assert_eq!(aggregate["total_runs"], 101);
+    assert_eq!(
+        aggregate["overall_counts"],
+        json!({"down": 100, "healthy": 1})
+    );
+}
+
 /// Trigger diagnostics, asserting 200 and returning the report.
 async fn run(c: &Ctx, network_id: &str) -> Value {
     let (st, body) = json_post(

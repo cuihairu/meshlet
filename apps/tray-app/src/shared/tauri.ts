@@ -31,6 +31,7 @@ export interface Commands {
   get_autostart: { args: undefined; result: boolean };
   set_autostart: { args: { enabled: boolean }; result: void };
   open_log_dir: { args: undefined; result: void };
+  dismiss_window: { args: undefined; result: void };
   take_pending_goto: { args: undefined; result: string | null };
   open_settings_at: { args: { zone: string }; result: void };
   set_tray_lang: { args: { lang: string }; result: void };

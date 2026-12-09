@@ -207,6 +207,22 @@ describe('NetCheckAggregateBlock', () => {
     expect(screen.getByText('2026-12-01')).toBeTruthy();
   });
 
+  it('shows the live verdict when there are no journal runs yet', async () => {
+    vi.spyOn(api.api, 'getNetcheckAggregate').mockResolvedValue({
+      total_runs: 0,
+      overall_counts: {},
+      findings: [],
+      devices: [
+        { device_id: 'dev-1', name: 'node-a', latest_score: 100, latest_overall: 'healthy', avg_score: 0, runs: 0, last_reported_at: '2026-12-02T00:00:00Z' },
+      ],
+      timeline: [],
+    });
+    render(<NetCheckAggregateBlock networkId="net-1" />);
+    expect(await screen.findByText('node-a')).toBeTruthy();
+    expect(screen.getByText('100')).toBeTruthy();
+    expect(screen.getByText('—')).toBeTruthy();
+  });
+
   it('shows the empty hint when no device has reported a verdict', async () => {
     vi.spyOn(api.api, 'getNetcheckAggregate').mockResolvedValue({
       total_runs: 0,

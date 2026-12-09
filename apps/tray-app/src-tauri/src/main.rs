@@ -19,7 +19,22 @@ fn main() {
         // argv and then exits — so surface the existing settings panel instead of another
         // tray+window, avoiding dueling icons and menu clicks landing on a random instance.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            second_instance_focus(app);
+            // This callback runs *synchronously* inside the plugin's WM_COPYDATA window proc
+            // (tauri-plugin-single-instance platform_impl/windows.rs: single_instance_window_proc
+            // → userdata.run_callback) while the launching instance is blocked in
+            // SendMessageTimeoutW. Building a WebView2 window inside that nested, cross-process
+            // synchronous message stack fails on Windows with 0x80080005
+            // (CO_E_SERVER_EXEC_FAILURE: "服务器运行失败") — observed 2026-12-09 when a
+            // second launch left "build settings window failed" in tray.err.log. Defer the
+            // real window work to the next main-loop turn, outside WM_COPYDATA, where WebView2
+            // initialises normally. The mock-runtime contract tests still exercise
+            // second_instance_focus directly, so its semantics stay unchanged here.
+            let handle = app.clone();
+            if let Err(error) = app.run_on_main_thread(move || {
+                second_instance_focus(&handle);
+            }) {
+                windows::log_diag(&format!("defer second-instance focus failed: {error}"));
+            }
         }))
         .invoke_handler(tauri::generate_handler![
             commands::get_status,
@@ -35,6 +50,7 @@ fn main() {
             commands::set_autostart,
             commands::open_log_dir,
             commands::set_tray_lang,
+            commands::dismiss_window,
             commands::take_pending_goto,
             commands::open_settings_at,
             commands::exit_guard_status,
@@ -45,12 +61,9 @@ fn main() {
         .setup(|app| {
             // Tray menu (regrouped): status summary (disabled) │ Status panel │
             // Diagnostics/Route table/Peers │ Settings+Logs submenu │ Quit
-            let menu = tray::build_tray_menu(app.handle())?;
-
-            // Managed summary-row handle: the polling thread set_texts it every 3s to refresh state/peer counts.
-            app.manage(std::sync::Mutex::new(Some(tray::build_summary_item(
-                app.handle(),
-            )?)));
+            let summary = tray::build_summary_item(app.handle())?;
+            let menu = tray::build_tray_menu(app.handle(), &summary)?;
+            app.manage(std::sync::Mutex::new(summary));
 
             let tray = TrayIconBuilder::with_id("meshlet-tray")
                 .icon(app.default_window_icon().unwrap().clone())
@@ -108,6 +121,13 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while running meshlet-tray")
         .run(|app_handle, event| {
+            // Closing the last dialog must leave the tray resident.
+            if let tauri::RunEvent::ExitRequested {
+                code: None, api, ..
+            } = &event
+            {
+                api.prevent_exit();
+            }
             // Intercept window close requests: hide instead of quitting the app; the popup auto-hides on focus loss.
             if let tauri::RunEvent::WindowEvent { label, event, .. } = event {
                 match event {
@@ -147,7 +167,7 @@ fn second_instance_focus<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 /// (the popup has no poller of its own; it shares the main loop's clock).
 fn start_status_polling(app_handle: tauri::AppHandle, tray: tauri::tray::TrayIcon<tauri::Wry>) {
     std::thread::spawn(move || loop {
-        let status = commands::get_status();
+        let status = commands::get_status_blocking();
         let tooltip = status["tooltip"].as_str().unwrap_or("Meshlet");
         let _ = tray.set_tooltip(Some(tooltip));
 
@@ -169,13 +189,12 @@ fn start_status_polling(app_handle: tauri::AppHandle, tray: tauri::tray::TrayIco
         }
 
         // Refresh the menu's first-row status summary (disabled) every round: state tier + peer count.
-        let summary_text = tray::tray_summary_text();
+        let summary_text = tray::tray_summary_text(&status);
         if let Some(slot) =
-            app_handle.try_state::<std::sync::Mutex<Option<tauri::menu::MenuItem<tauri::Wry>>>>()
+            app_handle.try_state::<std::sync::Mutex<tauri::menu::MenuItem<tauri::Wry>>>()
         {
-            if let Some(summary) = slot.lock().unwrap().as_ref() {
-                let _ = summary.set_text(&summary_text);
-            }
+            let summary = slot.lock().unwrap().clone();
+            let _ = summary.set_text(&summary_text);
         }
 
         // Push status while the popup is visible (shared poller); leave it alone while hidden.

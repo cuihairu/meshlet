@@ -20,18 +20,23 @@ use serde_json::{json, Value};
 /// fine, because only this path constructed `SystemBackend::new()` without
 /// `with_interface`).
 pub fn start(state_dir: &Path, interface: &str) -> Result<Server, String> {
-    let owned = state_dir.to_path_buf();
-    let interface = interface.to_string();
-    meshlet_local_ipc::start_server(state_dir, move |request| {
-        handle(&owned, &interface, request)
-    })
+    start_with_backend(state_dir, SystemBackend::new().with_interface(interface))
 }
 
-fn handle(state_dir: &Path, interface: &str, request: Request) -> Response {
+/// Start IPC with the Agent's backend, including its shared WireGuardNT runtime.
+pub(crate) fn start_with_backend(
+    state_dir: &Path,
+    backend: SystemBackend,
+) -> Result<Server, String> {
+    let owned = state_dir.to_path_buf();
+    meshlet_local_ipc::start_server(state_dir, move |request| handle(&owned, &backend, request))
+}
+
+fn handle(state_dir: &Path, backend: &SystemBackend, request: Request) -> Response {
     match request {
         Request::Ping => Response::success(json!({"ok": true})),
         Request::Status => Response::success(read_status(state_dir)),
-        Request::Peers => match peers(interface) {
+        Request::Peers => match peers(backend) {
             Ok(value) => Response::success(value),
             Err(error) => Response::failure(error),
         },
@@ -47,7 +52,7 @@ fn handle(state_dir: &Path, interface: &str, request: Request) -> Response {
             read_json(&crate::agent::versions::versions_path(state_dir))
                 .unwrap_or_else(|| Value::Object(Default::default())),
         ),
-        Request::Diagnostics => match diagnostics(interface) {
+        Request::Diagnostics => match diagnostics(backend) {
             Ok(value) => Response::success(value),
             Err(error) => Response::failure(error),
         },
@@ -60,9 +65,8 @@ fn read_status(state_dir: &Path) -> Value {
         .unwrap_or_else(|| json!({"state": "unknown", "tooltip": "Meshlet"}))
 }
 
-fn peers(interface: &str) -> Result<Value, String> {
-    let wg = SystemBackend::new()
-        .with_interface(interface)
+fn peers(backend: &SystemBackend) -> Result<Value, String> {
+    let wg = backend
         .wg_peer_diagnostics_sync()
         .map_err(|error| format!("WireGuard peers unavailable: {error}"))?;
     let now = std::time::SystemTime::now()
@@ -88,9 +92,8 @@ fn peers(interface: &str) -> Result<Value, String> {
     Ok(Value::Array(rows))
 }
 
-fn diagnostics(interface: &str) -> Result<Value, String> {
-    let snapshot = SystemBackend::new()
-        .with_interface(interface)
+fn diagnostics(backend: &SystemBackend) -> Result<Value, String> {
+    let snapshot = backend
         .diagnostics_sync()
         .map_err(|error| format!("diagnostics unavailable: {error}"))?;
     serde_json::to_value(snapshot).map_err(|error| format!("encode diagnostics: {error}"))
@@ -183,7 +186,11 @@ mod tests {
     #[test]
     fn response_for_direct_peers_is_always_an_array() {
         let dir = state_dir();
-        let response = handle(&dir, "wg-meshlet", Request::DirectPeers);
+        let response = handle(
+            &dir,
+            &SystemBackend::new().with_interface("wg-meshlet"),
+            Request::DirectPeers,
+        );
         assert!(response.ok);
         assert!(response.data.as_array().is_some());
     }
@@ -191,7 +198,11 @@ mod tests {
     #[test]
     fn response_for_versions_is_an_object_even_before_the_first_heartbeat() {
         let dir = state_dir();
-        let response = handle(&dir, "wg-meshlet", Request::Versions);
+        let response = handle(
+            &dir,
+            &SystemBackend::new().with_interface("wg-meshlet"),
+            Request::Versions,
+        );
         assert!(response.ok);
         assert_eq!(
             response.data,
@@ -205,7 +216,11 @@ mod tests {
             &crate::server::HeartbeatReceipt::default(),
         );
         crate::agent::versions::write_snapshot(&dir, &snapshot).unwrap();
-        let response = handle(&dir, "wg-meshlet", Request::Versions);
+        let response = handle(
+            &dir,
+            &SystemBackend::new().with_interface("wg-meshlet"),
+            Request::Versions,
+        );
         assert_eq!(response.data["self_name"], "alpha");
         assert_eq!(
             response.data["self_version"],

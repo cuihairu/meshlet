@@ -58,13 +58,40 @@ pub(crate) fn print_wg_peers(peers: &[meshlet_network::WgPeerDiagnostic], interf
     }
 }
 
-/// Whether the wg config reading is accessible (`wg show <if> dump` needs root/CAP_NET_ADMIN).
+/// Whether the WireGuard peer reading is accessible for this interface.
+///
+/// On Unix, `wg show <if> dump` needs root/CAP_NET_ADMIN, so probe it directly. On Windows
+/// there is no `wg` binary on PATH (the tool is `wireguard.exe` in Program Files, and peers
+/// are read from the tunnel service / WireGuardNT adapter instead) — probing `wg` there
+/// always failed and made an empty peer list print the misleading "requires root/administrator"
+/// even with a healthy running tunnel (observed 2026-12-09 on `meshlet peers`). Windows
+/// therefore probes the managed tunnel service, which is the real read prerequisite.
 fn wg_readable(interface: &str) -> bool {
-    std::process::Command::new("wg")
-        .args(["show", interface, "dump"])
-        .output()
-        .map(|output| output.status.success())
-        .unwrap_or(false)
+    #[cfg(windows)]
+    {
+        let service = wg_tunnel_service_name(interface);
+        return std::process::Command::new("sc")
+            .args(["query", &service])
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false);
+    }
+    #[cfg(not(windows))]
+    {
+        return std::process::Command::new("wg")
+            .args(["show", interface, "dump"])
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false);
+    }
+}
+
+/// Managed tunnel service name for an interface (`WireGuardTunnel$<name>`) — the same
+/// official naming the backend uses. Pure so the Windows readability probe cannot drift
+/// from the tunnel convention.
+#[cfg(windows)]
+fn wg_tunnel_service_name(interface: &str) -> String {
+    format!("WireGuardTunnel${interface}")
 }
 
 /// Print the direct peer table (shared by `meshlet peers` and `agent diag --peers`).
@@ -172,10 +199,24 @@ pub(crate) fn format_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{format_bytes, peer_mode};
+    #[cfg(windows)]
+    use super::wg_tunnel_service_name;
 
     #[test]
     fn usage_works() {
         let _ = format_bytes(0);
+    }
+
+    /// Windows readability probe must use the official tunnel service naming, otherwise
+    /// an empty peer list on a healthy `wg-meshlet` tunnel is mislabeled "requires admin".
+    #[cfg(windows)]
+    #[test]
+    fn wg_tunnel_service_name_uses_official_prefix() {
+        assert_eq!(
+            wg_tunnel_service_name("wg-meshlet"),
+            "WireGuardTunnel$wg-meshlet"
+        );
+        assert_eq!(wg_tunnel_service_name("meshlet"), "WireGuardTunnel$meshlet");
     }
 
     /// R-DIAG-2: allowed_ips decides direct (/32) vs hub (whole block); the handshake decides P2P/pending.

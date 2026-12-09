@@ -98,7 +98,7 @@ impl WindowsNetworkBackend {
             .unwrap_or_default();
         let interfaces = parse_windows_interfaces_json(&interfaces);
 
-        let wg = if self.tunnel_service_exists(&self.interface) {
+        let wg = if self.nt.is_some() || self.tunnel_service_exists(&self.interface) {
             self.wg_peer_diagnostics_sync().unwrap_or_default()
         } else {
             Vec::new()
@@ -179,9 +179,13 @@ impl WindowsNetworkBackend {
         }
     }
 
-    /// Read diagnostic readings from `wg.exe show <if> dump` (keeps the
-    /// endpoint / handshake / transfer columns).
+    /// Read endpoint, handshake and transfer data from the active tunnel backend.
     pub fn wg_peer_diagnostics_sync(&self) -> Result<Vec<WgPeerDiagnostic>, NetworkError> {
+        if let Some(nt) = &self.nt {
+            use crate::windows_wireguard_nt::{nt_adapter_handle, nt_adapter_name};
+            let adapter_name = nt_adapter_name(&nt_adapter_handle(&self.interface))?;
+            return nt.peer_diagnostics(&adapter_name);
+        }
         let exe = self
             .find_wg_exe()
             .ok_or_else(|| NetworkError::Io("wg.exe not found".into()))?;

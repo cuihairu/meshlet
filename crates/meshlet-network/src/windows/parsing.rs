@@ -96,11 +96,11 @@ pub(super) fn parse_wg_dump_diag_line_windows(line: &str) -> Option<WgPeerDiagno
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(0);
     let rx_bytes: u64 = fields
-        .get(6)
+        .get(5)
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(0);
     let tx_bytes: u64 = fields
-        .get(7)
+        .get(6)
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(0);
     Some(WgPeerDiagnostic {

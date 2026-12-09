@@ -431,9 +431,19 @@ pub async fn heartbeat_handler(
         .await
         .map_err(|e| AgentApiError::Internal(e.to_string()))?;
     }
+    // Capture ordering under the heartbeat lock so slower writes cannot replace a newer snapshot.
+    let netcheck_reported_at =
+        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
     drop(_persist);
     let netcheck_ack = if device.is_some() {
-        store_heartbeat_netchecks(state.auth.pool(), &network_id, &device_id.0, &now, &req).await
+        store_heartbeat_netchecks(
+            state.auth.pool(),
+            &network_id,
+            &device_id.0,
+            &netcheck_reported_at,
+            &req,
+        )
+        .await
     } else {
         Vec::new()
     };
@@ -479,6 +489,18 @@ async fn store_heartbeat_netchecks(
 ) -> Vec<String> {
     use meshlet_operations::persist::{NetCheckFindingRow, NetCheckRunDraft};
 
+    let current = req
+        .diagnostics
+        .as_ref()
+        .and_then(|diag| diag.netcheck.as_ref());
+    if let Some(verdict) = current {
+        if let Err(error) =
+            crate::persist::upsert_current_netcheck(pool, network_id, device_id, verdict, now).await
+        {
+            tracing::warn!(%error, network_id, device_id, "current netcheck not persisted");
+        }
+    }
+
     const MAX_REPORTS: usize = 200;
     let reports: Vec<_> = match &req.netcheck_reports {
         Some(reports) => reports
@@ -486,10 +508,7 @@ async fn store_heartbeat_netchecks(
             .take(MAX_REPORTS)
             .map(|report| (Some(report.id.as_str()), &report.verdict))
             .collect(),
-        None => req
-            .diagnostics
-            .as_ref()
-            .and_then(|diag| diag.netcheck.as_ref())
+        None => current
             .into_iter()
             .chain(req.netcheck_backlog.iter().take(MAX_REPORTS))
             .map(|verdict| (None, verdict))

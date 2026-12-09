@@ -8,6 +8,9 @@ body {
 .brandline strong { font-size: 14px; font-weight: 600; letter-spacing: .01em; }
 .source { margin-left: auto; font-size: 11px; color: #9fb0bf; border: 1px solid #33445a; border-radius: 10px; padding: 2px 8px; }
 .source.socket { color: #5dcaa5; border-color: #236b57; }
+.popup-close { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: #9fb0bf; cursor: pointer; }
+.popup-close:hover, .popup-close:focus-visible { background: #26384b; color: #fff; }
+.popup-close svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; }
 .hero { padding: 10px 14px 12px; background: #16212e; border-top: 3px solid #676d72; }
 .hero.online { border-top-color: #3b9a86; }
 .hero.degraded { border-top-color: #c97b2e; }

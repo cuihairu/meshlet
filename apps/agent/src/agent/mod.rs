@@ -363,6 +363,10 @@ impl Agent {
         Ok(Self::with_backend(config, private_key, backend))
     }
 
+    pub(crate) fn local_ipc_backend(&self) -> SystemBackend {
+        self.backend.clone()
+    }
+
     /// Inject a backend (for netns integration tests; production goes through
     /// [`Agent::new`]).
     #[allow(clippy::default_constructed_unit_structs)]

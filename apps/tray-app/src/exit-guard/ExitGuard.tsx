@@ -56,7 +56,7 @@ export function ExitGuard() {
         <button className="btn btn-primary" onClick={() => void confirmQuit()}>
           {t.ok}
         </button>
-        <button className="btn btn-secondary" onClick={() => window.close()}>
+        <button className="btn btn-secondary" onClick={() => void invoke('dismiss_window').catch(console.error)}>
           {t.cancel}
         </button>
       </div>

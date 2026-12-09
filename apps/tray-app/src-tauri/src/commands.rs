@@ -49,16 +49,26 @@ fn ask_agent(request: Request) -> Option<Value> {
 
 /// Exposed to both windows so the header can label the data source truthfully.
 #[tauri::command]
-pub(crate) fn get_data_source() -> &'static str {
-    if ask_agent(Request::Ping).is_some() {
-        "socket"
-    } else {
-        "files"
-    }
+pub(crate) async fn get_data_source() -> &'static str {
+    tauri::async_runtime::spawn_blocking(|| {
+        if ask_agent(Request::Ping).is_some() {
+            "socket"
+        } else {
+            "files"
+        }
+    })
+    .await
+    .unwrap_or("files")
 }
 
 #[tauri::command]
-pub(crate) fn get_status() -> Value {
+pub(crate) async fn get_status() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(get_status_blocking)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn get_status_blocking() -> Value {
     let (mut value, source) = match ask_agent(Request::Status) {
         Some(value) => (value, "socket"),
         None => (crate::state::get_status(), "files"),
@@ -446,6 +456,18 @@ pub(crate) fn open_log_dir() -> Result<(), String> {
 }
 
 #[tauri::command]
+pub(crate) fn dismiss_window<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+) -> Result<(), String> {
+    let result = match window.label() {
+        "settings" | "popup" => window.hide(),
+        "exit-guard" => window.close(),
+        label => return Err(format!("cannot dismiss window {label}")),
+    };
+    result.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub(crate) fn take_pending_goto() -> Option<String> {
     crate::state::take_pending_goto()
 }
@@ -468,16 +490,14 @@ pub(crate) fn set_tray_lang(app: tauri::AppHandle, lang: String) -> Result<(), S
         return Err(format!("unsupported lang: {lang}"));
     }
     crate::i18n::write_tray_lang(&lang)?;
-    let menu = crate::tray::build_tray_menu(&app).map_err(|error| error.to_string())?;
+    let summary = crate::tray::build_summary_item(&app).map_err(|error| error.to_string())?;
+    let menu = crate::tray::build_tray_menu(&app, &summary).map_err(|error| error.to_string())?;
     if let Some(tray) = app.tray_by_id("meshlet-tray") {
         tray.set_menu(Some(menu))
             .map_err(|error| error.to_string())?;
     }
-    let summary = crate::tray::build_summary_item(&app).map_err(|error| error.to_string())?;
-    if let Some(slot) =
-        app.try_state::<std::sync::Mutex<Option<tauri::menu::MenuItem<tauri::Wry>>>>()
-    {
-        *slot.lock().unwrap() = Some(summary);
+    if let Some(slot) = app.try_state::<std::sync::Mutex<tauri::menu::MenuItem<tauri::Wry>>>() {
+        *slot.lock().unwrap() = summary;
     }
     Ok(())
 }
@@ -509,6 +529,43 @@ pub(crate) fn verify_exit_guard(app: tauri::AppHandle, password: String) -> Resu
         Ok(())
     } else {
         Err("wrong password".into())
+    }
+}
+
+#[cfg(test)]
+mod dismiss_tests {
+    use super::dismiss_window;
+
+    #[test]
+    fn dismiss_command_accepts_panels_and_exit_dialog() {
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![dismiss_window])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        for label in ["popup", "settings", "exit-guard", "other"] {
+            let window = tauri::WebviewWindowBuilder::new(&app, label, Default::default())
+                .build()
+                .unwrap();
+            let result = tauri::test::get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: "dismiss_window".into(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: if cfg!(windows) {
+                        "http://tauri.localhost"
+                    } else {
+                        "tauri://localhost"
+                    }
+                    .parse()
+                    .unwrap(),
+                    body: tauri::ipc::InvokeBody::default(),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                },
+            );
+            assert_eq!(result.is_ok(), label != "other", "{label}: {result:?}");
+        }
     }
 }
 

@@ -104,8 +104,84 @@ pub fn detect_wireguard_interface() -> Option<String> {
         .next()
 }
 
-/// Non-Linux platforms have no equivalent probe for now (wireguard-nt / boringtun enumerate interfaces through their own backend).
-#[cfg(not(target_os = "linux"))]
+/// Windows: probe the managed WireGuard tunnel name from the running tunnel service
+/// (`WireGuardTunnel$<name>`), the same source of truth the backend uses in the service
+/// model. CLI diagnostics used to fall back to the backend default `meshlet`, which never
+/// matches the installed `wg-meshlet`; peers then read as empty and were misreported as
+/// "requires administrator" (observed 2026-12-09 on `meshlet peers`). The pure parser
+/// [tunnel_name_from_service] is unit-tested so the naming convention cannot drift.
+#[cfg(target_os = "windows")]
+pub fn detect_wireguard_interface() -> Option<String> {
+    let out = std::process::Command::new("sc")
+        .args(["query", "type=", "service", "state=", "running"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = crate::windows_console::decode_output(&out.stdout);
+    running_wireguard_tunnel_name(&text)
+}
+
+/// Pure: extract the first managed WireGuard tunnel name from `sc query` text. Service lines
+/// look like `SERVICE_NAME: WireGuardTunnel$wg-meshlet`; the `$<name>` suffix is the tunnel
+/// (and adapter) name consumed by the backend. Returns `None` for unrelated/no services.
+#[cfg(target_os = "windows")]
+pub(crate) fn running_wireguard_tunnel_name(sc_query_text: &str) -> Option<String> {
+    sc_query_text.lines().find_map(|line| {
+        let line = line.trim();
+        let (_, tail) = line.split_once("SERVICE_NAME:")?;
+        tunnel_name_from_service(tail.trim())
+    })
+}
+
+/// Pure: `WireGuardTunnel$<name>` -> `Some(name)`; any other string -> `None`.
+#[cfg(target_os = "windows")]
+pub(crate) fn tunnel_name_from_service(service_name: &str) -> Option<String> {
+    service_name
+        .strip_prefix("WireGuardTunnel$")
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+}
+
+/// Non-Windows, non-Linux platforms have no local WireGuard interface probe for now
+/// (boringtun / third-party overlays enumerate through their own backend).
+#[cfg(all(not(target_os = "linux"), not(target_os = "windows")))]
 pub fn detect_wireguard_interface() -> Option<String> {
     None
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod windows_detect_tests {
+    use super::{running_wireguard_tunnel_name, tunnel_name_from_service};
+
+    #[test]
+    fn tunnel_name_from_service_extracts_managed_name() {
+        assert_eq!(
+            tunnel_name_from_service("WireGuardTunnel$wg-meshlet"),
+            Some("wg-meshlet".to_string())
+        );
+        assert_eq!(
+            tunnel_name_from_service("WireGuardTunnel$meshlet"),
+            Some("meshlet".to_string())
+        );
+        assert_eq!(tunnel_name_from_service("WireGuardTunnel$"), None);
+        assert_eq!(tunnel_name_from_service("WireGuardTunnel"), None);
+        assert_eq!(tunnel_name_from_service("Dnscache"), None);
+    }
+
+    /// zh-CN and en-US `sc query` output both use the fixed `SERVICE_NAME:` label; the
+    /// first managed tunnel service wins and unrelated services are skipped.
+    #[test]
+    fn running_wireguard_tunnel_name_picks_first_managed_service() {
+        let text = "SERVICE_NAME: Dnscache \n\
+                    SERVICE_NAME: WireGuardTunnel$wg-meshlet \n\
+                    SERVICE_NAME: WireGuardTunnel$meshlet \n";
+        assert_eq!(
+            running_wireguard_tunnel_name(text),
+            Some("wg-meshlet".to_string())
+        );
+        assert_eq!(running_wireguard_tunnel_name("SERVICE_NAME: Dnscache\n"), None);
+    }
 }

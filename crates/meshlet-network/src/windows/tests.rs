@@ -78,8 +78,8 @@ fn wg_dump_diag_line_windows_reads_all_columns() {
     assert_eq!(diag.endpoint, "198.51.100.10:51820");
     assert_eq!(diag.allowed_ips, "10.240.0.1/32");
     assert_eq!(diag.last_handshake, 1234567);
-    assert_eq!(diag.rx_bytes, 2048);
-    assert_eq!(diag.tx_bytes, 25);
+    assert_eq!(diag.rx_bytes, 1024);
+    assert_eq!(diag.tx_bytes, 2048);
     // Empty line / empty public key → None.
     assert!(parse_wg_dump_diag_line_windows("").is_none());
     assert!(parse_wg_dump_diag_line_windows("\t\t\t").is_none());

@@ -55,6 +55,8 @@ async fn migrations_create_all_core_tables() {
         "diagnostics_runs",
         "invitations",
         "lan_routes",
+        "netcheck_current",
+        "netcheck_runs",
         "networks",
         "sessions",
         "segment_grants",
@@ -385,9 +387,13 @@ async fn migrations_are_idempotent_across_reopens() {
     // device_registrations (device bootstrap registration, Pending stays out of devices); 012 adds
     // the four publish object kinds + the probe health mirror (R-06); 015 adds tasks (MT-002 task channel);
     // 016 only adds columns to tasks (confirmed_at/rejected_at/parent_task_id), no new table;
-    // 018 adds netcheck_runs (NET-DIAG-2/3 per-device netcheck verdict ledger).
+    // 018 adds netcheck_runs and 020 adds netcheck_current.
     let tables = tables(&pool).await;
-    assert_eq!(tables.len(), 27);
+    assert_eq!(tables.len(), 28);
+    assert!(
+        tables.contains(&"netcheck_current".to_string()),
+        "{tables:?}"
+    );
     assert!(tables.contains(&"mesh_meta".to_string()), "{tables:?}");
     assert!(tables.contains(&"tasks".to_string()), "{tables:?}");
     assert!(

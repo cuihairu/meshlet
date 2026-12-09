@@ -41,9 +41,10 @@ export function NetCheckAggregateBlock({ networkId }: { networkId: string }) {
   return (
     <div className="netcheck-agg">
       <h2>{t('diagnostics.netcheckAggTitle')}</h2>
-      {agg.total_runs === 0 ? (
+      {agg.total_runs === 0 && agg.devices.length === 0 && (
         <p className="muted">{t('diagnostics.netcheckAggEmpty')}</p>
-      ) : (
+      )}
+      {agg.total_runs > 0 && (
         <>
           <p className="muted">
             {t('diagnostics.netcheckAggRunsLabel', { runs: String(agg.total_runs) })}
@@ -90,63 +91,61 @@ export function NetCheckAggregateBlock({ networkId }: { networkId: string }) {
               </tbody>
             </table>
           )}
+        </>
+      )}
 
-          {/* per-device rollups */}
+      {agg.devices.length > 0 && (
+        <>
           <h3>{t('diagnostics.netcheckAggDevices')}</h3>
-          {agg.devices.length === 0 ? (
-            <p className="muted">{t('diagnostics.netcheckAggNoDevices')}</p>
-          ) : (
-            <table className="direct-peers">
-              <thead>
-                <tr>
-                  <th>{t('diagnostics.netcheckAggDevice')}</th>
-                  <th>{t('diagnostics.netcheckAggLatest')}</th>
-                  <th>{t('diagnostics.netcheckAggAvg')}</th>
-                  <th>{t('diagnostics.netcheckAggRuns')}</th>
+          <table className="direct-peers">
+            <thead>
+              <tr>
+                <th>{t('diagnostics.netcheckAggDevice')}</th>
+                <th>{t('diagnostics.netcheckAggLatest')}</th>
+                <th>{t('diagnostics.netcheckAggAvg')}</th>
+                <th>{t('diagnostics.netcheckAggRuns')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {agg.devices.map((d) => (
+                <tr key={d.device_id}>
+                  <td>{d.name || d.device_id}</td>
+                  <td>
+                    <Tag color={overallColor(d.latest_overall)}>{t(OVERALL_KEY[d.latest_overall] ?? 'diagnostics.netcheckUnknown')}</Tag>{' '}
+                    <span className="mono">{d.latest_score}</span>
+                  </td>
+                  <td className="mono">{d.runs > 0 ? d.avg_score.toFixed(0) : '—'}</td>
+                  <td className="mono">{d.runs}</td>
                 </tr>
-              </thead>
-              <tbody>
-                {agg.devices.map((d) => (
-                  <tr key={d.device_id}>
-                    <td>{d.name || d.device_id}</td>
-                    <td>
-                      <Tag color={overallColor(d.latest_overall)}>{t(OVERALL_KEY[d.latest_overall] ?? 'diagnostics.netcheckUnknown')}</Tag>{' '}
-                      <span className="mono">{d.latest_score}</span>
-                    </td>
-                    <td className="mono">{d.avg_score.toFixed(0)}</td>
-                    <td className="mono">{d.runs}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
 
-          {/* day-bucketed timeline */}
-          {agg.timeline.length > 0 && (
-            <>
-              <h3>{t('diagnostics.netcheckAggTimeline')}</h3>
-              <table className="direct-peers">
-                <thead>
-                  <tr>
-                    <th>{t('diagnostics.netcheckAggDay')}</th>
-                    <th>{t('diagnostics.netcheckAggAvg')}</th>
-                    <th>{t('diagnostics.netcheckAggMin')}</th>
-                    <th>{t('diagnostics.netcheckAggRuns')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {agg.timeline.map((b) => (
-                    <tr key={b.day}>
-                      <td className="mono">{b.day}</td>
-                      <td className="mono">{b.avg_score.toFixed(0)}</td>
-                      <td className="mono">{b.min_score}</td>
-                      <td className="mono">{b.runs}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </>
-          )}
+      {agg.timeline.length > 0 && (
+        <>
+          <h3>{t('diagnostics.netcheckAggTimeline')}</h3>
+          <table className="direct-peers">
+            <thead>
+              <tr>
+                <th>{t('diagnostics.netcheckAggDay')}</th>
+                <th>{t('diagnostics.netcheckAggAvg')}</th>
+                <th>{t('diagnostics.netcheckAggMin')}</th>
+                <th>{t('diagnostics.netcheckAggRuns')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {agg.timeline.map((b) => (
+                <tr key={b.day}>
+                  <td className="mono">{b.day}</td>
+                  <td className="mono">{b.avg_score.toFixed(0)}</td>
+                  <td className="mono">{b.min_score}</td>
+                  <td className="mono">{b.runs}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </>
       )}
     </div>

@@ -971,6 +971,24 @@ mod exec {
             })
         }
 
+        /// Read the peer diagnostics from the same adapter handle used by the dataplane.
+        pub fn peer_diagnostics(
+            &self,
+            adapter_name: &str,
+        ) -> Result<Vec<crate::WgPeerDiagnostic>, NetworkError> {
+            let adapters = self.adapters.lock().unwrap_or_else(|p| p.into_inner());
+            let adapter = adapters.get(adapter_name).ok_or_else(|| {
+                NetworkError::Io(format!("no held wireguard-nt adapter {adapter_name}"))
+            })?;
+            // The driver wrapper asserts on read failures; return an IPC error if it cannot produce a snapshot.
+            let config =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| adapter.get_config()))
+                    .map_err(|_| {
+                        NetworkError::Io(format!("cannot read wireguard-nt adapter {adapter_name}"))
+                    })?;
+            Ok(config.peers.iter().map(peer_diagnostic).collect())
+        }
+
         /// Peer handshake ages for a held adapter (public key -> seconds
         /// since handshake, input to the P2P direct-connect decision).
         /// Same semantics as `wg show <if> latest-handshakes` (the
@@ -999,6 +1017,57 @@ mod exec {
                 })
                 .collect())
         }
+    }
+
+    fn peer_diagnostic(peer: &wireguard_nt::WireguardPeer) -> crate::WgPeerDiagnostic {
+        crate::WgPeerDiagnostic {
+            public_key: BASE64.encode(peer.public_key),
+            endpoint: if peer.endpoint.port() == 0 {
+                String::new()
+            } else {
+                peer.endpoint.to_string()
+            },
+            allowed_ips: peer
+                .allowed_ips
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+            last_handshake: peer
+                .last_handshake
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |elapsed| elapsed.as_secs()),
+            rx_bytes: peer.rx_bytes,
+            tx_bytes: peer.tx_bytes,
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn nt_peer_diagnostics_keep_distinct_counters_and_handshake_time() {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let mut peer = wireguard_nt::WireguardPeer {
+            flags: Default::default(),
+            public_key: [42; 32],
+            preshared_key: [0; 32],
+            persistent_keepalive: 25,
+            endpoint: "198.51.100.1:51820".parse().unwrap(),
+            tx_bytes: 2048,
+            rx_bytes: 1024,
+            last_handshake: Some(UNIX_EPOCH + Duration::from_secs(1234567)),
+            allowed_ips: vec!["10.240.0.2/32".parse().unwrap()],
+        };
+        let result = peer_diagnostic(&peer);
+        assert_eq!(result.public_key, BASE64.encode([42; 32]));
+        assert_eq!(result.endpoint, "198.51.100.1:51820");
+        assert_eq!(result.allowed_ips, "10.240.0.2/32");
+        assert_eq!(
+            (result.rx_bytes, result.tx_bytes, result.last_handshake),
+            (1024, 2048, 1234567)
+        );
+        peer.last_handshake = None;
+        assert_eq!(peer_diagnostic(&peer).last_handshake, 0);
     }
 
     /// `ipnet::IpNet` -> canonical [Ipv4Cidr] (meshlet is IPv4-only for

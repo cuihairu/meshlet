@@ -16,7 +16,7 @@ const texts = dictionary({
     peerLoading: 'Reading peers…', peerReadFailed: 'Peers unavailable', peerStale: 'Showing last successful reading', wireguard: 'WireGuard',
     device: 'Device', overlay: 'Overlay IP', peers: 'Peers online', tunnel: 'Tunnel', traffic: 'Traffic', handshake: 'Last handshake',
     links: 'Quick links', diag: 'Diagnostics', routes: 'Routes', ifaces: 'Interfaces', wg: 'WG peers', peersLink: 'Peers', direct: 'Direct', settings: 'Open Settings', logs: 'Logs',
-    tunnelUp: 'up (interface present)', tunnelDown: 'down (no interface)', ipcUnavailable: 'Tauri IPC unavailable',
+    tunnelUp: 'up (interface present)', tunnelDown: 'down (no interface)', ipcUnavailable: 'Tauri IPC unavailable', close: 'Close',
   },
   zh: {
     tiers: { online: '在线', degraded: '降级', error: '异常', offline: '离线' },
@@ -25,7 +25,7 @@ const texts = dictionary({
     peerLoading: '正在读取对等节点…', peerReadFailed: '对等节点读取失败', peerStale: '显示上次成功读取的数据', wireguard: 'WireGuard',
     device: '设备名称', overlay: 'Overlay IP', peers: '在线节点', tunnel: '隧道状态', traffic: '累计收发', handshake: '最近握手',
     links: '快捷入口', diag: '诊断', routes: '路由表', ifaces: '接口', wg: 'WG 对端', peersLink: '对等节点', direct: '直连', settings: '打开设置', logs: '日志目录',
-    tunnelUp: 'up（接口在位）', tunnelDown: 'down（无接口）', ipcUnavailable: 'Tauri IPC 不可用',
+    tunnelUp: 'up（接口在位）', tunnelDown: 'down（无接口）', ipcUnavailable: 'Tauri IPC 不可用', close: '关闭',
   },
 });
 
@@ -75,6 +75,17 @@ export function Popup() {
   const [peerError, setPeerError] = useState(false);
   const [ipcReady, setIpcReady] = useState(true);
   const peersInFlight = useRef(false);
+  const dismiss = useCallback(() => {
+    void invoke('dismiss_window').catch(console.error);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.isComposing && !event.repeat) dismiss();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [dismiss]);
 
   const refreshLive = useCallback(() => {
     if (peersInFlight.current) return;
@@ -152,7 +163,13 @@ export function Popup() {
   const logo = useMemo(() => <svg width="20" height="20" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 3 L27 9.5 V22.5 L16 29 L5 22.5 V9.5 Z" stroke="#C97B2E" strokeWidth="2.6" strokeLinejoin="round"/><path d="M16 16 L16 8 M16 16 L9 20 M16 16 L23 20" stroke="#C97B2E" strokeWidth="1.6" strokeLinecap="round" opacity="0.85"/><circle cx="16" cy="16" r="3" fill="#0F6E56"/></svg>, []);
 
   return <>
-    <div className="brandline">{logo}<strong>meshlet</strong><span className={`source${sourceSocket ? ' socket' : ''}`}>{sourceSocket ? t.sourceSocket : t.sourceFiles}</span></div>
+    <div className="brandline">
+      {logo}<strong>meshlet</strong>
+      <span className={`source${sourceSocket ? ' socket' : ''}`}>{sourceSocket ? t.sourceSocket : t.sourceFiles}</span>
+      <button type="button" className="popup-close" aria-label={t.close} title={t.close} onClick={dismiss}>
+        <Icon><path d="m5 5 10 10M15 5 5 15"/></Icon>
+      </button>
+    </div>
     <div className={`hero ${tier}`}><div className="row"><span className="dot"/><span className="st">{t.tiers[tier]}</span><span className="sten">{texts('en').tiers[tier]}</span><span className="upd">{updated(status.updated_at, t)}</span></div><div className="tip">{ipcReady ? String(status.tooltip ?? '') : t.ipcUnavailable}</div></div>
     <div className="bd"><div className="grid">
       <Card label={t.device} value={String(config.device_name ?? '—')} />

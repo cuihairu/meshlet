@@ -43,7 +43,7 @@ pub struct NetCheckAggregate {
     pub overall_counts: serde_json::Value,
     /// Findings ranked by (unhealthy_runs desc, total desc).
     pub findings: Vec<NetCheckFindingStat>,
-    /// Per-device latest + average score, newest first.
+    /// Per-device live verdict (or latest historical verdict) and historical rollup.
     pub devices: Vec<NetCheckDeviceStat>,
     /// Score timeline bucketed by day (ISO date → {avg, min, runs}).
     pub timeline: Vec<NetCheckTimelineBucket>,
@@ -111,6 +111,33 @@ pub async fn insert_netcheck_runs(
     Ok(())
 }
 
+/// Save the live snapshot without adding a run to the acknowledged history.
+pub async fn upsert_current_netcheck(
+    pool: &SqlitePool,
+    network_id: &str,
+    device_id: &str,
+    verdict: &meshlet_network::NetCheckVerdict,
+    reported_at: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO netcheck_current (network_id, device_id, collected_at, overall, score, reported_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(network_id, device_id) DO UPDATE SET
+            collected_at = excluded.collected_at, overall = excluded.overall,
+            score = excluded.score, reported_at = excluded.reported_at
+         WHERE excluded.reported_at >= netcheck_current.reported_at",
+    )
+    .bind(network_id)
+    .bind(device_id)
+    .bind(verdict.collected_at.as_deref())
+    .bind(verdict.overall.as_str())
+    .bind(i64::from(verdict.score))
+    .bind(reported_at)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Latest `limit` netcheck rows for a network (newest first), decoded enough
 /// for aggregation (overall / score / findings / device_id).
 type RecentRun = (
@@ -129,9 +156,12 @@ async fn recent_runs(
 ) -> Result<Vec<RecentRun>, sqlx::Error> {
     let rows: Vec<(String, String, i64, String, Option<String>, String)> = sqlx::query_as(
         "SELECT overall, device_id, score, findings, \
-                strftime('%Y-%m-%dT%H:%M:%fZ', collected_at), reported_at \
+                strftime('%Y-%m-%dT%H:%M:%fZ', collected_at), \
+                strftime('%Y-%m-%dT%H:%M:%fZ', reported_at) \
          FROM netcheck_runs WHERE network_id = ? \
-         ORDER BY COALESCE(julianday(collected_at), julianday(reported_at)) DESC, id DESC LIMIT ?",
+         ORDER BY CASE \
+             WHEN julianday(collected_at) <= julianday(reported_at, '+5 minutes') \
+             THEN julianday(collected_at) ELSE julianday(reported_at) END DESC, id DESC LIMIT ?",
     )
     .bind(network_id)
     .bind(limit as i64)
@@ -167,6 +197,15 @@ async fn device_names(
             .fetch_all(pool)
             .await?;
     Ok(rows.into_iter().collect())
+}
+
+#[derive(sqlx::FromRow)]
+struct CurrentVerdict {
+    device_id: String,
+    overall: String,
+    score: i64,
+    collected_at: Option<String>,
+    reported_at: String,
 }
 
 /// Compute the layered aggregation over the latest `window` runs of a network.
@@ -264,6 +303,42 @@ pub async fn aggregate_netcheck(
         device.avg_score /= device.runs as f64;
     }
 
+    let current: Vec<CurrentVerdict> = sqlx::query_as(
+        "SELECT device_id, overall, score, strftime('%Y-%m-%dT%H:%M:%fZ', collected_at) AS collected_at,
+                strftime('%Y-%m-%dT%H:%M:%fZ', reported_at) AS reported_at
+         FROM netcheck_current WHERE network_id = ?",
+    )
+    .bind(network_id)
+    .fetch_all(pool)
+    .await?;
+    for verdict in current {
+        if let Some(&index) = device_indices.get(verdict.device_id.as_str()) {
+            let device = &mut devices[index];
+            device.latest_score = verdict.score;
+            device.latest_overall = verdict.overall;
+            device.latest_collected_at = verdict.collected_at;
+            if verdict.reported_at > device.last_reported_at {
+                device.last_reported_at = verdict.reported_at;
+            }
+        } else {
+            devices.push(NetCheckDeviceStat {
+                name: names.get(&verdict.device_id).cloned().unwrap_or_default(),
+                device_id: verdict.device_id,
+                latest_score: verdict.score,
+                latest_overall: verdict.overall,
+                avg_score: 0.0,
+                runs: 0,
+                latest_collected_at: verdict.collected_at,
+                last_reported_at: verdict.reported_at,
+            });
+        }
+    }
+    devices.sort_by(|a, b| {
+        b.last_reported_at
+            .cmp(&a.last_reported_at)
+            .then_with(|| a.device_id.cmp(&b.device_id))
+    });
+
     // timeline (by UTC day, oldest first within the window)
     let mut days: std::collections::BTreeMap<String, (i64, i64, i64)> =
         std::collections::BTreeMap::new(); // day -> (sum, min, count)
@@ -297,6 +372,17 @@ pub async fn aggregate_netcheck(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use meshlet_network::{NetCheckVerdict, Overall};
+
+    fn verdict(collected_at: Option<&str>, overall: Overall, score: u8) -> NetCheckVerdict {
+        NetCheckVerdict {
+            collected_at: collected_at.map(str::to_owned),
+            overall,
+            score,
+            findings: Vec::new(),
+            probes: None,
+        }
+    }
 
     fn finding(id: &str, severity: &str) -> NetCheckFindingRow {
         NetCheckFindingRow {
@@ -399,6 +485,76 @@ mod tests {
         assert_eq!(agg.timeline[0].day, "2026-12-01");
         assert_eq!(agg.timeline[0].runs, 2);
         assert_eq!(agg.timeline[1].day, "2026-12-02");
+    }
+
+    #[tokio::test]
+    async fn history_uses_receive_time_when_the_device_clock_is_far_ahead() {
+        let pool = pool().await;
+        sqlx::query("INSERT INTO networks (id, name, overlay_cidr, status, created_at, updated_at) VALUES ('net-1','home','10.240.0.0/16','active','2026-10-01T00:00:00Z','2026-10-01T00:00:00Z')")
+            .execute(&pool).await.unwrap();
+        let first = NetCheckRunDraft {
+            network_id: "net-1",
+            device_id: "dev-1",
+            collected_at: Some("2026-12-20T12:00:00Z"),
+            reported_at: "2026-12-01T08:00:00Z",
+            overall: "down",
+            score: 20,
+            findings: &[],
+        };
+        insert_netcheck_run(&pool, &first).await.unwrap();
+        insert_netcheck_run(
+            &pool,
+            &NetCheckRunDraft {
+                collected_at: Some("2026-12-01T08:01:00Z"),
+                reported_at: "2026-12-01T08:01:00Z",
+                overall: "healthy",
+                score: 100,
+                ..first
+            },
+        )
+        .await
+        .unwrap();
+        let agg = aggregate_netcheck(&pool, "net-1", 2).await.unwrap();
+        assert_eq!(agg.devices[0].latest_overall, "healthy");
+        let raw: Option<String> =
+            sqlx::query_scalar("SELECT collected_at FROM netcheck_runs WHERE overall = 'down'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(raw.as_deref(), first.collected_at);
+    }
+
+    #[tokio::test]
+    async fn older_live_write_cannot_replace_a_newer_live_verdict() {
+        let pool = pool().await;
+        sqlx::query("INSERT INTO networks (id, name, overlay_cidr, status, created_at, updated_at) VALUES ('net-1','home','10.240.0.0/16','active','2026-10-01T00:00:00Z','2026-10-01T00:00:00Z')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO devices (id, network_id, name, virtual_ipv4, public_key, platform, status, created_at, labels) VALUES ('dev-1','net-1','node-a','10.240.0.2','pk','linux','active','2026-10-01T00:00:00Z','{}')")
+            .execute(&pool).await.unwrap();
+        let healthy = verdict(Some("2026-12-01T08:01:00Z"), Overall::Healthy, 100);
+        let down = verdict(Some("2026-12-01T12:00:00Z"), Overall::Down, 20);
+        upsert_current_netcheck(
+            &pool,
+            "net-1",
+            "dev-1",
+            &healthy,
+            "2026-12-01T08:01:00.400000000Z",
+        )
+        .await
+        .unwrap();
+        upsert_current_netcheck(
+            &pool,
+            "net-1",
+            "dev-1",
+            &down,
+            "2026-12-01T08:01:00.300000000Z",
+        )
+        .await
+        .unwrap();
+        let agg = aggregate_netcheck(&pool, "net-1", 100).await.unwrap();
+        assert_eq!(agg.total_runs, 0);
+        assert_eq!(agg.devices[0].latest_overall, "healthy");
+        assert_eq!(agg.devices[0].runs, 0);
     }
 
     #[tokio::test]

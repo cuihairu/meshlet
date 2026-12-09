@@ -93,9 +93,11 @@ async fn concurrent_backup_contains_only_complete_business_commits() {
             .await
             .unwrap();
     backup_pool.close().await;
-    assert_eq!(routes, 0);
-    assert_eq!(revisions, 2);
-    assert_eq!(max_revision, 2);
+    // The snapshot can land on either side of the route transaction's commit.
+    assert!(
+        matches!((routes, revisions, max_revision), (0, 2, 2) | (1, 3, 3)),
+        "snapshot contains a partial commit: routes={routes}, revisions={revisions}, max_revision={max_revision}"
+    );
 
     // Windows briefly delays releasing SQLite/WAL handles (especially right after concurrent writes stop);
     // the bounded retry only absorbs file locks; business results are still asserted strictly (same as the sibling restore case).
@@ -123,14 +125,14 @@ async fn concurrent_backup_contains_only_complete_business_commits() {
     let report = report.expect("restore eventually acquires Windows file handles");
     assert_eq!(report.summary.networks, 1);
     assert_eq!(report.summary.devices, 1);
-    assert_eq!(report.summary.routes, 0);
-    assert_eq!(report.summary.revisions, 2);
+    assert_eq!(report.summary.routes as i64, routes);
+    assert_eq!(report.summary.revisions as i64, revisions);
 
     let restored = open_app(&db, None).await;
     let (status, route) = route_post(&restored, &network_id, &device_id, "192.168.78.0/24").await;
     assert_eq!(status, StatusCode::CREATED, "{route}");
-    assert_eq!(route["id"], "rt-1");
-    assert_eq!(route["revision_id"], 3);
+    assert_eq!(route["id"], format!("rt-{}", routes + 1));
+    assert_eq!(route["revision_id"], max_revision + 1);
     restored.pool.close().await;
 
     cleanup(&db);

@@ -1,13 +1,12 @@
 //! Tray summary/menu construction and popup geometry.
 
-use crate::commands::{get_peers_blocking, get_status};
+use crate::commands::get_peers_blocking;
 use crate::i18n;
 use crate::state::state_tier;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 
 /// Current text of the menu's first-row summary (state + direct-peer count; language follows the tray language).
-pub(crate) fn tray_summary_text() -> String {
-    let status = get_status();
+pub(crate) fn tray_summary_text(status: &serde_json::Value) -> String {
     let state = status["state"].as_str().unwrap_or("unknown");
     let lang = i18n::read_tray_lang();
     let tier = state_tier(state);
@@ -31,16 +30,17 @@ pub(crate) fn tray_summary_text() -> String {
 pub(crate) fn build_summary_item(
     app: &tauri::AppHandle,
 ) -> tauri::Result<tauri::menu::MenuItem<tauri::Wry>> {
-    let text = tray_summary_text();
-    MenuItem::with_id(app, "status_summary", text, false, None::<&str>)
+    MenuItem::with_id(app, "status_summary", "Meshlet", false, None::<&str>)
 }
 
 /// Tray menu (one structure shared by both platforms, presented per platform convention):
 /// [disabled status summary] │ Status panel │ Diagnostics/Route table/Peers │ Open Settings+Logs submenu │ Quit.
 /// Accelerators are always written `CmdOrCtrl` (Tauri renders them as Ctrl+D / ⌘D per platform).
-pub(crate) fn build_tray_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+pub(crate) fn build_tray_menu(
+    app: &tauri::AppHandle,
+    summary: &MenuItem<tauri::Wry>,
+) -> tauri::Result<Menu<tauri::Wry>> {
     let texts = i18n::menu_texts(&i18n::read_tray_lang());
-    let summary = build_summary_item(app)?;
     let separator_1 = PredefinedMenuItem::separator(app)?;
     let popup = MenuItem::with_id(app, "popup", texts.popup, true, Some("CmdOrCtrl+I"))?;
     let separator_2 = PredefinedMenuItem::separator(app)?;
@@ -56,7 +56,7 @@ pub(crate) fn build_tray_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<taur
     Menu::with_items(
         app,
         &[
-            &summary,
+            summary,
             &separator_1,
             &popup,
             &separator_2,

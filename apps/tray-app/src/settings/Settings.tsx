@@ -158,6 +158,15 @@ export function Settings() {
   }, [loadDiag, loadDirect]);
 
   useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.isComposing && !event.repeat) {
+        void invoke('dismiss_window').catch(console.error);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+  useEffect(() => {
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
     document.body.classList.toggle('no-anim', !animations);
   }, [animations, lang]);
@@ -250,12 +259,12 @@ export function Settings() {
   const badge = status.source === 'socket' ? text.sourceSocket : text.sourceFiles;
 
   return <>
-    <header className="settings-top"><svg width="22" height="22" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 3 L27 9.5 V22.5 L16 29 L5 22.5 V9.5 Z" stroke="#C97B2E" strokeWidth="2.6" strokeLinejoin="round"/><path d="M16 16 L16 8 M16 16 L9 20 M16 16 L23 20" stroke="#C97B2E" strokeWidth="1.6" strokeLinecap="round" opacity=".85"/><circle cx="16" cy="16" r="3" fill="#0F6E56"/></svg><strong>{text.title}</strong><span className={`source${status.source === 'socket' ? ' socket' : ''}`}>{badge}</span></header>
+    <header className="settings-top"><svg width="22" height="22" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 3 L27 9.5 V22.5 L16 29 L5 22.5 V9.5 Z" stroke="#C97B2E" strokeWidth="2.6" strokeLinejoin="round"/><path d="M16 16 L16 8 M16 16 L9 20 M16 16 L23 20" stroke="#C97B2E" strokeWidth="1.6" strokeLinecap="round" opacity=".85"/><circle cx="16" cy="16" r="3" fill="#0F6E56"/></svg><strong>{text.title}</strong><span className={`source${status.source === 'socket' ? ' socket' : ''}`}>{badge}</span><button type="button" className="btn btn-mini" onClick={() => void invoke('dismiss_window').catch(console.error)}>{text.close}</button></header>
     <nav className="tabs" aria-label={lang === 'zh' ? '设置分类' : 'Settings sections'}>{(['conn', 'direct', 'diag', 'cmd', 'gen'] as Zone[]).map((key) => <button key={key} className={`tab${zone === key ? ' active' : ''}`} onClick={() => activate(key)}><Icon>{key === 'conn' ? <><path d="M3 12a7 7 0 0 1 14 0"/><circle cx="10" cy="12" r="3"/></> : key === 'direct' ? <><path d="M3 14 8 9l3 3 6-6"/><path d="M13 6h4v4"/></> : key === 'diag' ? <path d="M3 10h3l2-5 4 10 2-5h3"/> : key === 'cmd' ? <><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M5.5 8h3M5.5 12h6"/></> : <><circle cx="10" cy="10" r="2.5"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4"/></>}</Icon><span>{text.tabs[key]}</span></button>)}</nav>
 
     {zone === 'conn' && <section className="zone"><div className="card"><div className="row"><span className={`status-dot ${statusTier}`}/><span>{ipcReady ? String(status.tooltip ?? status.state ?? text.statusUnknown) : text.ipcMissing}</span></div><KV label={text.tunnelState} value={wgIfaces.length ? tunnelUp ? 'up (interface present)' : 'down (no interface)' : '—'}/><KV label={text.overlayIp} value={wgIf ? `${wgIf.ipv4}${wgIf.prefix != null ? `/${wgIf.prefix}` : ''}` : '—'}/><KV label={text.serverVer} value={safe(versions?.server_version) || '—'}/><KV label={text.latestVer} value={safe(versions?.latest_version) || '—'}/></div>
       <h2>{text.verTitle}</h2><div className="card">{!selfVersion ? <div className="muted">{text.verNoData}</div> : <><div className={`ver-summary${outdated ? ' warn' : ''}`}>{outdated ? text.verSummary.replace('{outdated}', String(outdated)) : text.verSummaryOk}</div><table><thead><tr>{text.verCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{versionRows.map((row, i) => <tr key={`${row.name}-${i}`} className={row.outdated ? 'ver-outdated-row' : ''}><td><CopyValue value={row.name} onCopy={copy} hint={text.copyHint}/></td><td className={row.outdated ? 'ver-outdated' : ''}>{version(row.version, text)}</td><td>{row.version ? row.outdated ? <span className="ver-outdated">{text.verOutdated}</span> : <span className="ver-latest">{text.verLatest}</span> : <span className="ver-unknown">{text.verUnknown}</span>}</td></tr>)}</tbody></table><p className="ver-hint">{text.verHint}</p></>}</div>
-      <h2>{text.hubCfg}</h2><div className="card">{input('serverUrl', text.server, 'https://meshlet.example.com')}{input('deviceName', text.device)}{input('hubEndpoint', text.hub)}<div className="row"><button className="btn btn-primary" onClick={() => void save()}>{text.save}</button><button className="btn btn-ghost" onClick={() => window.close()}>{text.close}</button></div>{message && <MessageBox message={message}/>}</div>
+      <h2>{text.hubCfg}</h2><div className="card">{input('serverUrl', text.server, 'https://meshlet.example.com')}{input('deviceName', text.device)}{input('hubEndpoint', text.hub)}<div className="row"><button className="btn btn-primary" onClick={() => void save()}>{text.save}</button></div>{message && <MessageBox message={message}/>}</div>
       <h2 id="peers-anchor">{text.peers}</h2>
       <div className="card">
         {readError && <div className="error-text">{readError}</div>}

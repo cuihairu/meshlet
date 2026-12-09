@@ -76,6 +76,10 @@ async fn version_eight_backup_is_upgraded_in_staging_before_restore() {
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::query("DROP TABLE netcheck_current")
+        .execute(&pool)
+        .await
+        .unwrap();
     // 018_netcheck_runs: the v8 snapshot has no netcheck_runs table, so drop it or
     // re-running 018 (which creates it) hits "table netcheck_runs already exists".
     sqlx::query("DROP TABLE netcheck_runs")
@@ -113,7 +117,7 @@ async fn version_eight_backup_is_upgraded_in_staging_before_restore() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(version, 19);
+    assert_eq!(version, 20);
     let default_segments: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM segments")
         .fetch_one(&pool)
         .await
