@@ -1,6 +1,5 @@
 //! Integration test: SQLite migrations (the Phase 1 "core entity migrations" item).
 use sqlx::Error::Database;
-use sqlx::Row;
 
 async fn db() -> sqlx::SqlitePool {
     meshlet_server::store::connect("sqlite::memory:")
@@ -34,13 +33,11 @@ async fn table_sql(pool: &sqlx::SqlitePool) -> String {
 }
 
 async fn columns(pool: &sqlx::SqlitePool, table: &str) -> Vec<String> {
-    sqlx::query(&format!("PRAGMA table_info({table})"))
+    sqlx::query_scalar("SELECT name FROM pragma_table_info(?) ORDER BY cid")
+        .bind(table)
         .fetch_all(pool)
         .await
         .unwrap()
-        .into_iter()
-        .map(|row| row.get::<String, _>(1))
-        .collect()
 }
 
 #[tokio::test]

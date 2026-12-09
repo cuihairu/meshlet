@@ -79,6 +79,10 @@ impl UnsupportedBackend {
         Err(self.refuse("device_plan_matches"))
     }
 
+    pub fn wg_peer_diagnostics_sync(&self) -> Result<Vec<crate::WgPeerDiagnostic>, NetworkError> {
+        Err(NetworkError::Unsupported("read WireGuard peers".into()))
+    }
+
     pub fn diagnostics_sync(&self) -> Result<crate::NetworkDiagnostics, NetworkError> {
         Err(self.refuse("network diagnostics"))
     }

@@ -235,18 +235,24 @@ async fn heartbeat_with_evidence(
     handshake_at: &str,
     evidence: Value,
 ) -> Value {
+    post_heartbeat(
+        c,
+        agent_token,
+        json!({
+            "last_handshake_at": handshake_at,
+            "dataplane": evidence,
+        }),
+    )
+    .await
+}
+
+async fn post_heartbeat(c: &Ctx, agent_token: &str, body: Value) -> Value {
     let mut req = Request::builder()
         .method("POST")
         .uri("/api/v1/agent/heartbeat")
         .header("content-type", "application/json")
         .header("authorization", format!("Bearer {agent_token}"))
-        .body(Body::from(
-            json!({
-                "last_handshake_at": handshake_at,
-                "dataplane": evidence,
-            })
-            .to_string(),
-        ))
+        .body(Body::from(body.to_string()))
         .unwrap();
     // §12: observe the direct-connect source address on heartbeat (ConnectInfo is assembled at the serve layer).
     req.extensions_mut().insert(axum::extract::ConnectInfo(
@@ -256,6 +262,72 @@ async fn heartbeat_with_evidence(
     assert_eq!(res.status(), StatusCode::OK);
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn netcheck_batches_acknowledge_only_durable_reports_and_use_collection_time() {
+    let c = ctx().await;
+    let (network_id, _, token) = net_with_device(&c).await;
+    let report = |id: &str, collected_at: Option<&str>, overall: &str, score: u8| {
+        json!({
+            "id": id,
+            "verdict": { "collected_at": collected_at, "overall": overall, "score": score, "findings": [] },
+        })
+    };
+    let recent = report("recent", Some("2026-12-02T02:05:00+02:00"), "healthy", 100);
+    let older = report("older", Some("2026-12-01T23:50:00Z"), "down", 20);
+    let body = |reports: Vec<Value>| json!({"netcheck_reports": reports});
+    assert_eq!(
+        post_heartbeat(&c, &token, body(vec![recent.clone()])).await["netcheck_ack"],
+        json!(["recent"])
+    );
+
+    // Fail on the second row; SQLite must roll back the first and the heartbeat still succeeds.
+    sqlx::query("CREATE TRIGGER reject_netcheck BEFORE INSERT ON netcheck_runs WHEN NEW.report_id = 'bad' BEGIN SELECT RAISE(ABORT, 'test'); END")
+        .execute(&c.pool).await.unwrap();
+    let bad = report("bad", None, "unknown", 0);
+    assert_eq!(
+        post_heartbeat(&c, &token, body(vec![older.clone(), bad.clone()])).await["netcheck_ack"],
+        json!([])
+    );
+    let window = meshlet_server::persist::aggregate_netcheck(&c.pool, &network_id, 100)
+        .await
+        .unwrap();
+    assert_eq!(window.total_runs, 1);
+    sqlx::query("DROP TRIGGER reject_netcheck")
+        .execute(&c.pool)
+        .await
+        .unwrap();
+
+    let retry = body(vec![recent, older]);
+    for _ in 0..2 {
+        assert_eq!(
+            post_heartbeat(&c, &token, retry.clone()).await["netcheck_ack"],
+            json!(["recent", "older"])
+        );
+    }
+    let window = meshlet_server::persist::aggregate_netcheck(&c.pool, &network_id, 100)
+        .await
+        .unwrap();
+    assert_eq!(window.total_runs, 2);
+    assert_eq!(window.devices[0].latest_overall, "healthy");
+    assert_eq!(
+        window.devices[0].latest_collected_at.as_deref(),
+        Some("2026-12-02T00:05:00.000Z")
+    );
+    assert_eq!(window.timeline.len(), 2);
+
+    // Legacy requests still populate the historical ledger. Missing collection time is valid.
+    let legacy = json!({"netcheck_backlog": [bad["verdict"].clone()]});
+    assert_eq!(
+        post_heartbeat(&c, &token, legacy).await["netcheck_ack"],
+        json!([])
+    );
+    let window = meshlet_server::persist::aggregate_netcheck(&c.pool, &network_id, 100)
+        .await
+        .unwrap();
+    assert_eq!(window.total_runs, 3);
+    assert_eq!(window.timeline.len(), 2);
 }
 
 /// Trigger diagnostics, asserting 200 and returning the report.

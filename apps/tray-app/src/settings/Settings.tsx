@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { currentLang, dictionary, type Lang } from '../shared/lang';
-import { invoke } from '../shared/tauri';
+import { invoke, type PeerSnapshot } from '../shared/tauri';
 
 type Zone = 'conn' | 'direct' | 'diag' | 'cmd' | 'gen';
 type Tier = 'online' | 'degraded' | 'error' | 'offline';
@@ -93,7 +93,9 @@ export function Settings() {
   const [status, setStatus] = useState<Json>({});
   const [config, setConfig] = useState<Json>({ server_url: '', device_name: '', hub_endpoint: '' });
   const [form, setForm] = useState({ serverUrl: '', deviceName: '', hubEndpoint: '' });
-  const [peers, setPeers] = useState<Json[]>([]);
+  const [peerSnapshot, setPeerSnapshot] = useState<PeerSnapshot | null>(null);
+  const [peerError, setPeerError] = useState('');
+  const peersInFlight = useRef(false);
   const [direct, setDirect] = useState<Json[]>([]);
   const [diag, setDiag] = useState<Json | null>(null);
   const [versions, setVersions] = useState<Json | null>(null);
@@ -115,7 +117,17 @@ export function Settings() {
   }, []);
   const refresh = useCallback(async () => {
     try { setStatus(await invoke('get_status')); setReadError(''); } catch { setReadError(text.statusError); }
-    try { setPeers(await invoke('get_peers')); } catch (error) { setReadError(`${text.readFailed}${String(error)}`); }
+    if (!peersInFlight.current) {
+      peersInFlight.current = true;
+      try {
+        setPeerSnapshot(await invoke('get_peers'));
+        setPeerError('');
+      } catch (error) {
+        setPeerError(String(error));
+      } finally {
+        peersInFlight.current = false;
+      }
+    }
     try { setVersions(await invoke('get_versions')); } catch (error) { setReadError(`${text.readFailed}${String(error)}`); }
   }, [text]);
   const loadConfig = useCallback(async () => {
@@ -244,7 +256,15 @@ export function Settings() {
     {zone === 'conn' && <section className="zone"><div className="card"><div className="row"><span className={`status-dot ${statusTier}`}/><span>{ipcReady ? String(status.tooltip ?? status.state ?? text.statusUnknown) : text.ipcMissing}</span></div><KV label={text.tunnelState} value={wgIfaces.length ? tunnelUp ? 'up (interface present)' : 'down (no interface)' : '—'}/><KV label={text.overlayIp} value={wgIf ? `${wgIf.ipv4}${wgIf.prefix != null ? `/${wgIf.prefix}` : ''}` : '—'}/><KV label={text.serverVer} value={safe(versions?.server_version) || '—'}/><KV label={text.latestVer} value={safe(versions?.latest_version) || '—'}/></div>
       <h2>{text.verTitle}</h2><div className="card">{!selfVersion ? <div className="muted">{text.verNoData}</div> : <><div className={`ver-summary${outdated ? ' warn' : ''}`}>{outdated ? text.verSummary.replace('{outdated}', String(outdated)) : text.verSummaryOk}</div><table><thead><tr>{text.verCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{versionRows.map((row, i) => <tr key={`${row.name}-${i}`} className={row.outdated ? 'ver-outdated-row' : ''}><td><CopyValue value={row.name} onCopy={copy} hint={text.copyHint}/></td><td className={row.outdated ? 'ver-outdated' : ''}>{version(row.version, text)}</td><td>{row.version ? row.outdated ? <span className="ver-outdated">{text.verOutdated}</span> : <span className="ver-latest">{text.verLatest}</span> : <span className="ver-unknown">{text.verUnknown}</span>}</td></tr>)}</tbody></table><p className="ver-hint">{text.verHint}</p></>}</div>
       <h2>{text.hubCfg}</h2><div className="card">{input('serverUrl', text.server, 'https://meshlet.example.com')}{input('deviceName', text.device)}{input('hubEndpoint', text.hub)}<div className="row"><button className="btn btn-primary" onClick={() => void save()}>{text.save}</button><button className="btn btn-ghost" onClick={() => window.close()}>{text.close}</button></div>{message && <MessageBox message={message}/>}</div>
-      <h2 id="peers-anchor">{text.peers}</h2><div className="card">{readError && <div className="error-text">{readError}</div>}{peers.length === 0 ? <div className="muted">{text.noPeers}</div> : [...peers].sort((a, b) => Number(b.last_handshake ?? 0) - Number(a.last_handshake ?? 0)).map((peer, i) => <div key={`${peer.endpoint}-${i}`} className="peer-card"><div className="peer-header"><span className={`peer-dot ${peer.connected ? 'on' : 'off'}`}/><span>{safe(peer.endpoint) || '—'}</span></div><div className="peer-detail">{safe(peer.allowed_ips)} · {safe(peer.public_key)}</div><div className="peer-detail">{text.lastHandshake}: {time(peer.last_handshake, lang, text)} · ↓{bytes(peer.rx_bytes)} ↑{bytes(peer.tx_bytes)}</div></div>)}</div></section>}
+      <h2 id="peers-anchor">{text.peers}</h2>
+      <div className="card">
+        {readError && <div className="error-text">{readError}</div>}
+        {peerError && <div className="error-text">{text.readFailed}{peerError}</div>}
+        {peerError && peerSnapshot && <p className="muted">{lang === 'zh' ? '显示上次成功读取的数据' : 'Showing last successful reading'} · {new Date(peerSnapshot.collected_at_secs * 1000).toLocaleString()}</p>}
+        {!peerError && peerSnapshot?.peers.length === 0 && <div className="muted">{text.noPeers}</div>}
+        {!peerError && !peerSnapshot && ipcReady && <div className="muted">{lang === 'zh' ? '正在读取对等节点…' : 'Reading peers…'}</div>}
+        {[...(peerSnapshot?.peers ?? [])].sort((a, b) => b.last_handshake - a.last_handshake).map((peer, i) => <div key={`${peer.endpoint}-${i}`} className="peer-card"><div className="peer-header"><span className={`peer-dot ${peer.connected ? 'on' : 'off'}`}/><span>{peer.endpoint || '—'}</span></div><div className="peer-detail">{peer.allowed_ips} · {peer.public_key}</div><div className="peer-detail">{text.lastHandshake}: {time(peer.last_handshake, lang, text)} · ↓{bytes(peer.rx_bytes)} ↑{bytes(peer.tx_bytes)}</div></div>)}
+      </div></section>}
 
     {zone === 'direct' && <section className="zone"><h2>{text.directTitle}</h2><div className="card">{direct.length === 0 ? <><div className="muted">{text.noDirect}</div><p className="direct-hint">{text.directHint}</p></> : <><p className="direct-summary">{text.directSummary.replace('{total}', String(direct.length)).replace('{direct}', String(directCount)).replace('{pending}', String(pendingCount))}</p><table><thead><tr>{text.directCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{[...direct].sort((a, b) => Number(b.last_handshake_at ?? 0) - Number(a.last_handshake_at ?? 0)).map((peer, i) => <tr key={`${peer.device_id}-${i}`}><td><CopyValue value={peer.name} onCopy={copy} hint={text.copyHint}/></td><td><CopyValue value={peer.virtual_ipv4} onCopy={copy} hint={text.copyHint}/></td><td><CopyValue value={peer.endpoint} onCopy={copy} hint={text.copyHint}/></td><td><span className={peer.mode === 'direct' || peer.mode === 'p2p_direct' ? 'mode-direct' : peer.mode === 'direct_pending' ? 'mode-pending' : 'mode-relay'}>{mode(peer.mode, text)}</span></td><td>{peer.rtt_ms == null ? '—' : `${peer.rtt_ms} ms`} <span className="muted">({rttReason(peer.rtt_source, text)})</span></td><td title={text.handshakeHint}>{time(peer.last_handshake_at, lang, text)}</td></tr>)}</tbody></table><p className="direct-hint">{text.directHint}</p></>}</div></section>}
 

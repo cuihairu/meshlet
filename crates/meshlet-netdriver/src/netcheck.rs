@@ -129,6 +129,13 @@ impl ProbeOutcomes {
     }
 }
 
+/// A durable journal entry carried by the acknowledged heartbeat protocol.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetCheckReport {
+    pub id: String,
+    pub verdict: NetCheckVerdict,
+}
+
 /// The verdict of one netcheck run, attached to [NetworkDiagnostics] as an
 /// additive optional field so older snapshots still decode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

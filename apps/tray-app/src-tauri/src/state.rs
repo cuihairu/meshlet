@@ -112,7 +112,7 @@ pub(crate) fn get_status() -> serde_json::Value {
         .unwrap_or(serde_json::json!({"state": "unknown", "tooltip": "Meshlet"}))
 }
 
-pub(crate) fn get_peers() -> Vec<serde_json::Value> {
+pub(crate) fn get_peers() -> Result<Vec<serde_json::Value>, String> {
     let wg_path = "C:\\Program Files\\WireGuard\\wg.exe";
     let mut command = std::process::Command::new(wg_path);
     command.args(["show", "all", "dump"]);
@@ -123,21 +123,33 @@ pub(crate) fn get_peers() -> Vec<serde_json::Value> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000);
     }
-    let output = command.output();
-
-    let mut peers = Vec::new();
-    let output = match output {
-        Ok(output) => output,
-        Err(_) => return peers,
-    };
+    let output = command
+        .output()
+        .map_err(|error| format!("read WireGuard peers: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("read WireGuard peers: {}", output.status));
+    }
     let text = String::from_utf8_lossy(&output.stdout);
+    parse_peer_snapshot(&text)
+}
+
+fn parse_peer_snapshot(text: &str) -> Result<Vec<serde_json::Value>, String> {
+    let mut peers = Vec::new();
+    let mut found_interface = false;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
 
     for line in text.lines() {
         let columns: Vec<&str> = line.split('\t').collect();
-        // peer row: <iface> <pubkey> <preshared> <endpoint> <allowed> <handshake> <rx> <tx> <keepalive>
-        // The real tunnel name is wg-meshlet per install.ps1/README (backend default meshlet);
-        // hardcoding "WireGuard" would read the real tunnel as permanently empty — match the actual name.
-        if columns.len() >= 9 && is_tunnel_interface(columns[0]) {
+        // `wg show all dump` prefixes interface and peer rows with the interface name.
+        if !is_tunnel_interface(columns[0]) {
+            continue;
+        }
+        if columns.len() == 5 {
+            found_interface = true;
+        } else if columns.len() == 9 {
             let public_key = columns[1];
             let endpoint = columns[3];
             let allowed_ips = columns[4];
@@ -145,28 +157,24 @@ pub(crate) fn get_peers() -> Vec<serde_json::Value> {
             let rx: u64 = columns[6].parse().unwrap_or(0);
             let tx: u64 = columns[7].parse().unwrap_or(0);
 
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-            // R-UI-1: hand the raw epoch to the frontend fmtEpoch for uniform rendering. This used to hardcode
-            // "{} seconds ago", so a handshake older than a day showed "61028 seconds ago" — telling neither the day nor
-            // allowing a time sort. Seconds/minutes and other relative formats all belong to the frontend.
-            let last_seen = handshake;
-
             let short_key: String = public_key.chars().take(16).collect();
             peers.push(serde_json::json!({
                 "public_key": format!("{short_key}…"),
                 "endpoint": endpoint,
                 "allowed_ips": allowed_ips,
-                "last_handshake": last_seen,
+                "last_handshake": handshake,
                 "rx_bytes": rx,
                 "tx_bytes": tx,
-                "connected": handshake > 0 && (now - handshake) < 180,
+                "connected": handshake > 0 && now.saturating_sub(handshake) < 180,
             }));
+        } else {
+            return Err("invalid WireGuard dump for Meshlet interface".into());
         }
     }
-    peers
+    if !found_interface {
+        return Err("Meshlet interface missing from WireGuard dump".into());
+    }
+    Ok(peers)
 }
 
 #[cfg(test)]
@@ -179,6 +187,15 @@ mod tests {
         assert!(is_tunnel_interface("meshlet"));
         assert!(!is_tunnel_interface("WireGuard"));
         assert!(!is_tunnel_interface("eth0"));
+    }
+
+    #[test]
+    fn peer_snapshot_distinguishes_empty_meshlet_interface_from_missing_interface() {
+        assert!(parse_peer_snapshot("").is_err());
+        assert!(parse_peer_snapshot("wg-other\t(none)\tpub\t1234\toff").is_err());
+        assert!(parse_peer_snapshot("wg-meshlet\t(none)\tpub\t1234\toff")
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

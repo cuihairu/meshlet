@@ -35,7 +35,7 @@ pub use entities::{
     update_revision_status,
 };
 pub use netcheck::{
-    aggregate_netcheck, insert_netcheck_run, NetCheckAggregate, NetCheckDeviceStat,
+    aggregate_netcheck, insert_netcheck_runs, NetCheckAggregate, NetCheckDeviceStat,
     NetCheckFindingRow, NetCheckFindingStat, NetCheckRunDraft, NetCheckTimelineBucket,
 };
 pub use shared::{

@@ -4,7 +4,7 @@
 //! `meshlet_server::persist::*` API — keeps resolving unchanged.
 
 pub use meshlet_operations::persist::{
-    aggregate_netcheck, insert_netcheck_run, NetCheckAggregate, NetCheckDeviceStat,
+    aggregate_netcheck, insert_netcheck_runs, NetCheckAggregate, NetCheckDeviceStat,
     NetCheckFindingRow, NetCheckFindingStat, NetCheckRunDraft, NetCheckTimelineBucket,
 };
 pub use meshlet_operations::persist::{alias_rows, insert_diagnostics_run, latest_diagnostics_run};

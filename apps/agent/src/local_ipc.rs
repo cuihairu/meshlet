@@ -31,7 +31,7 @@ fn handle(state_dir: &Path, interface: &str, request: Request) -> Response {
     match request {
         Request::Ping => Response::success(json!({"ok": true})),
         Request::Status => Response::success(read_status(state_dir)),
-        Request::Peers => match peers(state_dir, interface) {
+        Request::Peers => match peers(interface) {
             Ok(value) => Response::success(value),
             Err(error) => Response::failure(error),
         },
@@ -60,13 +60,11 @@ fn read_status(state_dir: &Path) -> Value {
         .unwrap_or_else(|| json!({"state": "unknown", "tooltip": "Meshlet"}))
 }
 
-fn peers(state_dir: &Path, interface: &str) -> Result<Value, String> {
-    let diagnostics = diagnostics(interface)?;
-    let wg = diagnostics
-        .get("wg")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+fn peers(interface: &str) -> Result<Value, String> {
+    let wg = SystemBackend::new()
+        .with_interface(interface)
+        .wg_peer_diagnostics_sync()
+        .map_err(|error| format!("WireGuard peers unavailable: {error}"))?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -74,25 +72,19 @@ fn peers(state_dir: &Path, interface: &str) -> Result<Value, String> {
     let rows: Vec<Value> = wg
         .into_iter()
         .map(|peer| {
-            let public_key = peer.get("public_key").and_then(Value::as_str).unwrap_or("");
-            let short_key: String = public_key.chars().take(16).collect();
-            let handshake = peer
-                .get("last_handshake")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
+            let short_key: String = peer.public_key.chars().take(16).collect();
+            let handshake = peer.last_handshake;
             json!({
                 "public_key": format!("{short_key}…"),
-                "endpoint": peer.get("endpoint").and_then(Value::as_str).unwrap_or(""),
-                "allowed_ips": peer.get("allowed_ips").and_then(Value::as_str).unwrap_or(""),
+                "endpoint": peer.endpoint,
+                "allowed_ips": peer.allowed_ips,
                 "last_handshake": handshake,
-                "rx_bytes": peer.get("rx_bytes").and_then(Value::as_u64).unwrap_or(0),
-                "tx_bytes": peer.get("tx_bytes").and_then(Value::as_u64).unwrap_or(0),
+                "rx_bytes": peer.rx_bytes,
+                "tx_bytes": peer.tx_bytes,
                 "connected": handshake > 0 && now.saturating_sub(handshake) < 180,
             })
         })
         .collect();
-    // The interface name is useful context but the tray only needs peers.
-    let _ = state_dir;
     Ok(Value::Array(rows))
 }
 

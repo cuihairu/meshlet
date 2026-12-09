@@ -1,11 +1,20 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 
-/**
- * Every `#[tauri::command]` registered by the tray host, with its argument
- * and result types. Calling a command not listed here, or with the wrong
- * argument shape, is a compile error instead of a silent runtime failure.
- * Keep in sync with apps/tray-app/src-tauri/src/commands.rs.
- */
+export type PeerSnapshot = {
+  peers: {
+    public_key: string;
+    endpoint: string;
+    allowed_ips: string;
+    connected: boolean;
+    rx_bytes: number;
+    tx_bytes: number;
+    last_handshake: number;
+  }[];
+  source: 'socket' | 'wireguard';
+  collected_at_secs: number;
+};
+
+/** Tauri command names, arguments and responses. Keep in sync with commands.rs. */
 export interface Commands {
   get_data_source: { args: undefined; result: 'socket' | 'files' };
   get_status: { args: undefined; result: Record<string, unknown> };
@@ -14,7 +23,7 @@ export interface Commands {
     args: { serverUrl: string; deviceName: string; hubEndpoint: string };
     result: void;
   };
-  get_peers: { args: undefined; result: Record<string, unknown>[] };
+  get_peers: { args: undefined; result: PeerSnapshot };
   get_direct_peers: { args: undefined; result: Record<string, unknown>[] };
   get_versions: { args: undefined; result: Record<string, unknown> };
   get_commands: { args: undefined; result: { name: string; group: string; args?: string[]; summary: string }[] };

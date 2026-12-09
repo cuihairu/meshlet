@@ -186,6 +186,7 @@ export interface NetCheckDeviceStat {
   latest_overall: NetCheckOverall;
   avg_score: number;
   runs: number;
+  latest_collected_at?: string | null;
   last_reported_at: string | null;
 }
 

@@ -99,7 +99,7 @@ impl WindowsNetworkBackend {
         let interfaces = parse_windows_interfaces_json(&interfaces);
 
         let wg = if self.tunnel_service_exists(&self.interface) {
-            self.read_tunnel_diag(&self.interface)
+            self.wg_peer_diagnostics_sync().unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -181,21 +181,33 @@ impl WindowsNetworkBackend {
 
     /// Read diagnostic readings from `wg.exe show <if> dump` (keeps the
     /// endpoint / handshake / transfer columns).
-    fn read_tunnel_diag(&self, tunnel_name: &str) -> Vec<WgPeerDiagnostic> {
-        let Some(exe) = self.find_wg_exe() else {
-            return Vec::new();
-        };
-        let Ok(out) = std::process::Command::new(&exe)
-            .args(["show", tunnel_name, "dump"])
+    pub fn wg_peer_diagnostics_sync(&self) -> Result<Vec<WgPeerDiagnostic>, NetworkError> {
+        let exe = self
+            .find_wg_exe()
+            .ok_or_else(|| NetworkError::Io("wg.exe not found".into()))?;
+        let out = std::process::Command::new(exe)
+            .args(["show", &self.interface, "dump"])
             .no_window()
             .output()
-        else {
-            return Vec::new();
-        };
+            .map_err(|error| NetworkError::Io(format!("read WireGuard peers: {error}")))?;
+        if !out.status.success() {
+            return Err(NetworkError::Io(format!(
+                "read WireGuard peers: {}",
+                out.status
+            )));
+        }
         let text = crate::windows_console::decode_output(&out.stdout);
-        text.lines()
-            .skip(1)
-            .filter_map(parse_wg_dump_diag_line_windows)
+        let mut lines = text.lines();
+        if lines.next().is_none() {
+            return Err(NetworkError::Io(
+                "WireGuard dump missing interface header".into(),
+            ));
+        }
+        lines
+            .map(|line| {
+                parse_wg_dump_diag_line_windows(line)
+                    .ok_or_else(|| NetworkError::Io("invalid WireGuard peer row".into()))
+            })
             .collect()
     }
 

@@ -2,11 +2,9 @@
 // NET-DIAG-3: per-device netcheck verdict ledger + cross-device aggregation.
 // ---------------------------------------------------------------------------
 //
-// The agent classifies each heartbeat's network snapshot into a
-// `meshlet_network::NetCheckVerdict` (overall + score + named findings) and
-// ships it inside `NetworkDiagnostics.netcheck`. The heartbeat handler writes
-// one row per verdict; this module persists it and reads back layered fault
-// statistics across all devices of a network.
+// This ledger stores acknowledged netcheck batches from agent journals and
+// still accepts live snapshots from older agents. Aggregation uses collection
+// time to compare verdicts across all devices of a network.
 //
 // `findings` is stored as a JSON array of `{id, severity, title}` — only the
 // aggregation keys; cause/remediation text stays in the client, never
@@ -59,7 +57,8 @@ pub struct NetCheckDeviceStat {
     pub latest_overall: String,
     pub avg_score: f64,
     pub runs: i64,
-    pub last_reported_at: Option<String>,
+    pub latest_collected_at: Option<String>,
+    pub last_reported_at: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -84,41 +83,55 @@ pub struct NetCheckRunDraft<'a> {
     pub reported_at: &'a str,
 }
 
-/// Append one verdict row. `reported_at` is the hub's receipt time (ISO-8601);
-/// `collected_at` is the agent's own stamp (may be null). `findings` is only
-/// the aggregation projection, not the full finding text.
-pub async fn insert_netcheck_run(
+/// Store a heartbeat batch atomically. Stable report IDs make a retry after
+/// a lost response safe. Legacy rows have a NULL report ID and can coexist.
+pub async fn insert_netcheck_runs(
     pool: &SqlitePool,
-    run: &NetCheckRunDraft<'_>,
+    runs: &[(Option<&str>, NetCheckRunDraft<'_>)],
 ) -> Result<(), sqlx::Error> {
-    let findings_json = serde_json::to_string(run.findings).unwrap_or_else(|_| "[]".to_string());
-    sqlx::query(
+    if runs.is_empty() {
+        return Ok(());
+    }
+    let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
         "INSERT INTO netcheck_runs \
-         (network_id, device_id, collected_at, overall, score, findings, reported_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(run.network_id)
-    .bind(run.device_id)
-    .bind(run.collected_at)
-    .bind(run.overall)
-    .bind(run.score as i64)
-    .bind(findings_json)
-    .bind(run.reported_at)
-    .execute(pool)
-    .await?;
+         (report_id, network_id, device_id, collected_at, overall, score, findings, reported_at) ",
+    );
+    query.push_values(runs, |mut row, (report_id, run)| {
+        row.push_bind(*report_id)
+            .push_bind(run.network_id)
+            .push_bind(run.device_id)
+            .push_bind(run.collected_at)
+            .push_bind(run.overall)
+            .push_bind(i64::from(run.score))
+            .push_bind(serde_json::to_string(run.findings).expect("findings contain only strings"))
+            .push_bind(run.reported_at);
+    });
+    query.push(" ON CONFLICT(network_id, device_id, report_id) DO NOTHING");
+    query.build().persistent(false).execute(pool).await?;
     Ok(())
 }
 
 /// Latest `limit` netcheck rows for a network (newest first), decoded enough
 /// for aggregation (overall / score / findings / device_id).
+type RecentRun = (
+    String,
+    String,
+    i64,
+    Vec<NetCheckFindingRow>,
+    Option<String>,
+    String,
+);
+
 async fn recent_runs(
     pool: &SqlitePool,
     network_id: &str,
     limit: u32,
-) -> Result<Vec<(String, String, i64, Vec<NetCheckFindingRow>, String)>, sqlx::Error> {
-    let rows: Vec<(String, String, i64, String, String)> = sqlx::query_as(
-        "SELECT overall, device_id, score, findings, collected_at \
-         FROM netcheck_runs WHERE network_id = ? ORDER BY id DESC LIMIT ?",
+) -> Result<Vec<RecentRun>, sqlx::Error> {
+    let rows: Vec<(String, String, i64, String, Option<String>, String)> = sqlx::query_as(
+        "SELECT overall, device_id, score, findings, \
+                strftime('%Y-%m-%dT%H:%M:%fZ', collected_at), reported_at \
+         FROM netcheck_runs WHERE network_id = ? \
+         ORDER BY COALESCE(julianday(collected_at), julianday(reported_at)) DESC, id DESC LIMIT ?",
     )
     .bind(network_id)
     .bind(limit as i64)
@@ -126,11 +139,19 @@ async fn recent_runs(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(overall, device_id, score, findings, collected_at)| {
-            let findings: Vec<NetCheckFindingRow> =
-                serde_json::from_str(&findings).unwrap_or_default();
-            (overall, device_id, score, findings, collected_at)
-        })
+        .map(
+            |(overall, device_id, score, findings, collected_at, reported_at)| {
+                let findings = serde_json::from_str(&findings).unwrap_or_default();
+                (
+                    overall,
+                    device_id,
+                    score,
+                    findings,
+                    collected_at,
+                    reported_at,
+                )
+            },
+        )
         .collect())
 }
 
@@ -169,7 +190,7 @@ pub async fn aggregate_netcheck(
     // findings co-occurrence
     let mut stats: std::collections::BTreeMap<String, NetCheckFindingStat> =
         std::collections::BTreeMap::new();
-    for (overall, _device, _score, findings, _collected) in &runs {
+    for (overall, _, _, findings, _, _) in &runs {
         let unhealthy = matches!(overall.as_str(), "degraded" | "down");
         for f in findings {
             let entry = stats
@@ -194,7 +215,7 @@ pub async fn aggregate_netcheck(
     {
         let mut seen: std::collections::HashMap<String, std::collections::BTreeSet<String>> =
             std::collections::HashMap::new();
-        for (_overall, device, _score, findings, _collected) in &runs {
+        for (_, device, _, findings, _, _) in &runs {
             for f in findings {
                 seen.entry(f.id.clone()).or_default().insert(device.clone());
             }
@@ -214,53 +235,41 @@ pub async fn aggregate_netcheck(
             .then_with(|| a.id.cmp(&b.id))
     });
 
-    // per-device stats (latest + average)
-    let mut per_device: std::collections::BTreeMap<String, (i64, i64, String, String, i64)> =
-        std::collections::BTreeMap::new(); // device_id -> (latest_score, sum, latest_overall, latest_collected, count)
-    for (overall, device, score, _findings, collected) in &runs {
-        let entry =
-            per_device
-                .entry(device.clone())
-                .or_insert((0, 0, String::new(), String::new(), 0));
-        if entry.4 == 0 {
-            entry.0 = *score;
-            entry.2 = overall.clone();
-            entry.3 = collected.clone();
+    // The first row for each device carries the latest verdict by event time.
+    let mut device_indices = std::collections::HashMap::<&str, usize>::new();
+    let mut devices = Vec::<NetCheckDeviceStat>::new();
+    for (overall, device, score, _, collected_at, reported_at) in &runs {
+        let index = *device_indices.entry(device).or_insert_with(|| {
+            let index = devices.len();
+            devices.push(NetCheckDeviceStat {
+                device_id: device.clone(),
+                name: names.get(device).cloned().unwrap_or_default(),
+                latest_score: *score,
+                latest_overall: overall.clone(),
+                avg_score: 0.0,
+                runs: 0,
+                latest_collected_at: collected_at.clone(),
+                last_reported_at: reported_at.clone(),
+            });
+            index
+        });
+        let stats = &mut devices[index];
+        stats.avg_score += *score as f64;
+        stats.runs += 1;
+        if reported_at > &stats.last_reported_at {
+            stats.last_reported_at.clone_from(reported_at);
         }
-        entry.1 += *score;
-        entry.4 += 1;
     }
-    let mut devices: Vec<NetCheckDeviceStat> = per_device
-        .into_iter()
-        .map(
-            |(device_id, (latest_score, sum, latest_overall, latest_collected, count))| {
-                let name = names.get(&device_id).cloned().unwrap_or_default();
-                NetCheckDeviceStat {
-                    device_id,
-                    name,
-                    latest_score,
-                    latest_overall,
-                    avg_score: sum as f64 / count as f64,
-                    runs: count,
-                    last_reported_at: if latest_collected.is_empty() {
-                        None
-                    } else {
-                        Some(latest_collected)
-                    },
-                }
-            },
-        )
-        .collect();
-    devices.sort_by(|a, b| b.last_reported_at.cmp(&a.last_reported_at));
+    for device in &mut devices {
+        device.avg_score /= device.runs as f64;
+    }
 
     // timeline (by UTC day, oldest first within the window)
     let mut days: std::collections::BTreeMap<String, (i64, i64, i64)> =
         std::collections::BTreeMap::new(); // day -> (sum, min, count)
-    for (_overall, _device, score, _findings, collected) in &runs {
-        if collected.is_empty() {
-            continue;
-        }
-        let day = collected.chars().take(10).collect::<String>();
+    for (_, _, score, _, collected, _) in &runs {
+        let Some(collected) = collected else { continue };
+        let day = collected[..10].to_owned();
         let entry = days.entry(day).or_insert((0, i64::MAX, 0));
         entry.0 += *score;
         entry.1 = entry.1.min(*score);
@@ -295,6 +304,13 @@ mod tests {
             severity: severity.into(),
             title: format!("{id} title"),
         }
+    }
+
+    async fn insert_netcheck_run(
+        pool: &SqlitePool,
+        run: &NetCheckRunDraft<'_>,
+    ) -> Result<(), sqlx::Error> {
+        insert_netcheck_runs(pool, &[(None, *run)]).await
     }
 
     async fn pool() -> SqlitePool {

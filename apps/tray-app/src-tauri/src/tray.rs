@@ -9,9 +9,23 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 pub(crate) fn tray_summary_text() -> String {
     let status = get_status();
     let state = status["state"].as_str().unwrap_or("unknown");
-    let peers = get_peers_blocking();
-    let (online, total) = i18n::peers_summary(&peers);
-    i18n::summary_line(state_tier(state), online, total, &i18n::read_tray_lang())
+    let lang = i18n::read_tray_lang();
+    let tier = state_tier(state);
+    match get_peers_blocking() {
+        Ok(snapshot) => {
+            let (online, total) = i18n::peers_summary(&snapshot.peers);
+            i18n::summary_line(tier, online, total, &lang)
+        }
+        Err(_) => {
+            let status = i18n::summary_line(tier, 0, 0, &lang);
+            let unavailable = if lang == "en" {
+                "Peers unavailable"
+            } else {
+                "对等节点读取失败"
+            };
+            format!("{status} · {unavailable}")
+        }
+    }
 }
 
 pub(crate) fn build_summary_item(

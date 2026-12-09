@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { invoke } from '../shared/tauri';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { invoke, type PeerSnapshot } from '../shared/tauri';
 import { currentLang, dictionary } from '../shared/lang';
 
 type Tier = 'online' | 'degraded' | 'error' | 'offline';
 type JsonRecord = Record<string, unknown>;
 type Status = JsonRecord & { tier?: string; state?: string; tooltip?: string; updated_at?: string; source?: string };
-type Peer = JsonRecord & { connected?: boolean; rx_bytes?: number; tx_bytes?: number; last_handshake?: number | string | null };
 type DiagnosticInterface = { name?: string; ipv4?: string; prefix?: number; state?: string };
 type Diagnostics = JsonRecord & { interfaces?: DiagnosticInterface[] };
 
@@ -14,6 +13,7 @@ const texts = dictionary({
     tiers: { online: 'Online', degraded: 'Degraded', error: 'Error', offline: 'Offline' },
     secsAgo: (s: number) => `${s}s ago`, minsAgo: (m: number) => `${m}m ago`, never: 'never',
     lastUpdate: 'Updated', noPeers: 'no peers', sourceSocket: 'agent socket', sourceFiles: 'local files',
+    peerLoading: 'Reading peers…', peerReadFailed: 'Peers unavailable', peerStale: 'Showing last successful reading', wireguard: 'WireGuard',
     device: 'Device', overlay: 'Overlay IP', peers: 'Peers online', tunnel: 'Tunnel', traffic: 'Traffic', handshake: 'Last handshake',
     links: 'Quick links', diag: 'Diagnostics', routes: 'Routes', ifaces: 'Interfaces', wg: 'WG peers', peersLink: 'Peers', direct: 'Direct', settings: 'Open Settings', logs: 'Logs',
     tunnelUp: 'up (interface present)', tunnelDown: 'down (no interface)', ipcUnavailable: 'Tauri IPC unavailable',
@@ -22,6 +22,7 @@ const texts = dictionary({
     tiers: { online: '在线', degraded: '降级', error: '异常', offline: '离线' },
     secsAgo: (s: number) => `${s} 秒前`, minsAgo: (m: number) => `${m} 分钟前`, never: '从未',
     lastUpdate: '更新于', noPeers: '暂无对等节点', sourceSocket: 'agent socket', sourceFiles: '本地文件',
+    peerLoading: '正在读取对等节点…', peerReadFailed: '对等节点读取失败', peerStale: '显示上次成功读取的数据', wireguard: 'WireGuard',
     device: '设备名称', overlay: 'Overlay IP', peers: '在线节点', tunnel: '隧道状态', traffic: '累计收发', handshake: '最近握手',
     links: '快捷入口', diag: '诊断', routes: '路由表', ifaces: '接口', wg: 'WG 对端', peersLink: '对等节点', direct: '直连', settings: '打开设置', logs: '日志目录',
     tunnelUp: 'up（接口在位）', tunnelDown: 'down（无接口）', ipcUnavailable: 'Tauri IPC 不可用',
@@ -70,11 +71,19 @@ export function Popup() {
   const [status, setStatus] = useState<Status>({});
   const [config, setConfig] = useState<JsonRecord>({});
   const [diagnostics, setDiagnostics] = useState<Diagnostics>({});
-  const [peers, setPeers] = useState<Peer[]>([]);
+  const [peerSnapshot, setPeerSnapshot] = useState<PeerSnapshot | null>(null);
+  const [peerError, setPeerError] = useState(false);
   const [ipcReady, setIpcReady] = useState(true);
+  const peersInFlight = useRef(false);
 
   const refreshLive = useCallback(() => {
-    void invoke('get_peers').then(setPeers).catch(() => setPeers([]));
+    if (peersInFlight.current) return;
+    peersInFlight.current = true;
+    void invoke('get_peers').then((snapshot) => {
+      setPeerSnapshot(snapshot);
+      setPeerError(false);
+    }).catch(() => setPeerError(true))
+      .finally(() => { peersInFlight.current = false; });
   }, []);
   const refreshDiagnostics = useCallback(() => {
     void invoke('get_diag').then(setDiagnostics).catch(() => setDiagnostics({}));
@@ -85,9 +94,8 @@ export function Popup() {
   }, [refreshLive]);
   const loadInitialData = useCallback(() => {
     void invoke('get_config').then(setConfig).catch(() => undefined);
-    refreshLive();
     refreshDiagnostics();
-  }, [refreshDiagnostics, refreshLive]);
+  }, [refreshDiagnostics]);
 
   useEffect(() => {
     let active = true;
@@ -127,6 +135,10 @@ export function Popup() {
   }, [refreshDiagnostics]);
 
   const tier: Tier = ['online', 'degraded', 'error', 'offline'].includes(String(status.tier)) ? status.tier as Tier : tierOf(status.state);
+  const peers = peerSnapshot?.peers ?? [];
+  const peerTooltip = peerSnapshot
+    ? `${peerSnapshot.source === 'socket' ? t.sourceSocket : t.wireguard} · ${new Date(peerSnapshot.collected_at_secs * 1000).toLocaleString()}`
+    : undefined;
   const online = peers.filter((peer) => peer.connected).length;
   const total = peers.length;
   const rx = peers.reduce((sum, peer) => sum + (peer.rx_bytes ?? 0), 0);
@@ -145,10 +157,17 @@ export function Popup() {
     <div className="bd"><div className="grid">
       <Card label={t.device} value={String(config.device_name ?? '—')} />
       <Card label={t.overlay} value={wgInterface ? `${wgInterface.ipv4}${wgInterface.prefix != null ? `/${wgInterface.prefix}` : ''}` : '—'} />
-      <div className="card"><div className="k">{t.peers}</div><div className={`v${total === 0 ? ' muted' : ''}`}>{total === 0 ? t.noPeers : `${online} / ${total}`}</div><div className="peerbar"><i style={{ background: '#5dcaa5', width: `${total ? Math.round(online / total * 100) : 0}%` }}/><i style={{ background: '#676d72', width: `${total ? 100 - Math.round(online / total * 100) : 100}%` }}/></div></div>
+      <div className="card" title={peerTooltip}>
+        <div className="k">{t.peers}</div>
+        <div className={`v${total === 0 ? ' muted' : ''}`}>
+          {total > 0 ? `${online} / ${total}` : peerError ? t.peerReadFailed : peerSnapshot ? t.noPeers : ipcReady ? t.peerLoading : '—'}
+        </div>
+        {peerError && peerSnapshot && <div className="k">{t.peerStale}</div>}
+        {total > 0 && <div className="peerbar"><i style={{ background: '#5dcaa5', width: `${Math.round(online / total * 100)}%` }}/><i style={{ background: '#676d72', width: `${100 - Math.round(online / total * 100)}%` }}/></div>}
+      </div>
       <Card label={t.tunnel} value={interfaces.length ? (tunnelUp ? t.tunnelUp : t.tunnelDown) : '—'} />
-      <Card label={t.traffic} value={`↓${bytes(rx)} ↑${bytes(tx)}`} />
-      <Card label={t.handshake} value={handshake(newestHandshake, t)} />
+      <Card label={t.traffic} value={peerSnapshot && (!peerError || total > 0) ? `↓${bytes(rx)} ↑${bytes(tx)}` : '—'} />
+      <Card label={t.handshake} value={peerSnapshot && (!peerError || total > 0) ? handshake(newestHandshake, t) : '—'} />
     </div>
     <div className="sec">{t.links}</div><div className="chips">
       <Chip label={t.diag} onClick={() => goto('diag')}><Icon><path d="M3 10h3l2-5 4 10 2-5h3"/></Icon></Chip>

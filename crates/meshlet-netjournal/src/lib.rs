@@ -5,11 +5,8 @@
 //! pipeline:
 //!
 //! - offline-first: rows accumulate while the machine is disconnected;
-//! - `reported` marks rows that have been observed while the agent could reach
-//!   the hub (the heartbeat carries the current verdict; the flag is flipped
-//!   for the whole backlog as soon as a heartbeat succeeds) — so "等有网的时
-//!   候汇报" is honest: pending counts stay visible until delivery was
-//!   actually possible;
+//! - `reported` marks rows explicitly acknowledged by the hub after storage;
+//!   unacknowledged rows remain queued for retry;
 //! - [NetJournal::analyze] turns the history into the answer to "which
 //!   situations keep causing instability": finding frequency in unhealthy
 //!   runs vs healthy runs, with the targeted remediation attached.
@@ -96,7 +93,13 @@ impl NetJournal {
                report_json TEXT NOT NULL
              );
              CREATE INDEX IF NOT EXISTS idx_netcheck_runs_overall
-               ON netcheck_runs(overall);",
+               ON netcheck_runs(overall);
+             CREATE TABLE IF NOT EXISTS netcheck_journal_identity (
+               singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+               journal_id TEXT NOT NULL
+             );
+             INSERT OR IGNORE INTO netcheck_journal_identity(singleton, journal_id)
+               VALUES (1, lower(hex(randomblob(16))));",
         )
         .map_err(|e| LedgerError(format!("migrate journal: {e}")))?;
         Ok(Self { conn })
@@ -173,21 +176,7 @@ impl NetJournal {
         self.append(verdict).map(Some)
     }
 
-    /// Flip `reported` for the whole backlog (called after a successful
-    /// heartbeat: with the hub reachable, delivery was actually possible).
-    /// Returns the number of rows flipped.
-    pub fn mark_all_reported(&self) -> Result<usize, LedgerError> {
-        self.conn
-            .execute(
-                "UPDATE netcheck_runs SET reported = 1 WHERE reported = 0",
-                [],
-            )
-            .map_err(|e| LedgerError(format!("mark reported: {e}")))
-    }
-
-    /// NET-DIAG-4: the oldest `limit` rows still pending delivery (ASC, so a
-    /// backlog upload drains in collection order and the caller can mark
-    /// exactly the rows it sent via [`Self::mark_reported_through`]).
+    /// The oldest `limit` rows still awaiting a delivery receipt.
     pub fn pending_rows(&self, limit: usize) -> Result<Vec<JournalRow>, LedgerError> {
         let mut stmt = self
             .conn
@@ -226,16 +215,40 @@ impl NetJournal {
             .collect()
     }
 
-    /// NET-DIAG-4: flip `reported` only for rows that were actually carried by
-    /// a successful heartbeat (ids `<= max_id`; a backlog capped below the
-    /// true backlog keeps the unsent tail pending). Returns rows flipped.
-    pub fn mark_reported_through(&self, max_id: i64) -> Result<usize, LedgerError> {
+    /// Stable namespace for report IDs, including entries written by older agents.
+    pub fn journal_id(&self) -> Result<String, LedgerError> {
         self.conn
-            .execute(
-                "UPDATE netcheck_runs SET reported = 1 WHERE reported = 0 AND id <= ?",
-                params![max_id],
+            .query_row(
+                "SELECT journal_id FROM netcheck_journal_identity WHERE singleton = 1",
+                [],
+                |row| row.get(0),
             )
-            .map_err(|e| LedgerError(format!("mark reported: {e}")))
+            .map_err(|e| LedgerError(format!("read journal identity: {e}")))
+    }
+
+    /// Mark only the local row IDs explicitly acknowledged by the hub.
+    pub fn mark_reported(&self, ids: impl IntoIterator<Item = i64>) -> Result<usize, LedgerError> {
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| LedgerError(format!("begin acknowledgement: {e}")))?;
+        let count = {
+            let mut statement = tx
+                .prepare_cached(
+                    "UPDATE netcheck_runs SET reported = 1 WHERE reported = 0 AND id = ?",
+                )
+                .map_err(|e| LedgerError(format!("prepare acknowledgement: {e}")))?;
+            let mut count = 0;
+            for id in ids {
+                count += statement
+                    .execute([id])
+                    .map_err(|e| LedgerError(format!("mark reported: {e}")))?;
+            }
+            count
+        };
+        tx.commit()
+            .map_err(|e| LedgerError(format!("commit acknowledgement: {e}")))?;
+        Ok(count)
     }
 
     /// Rows still pending their first delivery observation.
@@ -418,7 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn mark_all_reported_clears_backlog() {
+    fn mark_reported_clears_acknowledged_backlog() {
         let dir = tmp_dir("reported");
         let journal = NetJournal::open_in(&dir).unwrap();
         journal
@@ -438,60 +451,42 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(journal.pending_count().unwrap(), 2);
-        assert_eq!(journal.mark_all_reported().unwrap(), 2);
+        let ids: Vec<_> = journal
+            .pending_rows(2)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(journal.mark_reported(ids.iter().copied()).unwrap(), 2);
         assert_eq!(journal.pending_count().unwrap(), 0);
-        assert_eq!(journal.mark_all_reported().unwrap(), 0, "idempotent");
+        assert_eq!(journal.mark_reported(ids).unwrap(), 0, "idempotent");
     }
 
-    /// NET-DIAG-4: the pending backlog drains in collection order and only
-    /// rows that were actually carried by a successful heartbeat get marked.
     #[test]
-    fn pending_rows_drain_in_order_and_mark_through_is_exact() {
-        let dir = tmp_dir("pending-through");
+    fn pending_rows_drain_in_order_and_acknowledgements_are_exact() {
+        let dir = tmp_dir("pending-batch");
         let journal = NetJournal::open_in(&dir).unwrap();
-        journal
-            .append(&verdict(
-                Overall::Down,
-                10,
-                &["gateway-unreachable"],
-                "2026-12-07T01:00:00Z",
-            ))
-            .unwrap();
-        journal
-            .append(&verdict(
-                Overall::Degraded,
-                60,
-                &["tunnel-overload"],
-                "2026-12-07T01:05:00Z",
-            ))
-            .unwrap();
-        journal
-            .append(&verdict(
-                Overall::Down,
-                10,
-                &["dns-failure"],
-                "2026-12-07T01:10:00Z",
-            ))
-            .unwrap();
-        let pending = journal.pending_rows(10).unwrap();
-        assert_eq!(pending.len(), 3);
-        assert!(pending.windows(2).all(|w| w[0].id < w[1].id), "ASC order");
-        // A capped upload (first two rows only) leaves the tail pending.
-        let max_id = pending[1].id;
-        assert_eq!(journal.mark_reported_through(max_id).unwrap(), 2);
-        let rest = journal.pending_rows(10).unwrap();
-        assert_eq!(rest.len(), 1);
+        let sample = verdict(Overall::Down, 10, &["dns-failure"], "2026-12-07T01:10:00Z");
+        let inserted: Vec<_> = (0..151).map(|_| journal.append(&sample).unwrap()).collect();
+        let first_batch = journal.pending_rows(100).unwrap();
+        let mut ids: Vec<_> = first_batch.iter().map(|row| row.id).collect();
+        assert_eq!(ids, inserted[..100]);
+        assert_eq!(first_batch[0].verdict, sample);
+        // Acknowledging a newer row must leave every skipped row pending.
+        ids.push(inserted[150]);
+        assert_eq!(journal.mark_reported(ids.iter().copied()).unwrap(), 101);
+        let remaining: Vec<_> = journal
+            .pending_rows(100)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(remaining, inserted[100..150]);
+        assert_eq!(journal.mark_reported(ids).unwrap(), 0, "idempotent");
         assert_eq!(
-            rest[0].id, pending[2].id,
-            "only the unsent tail stays pending"
+            NetJournal::open_in(&dir).unwrap().journal_id().unwrap(),
+            journal.journal_id().unwrap()
         );
-        assert_eq!(
-            journal.mark_reported_through(max_id).unwrap(),
-            0,
-            "idempotent"
-        );
-        // The newest row keeps its verdict content through the roundtrip.
-        assert_eq!(rest[0].verdict.findings[0].id, "dns-failure");
     }
 
     #[test]

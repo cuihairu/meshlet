@@ -115,20 +115,42 @@ pub(crate) fn save_config(
     std::fs::write(config_path, content).map_err(|error| error.to_string())
 }
 
+#[derive(serde::Serialize)]
+pub(crate) struct PeerSnapshot {
+    pub(crate) peers: Vec<Value>,
+    source: &'static str,
+    collected_at_secs: u64,
+}
+
 /// Blocking peer snapshot shared by the tray menu summary and the async command.
-pub(crate) fn get_peers_blocking() -> Vec<Value> {
-    ask_agent(Request::Peers)
-        .and_then(|value| serde_json::from_value::<Vec<Value>>(value).ok())
-        .unwrap_or_else(crate::state::get_peers)
+pub(crate) fn get_peers_blocking() -> Result<PeerSnapshot, String> {
+    let agent = meshlet_local_ipc::call(&state_dir(), Request::Peers)
+        .map_err(|error| error.to_string())
+        .and_then(|value| serde_json::from_value(value).map_err(|error| error.to_string()));
+    let (peers, source) = match agent {
+        Ok(peers) => (peers, "socket"),
+        Err(agent_error) => {
+            let peers = crate::state::get_peers()
+                .map_err(|fallback_error| format!("{agent_error}; {fallback_error}"))?;
+            (peers, "wireguard")
+        }
+    };
+    let collected_at_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    Ok(PeerSnapshot {
+        peers,
+        source,
+        collected_at_secs,
+    })
 }
 
 #[tauri::command]
-pub(crate) async fn get_peers() -> Vec<Value> {
-    // Both the socket call and the old wg.exe fallback run off the main thread:
-    // a synchronous probe once froze the settings window (2026-11-20 imac report).
+pub(crate) async fn get_peers() -> Result<PeerSnapshot, String> {
     tauri::async_runtime::spawn_blocking(get_peers_blocking)
         .await
-        .unwrap_or_default()
+        .map_err(|error| error.to_string())?
 }
 
 /// Direct-peer table from the agent's reconciliation loop.

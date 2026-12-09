@@ -301,6 +301,9 @@ pub struct HeartbeatRequest {
     /// deserialization rejects and the agent then stops sending).
     #[serde(default)]
     pub netcheck_backlog: Vec<meshlet_network::NetCheckVerdict>,
+    /// Durable reports keyed by ID; an empty batch opts into the receipt protocol.
+    #[serde(default)]
+    pub netcheck_reports: Option<Vec<meshlet_network::NetCheckReport>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -314,6 +317,8 @@ pub struct HeartbeatResponse {
     /// Build version of every other Active node on this device's network
     /// ([`meshlet_domain::peer_versions_for`]); empty for a pending application.
     pub peers: Vec<meshlet_domain::PeerVersion>,
+    /// IDs already in the ledger, including any idempotent retries.
+    pub netcheck_ack: Vec<String>,
 }
 
 /// `POST /api/v1/agent/heartbeat`: records one agent report (+ optional
@@ -409,59 +414,6 @@ pub async fn heartbeat_handler(
         crate::persist::update_device_presence(state.auth.pool(), device)
             .await
             .map_err(|e| AgentApiError::Internal(e.to_string()))?;
-        // NET-DIAG-3: persist the netcheck verdict for the console's layered
-        // fault aggregation. A missing verdict (older agent / collection
-        // failure) is simply not appended — absence is not a fault, and the
-        // ledger only records what the agent actually classified. Failure to
-        // append must not break the heartbeat (the control plane keeps going).
-        let netcheck_finding_rows = |verdict: &meshlet_network::NetCheckVerdict| {
-            verdict
-                .findings
-                .iter()
-                .map(|f| meshlet_operations::persist::NetCheckFindingRow {
-                    id: f.id.clone(),
-                    severity: f.severity.as_str().to_string(),
-                    title: f.title.clone(),
-                })
-                .collect::<Vec<meshlet_operations::persist::NetCheckFindingRow>>()
-        };
-        if let Some(verdict) = req.diagnostics.as_ref().and_then(|d| d.netcheck.as_ref()) {
-            let findings = netcheck_finding_rows(verdict);
-            let _ = crate::persist::insert_netcheck_run(
-                state.auth.pool(),
-                &meshlet_operations::persist::NetCheckRunDraft {
-                    network_id: &network_id,
-                    device_id: &device_id.0,
-                    collected_at: verdict.collected_at.as_deref(),
-                    overall: verdict.overall.as_str(),
-                    score: verdict.score,
-                    findings: &findings,
-                    reported_at: &now,
-                },
-            )
-            .await;
-        }
-        // NET-DIAG-4: the offline backlog rides the first heartbeat that got
-        // through — append every row with its original collection time so the
-        // aggregation timeline shows the outage window. Capped server-side
-        // (a flood guard; the honest agent caps itself lower). Same discipline:
-        // a failed append never breaks the heartbeat.
-        for verdict in req.netcheck_backlog.iter().take(200) {
-            let findings = netcheck_finding_rows(verdict);
-            let _ = crate::persist::insert_netcheck_run(
-                state.auth.pool(),
-                &meshlet_operations::persist::NetCheckRunDraft {
-                    network_id: &network_id,
-                    device_id: &device_id.0,
-                    collected_at: verdict.collected_at.as_deref(),
-                    overall: verdict.overall.as_str(),
-                    score: verdict.score,
-                    findings: &findings,
-                    reported_at: &now,
-                },
-            )
-            .await;
-        }
     } else {
         // Pending application: the evidence goes to device_registrations (the only evidence channel before approval).
         let evidence = req
@@ -479,6 +431,12 @@ pub async fn heartbeat_handler(
         .await
         .map_err(|e| AgentApiError::Internal(e.to_string()))?;
     }
+    drop(_persist);
+    let netcheck_ack = if device.is_some() {
+        store_heartbeat_netchecks(state.auth.pool(), &network_id, &device_id.0, &now, &req).await
+    } else {
+        Vec::new()
+    };
     // Metrics (§17.2 agent heartbeat counter) + structured log (§17.1: device component event).
     state.metrics.record_agent_heartbeat();
     crate::op_log!(
@@ -508,7 +466,77 @@ pub async fn heartbeat_handler(
         last_seen_at: Some(now),
         server_version: meshlet_domain::build_version().to_string(),
         peers,
+        netcheck_ack,
     }))
+}
+
+async fn store_heartbeat_netchecks(
+    pool: &sqlx::SqlitePool,
+    network_id: &str,
+    device_id: &str,
+    now: &str,
+    req: &HeartbeatRequest,
+) -> Vec<String> {
+    use meshlet_operations::persist::{NetCheckFindingRow, NetCheckRunDraft};
+
+    const MAX_REPORTS: usize = 200;
+    let reports: Vec<_> = match &req.netcheck_reports {
+        Some(reports) => reports
+            .iter()
+            .take(MAX_REPORTS)
+            .map(|report| (Some(report.id.as_str()), &report.verdict))
+            .collect(),
+        None => req
+            .diagnostics
+            .as_ref()
+            .and_then(|diag| diag.netcheck.as_ref())
+            .into_iter()
+            .chain(req.netcheck_backlog.iter().take(MAX_REPORTS))
+            .map(|verdict| (None, verdict))
+            .collect(),
+    };
+    let findings: Vec<Vec<_>> = reports
+        .iter()
+        .map(|(_, verdict)| {
+            verdict
+                .findings
+                .iter()
+                .map(|finding| NetCheckFindingRow {
+                    id: finding.id.clone(),
+                    severity: finding.severity.as_str().to_string(),
+                    title: finding.title.clone(),
+                })
+                .collect()
+        })
+        .collect();
+    let runs: Vec<_> = reports
+        .iter()
+        .zip(&findings)
+        .map(|(&(id, verdict), findings)| {
+            (
+                id,
+                NetCheckRunDraft {
+                    network_id,
+                    device_id,
+                    collected_at: verdict.collected_at.as_deref(),
+                    overall: verdict.overall.as_str(),
+                    score: verdict.score,
+                    findings,
+                    reported_at: now,
+                },
+            )
+        })
+        .collect();
+    match crate::persist::insert_netcheck_runs(pool, &runs).await {
+        Ok(()) => reports
+            .into_iter()
+            .filter_map(|(id, _)| id.map(str::to_owned))
+            .collect(),
+        Err(error) => {
+            tracing::warn!(%error, network_id, device_id, "netcheck batch not persisted");
+            Vec::new()
+        }
+    }
 }
 
 /// `GET /api/v1/agent/device/desired`: this device's desired dataplane plan.

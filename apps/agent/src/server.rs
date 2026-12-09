@@ -199,6 +199,8 @@ pub struct HeartbeatReceipt {
     pub server_version: String,
     #[serde(default)]
     pub peers: Vec<PeerVersion>,
+    #[serde(default)]
+    pub netcheck_ack: Option<Vec<String>>,
 }
 
 /// Remembers whether the hub accepted the heartbeat's newer fields.
@@ -208,12 +210,12 @@ pub struct HeartbeatReceipt {
 /// would fail with a 4xx. The first such rejection is retried once without the
 /// version field, and the hub is remembered as "older than this agent" for the
 /// rest of the process so later heartbeats go straight to the accepted shape.
-/// The same machinery covers the NET-DIAG-4 `netcheck_backlog` field (the
-/// offline ledger upload) independently of the version fields.
+/// A hub that rejects `netcheck_reports` can advertise support in a later
+/// receipt, allowing queued diagnostics to resume after an in-place upgrade.
 #[derive(Debug, Default)]
 pub struct HubCompat {
     hub_lacks_versions: std::sync::atomic::AtomicBool,
-    hub_lacks_backlog: std::sync::atomic::AtomicBool,
+    hub_lacks_netcheck_reports: std::sync::atomic::AtomicBool,
 }
 
 impl HubCompat {
@@ -223,9 +225,9 @@ impl HubCompat {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    fn backlog_accepted(&self) -> bool {
+    fn netcheck_reports_accepted(&self) -> bool {
         !self
-            .hub_lacks_backlog
+            .hub_lacks_netcheck_reports
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 }
@@ -235,7 +237,7 @@ impl HubCompat {
 /// authentication or availability failures - or a 4xx about some other field -
 /// that must keep their own meaning.
 fn is_field_rejected(error: &str, field: &str) -> bool {
-    error.contains("server returned 4") && error.contains(field)
+    error.contains("server returned 4") && error.contains(&format!("unknown field `{field}`"))
 }
 
 /// Whether an error is a hub rejecting the `agent_version` field itself.
@@ -257,14 +259,11 @@ pub fn heartbeat(
     direct_links: Vec<meshlet_domain::DirectLinkStatus>,
     diagnostics: Option<meshlet_network::NetworkDiagnostics>,
     hostname: Option<String>,
-    // NET-DIAG-4: the offline netcheck ledger backlog (oldest first). Rows
-    // already delivered are never in it again — the agent only passes what the
-    // local journal still marks pending. Empty = omit the field entirely, so
-    // an older hub never even sees it.
-    netcheck_backlog: &[meshlet_network::NetCheckVerdict],
+    netcheck_reports: Option<&[meshlet_network::NetCheckReport]>,
     compat: &HubCompat,
 ) -> Result<HeartbeatReceipt, String> {
-    let send = |agent_version: Option<&str>, with_backlog: bool| {
+    let send = |agent_version: Option<&str>,
+                reports: Option<&[meshlet_network::NetCheckReport]>| {
         let url = format!(
             "{}/api/v1/agent/heartbeat",
             server_url.trim_end_matches('/')
@@ -278,9 +277,9 @@ pub fn heartbeat(
             "hostname": hostname,
             "agent_version": agent_version,
         });
-        if with_backlog && !netcheck_backlog.is_empty() {
-            payload["netcheck_backlog"] = serde_json::to_value(netcheck_backlog)
-                .map_err(|e| format!("encode netcheck backlog: {e}"))?;
+        if let Some(reports) = reports {
+            payload["netcheck_reports"] = serde_json::to_value(reports)
+                .map_err(|e| format!("encode netcheck reports: {e}"))?;
         }
         let req = http_agent()
             .post(&url)
@@ -289,23 +288,28 @@ pub fn heartbeat(
             .send(payload.to_string().as_bytes());
         read(req)
     };
-    let with_backlog = compat.backlog_accepted() && !netcheck_backlog.is_empty();
-    // Backward-compatible send loop: a hub older than this agent may lack the
-    // version fields, the backlog field, or both — each rejection of a known-
-    // new field is remembered and retried once without it (a hub that answers
-    // with a 4xx about something else, transport or auth failures keep their
-    // own meaning and are returned as-is).
+    send_heartbeat(compat, netcheck_reports, send)
+}
+
+fn send_heartbeat(
+    compat: &HubCompat,
+    netcheck_reports: Option<&[meshlet_network::NetCheckReport]>,
+    mut send: impl FnMut(
+        Option<&str>,
+        Option<&[meshlet_network::NetCheckReport]>,
+    ) -> Result<String, String>,
+) -> Result<HeartbeatReceipt, String> {
     let mut agent_version = compat
         .version_fields_accepted()
         .then(meshlet_domain::build_version);
-    let mut with_backlog = with_backlog;
+    let mut reports = netcheck_reports.filter(|_| compat.netcheck_reports_accepted());
     let body = loop {
-        match send(agent_version, with_backlog) {
-            Err(error) if with_backlog && is_field_rejected(&error, "netcheck_backlog") => {
+        match send(agent_version, reports) {
+            Err(error) if reports.is_some() && is_field_rejected(&error, "netcheck_reports") => {
                 compat
-                    .hub_lacks_backlog
+                    .hub_lacks_netcheck_reports
                     .store(true, std::sync::atomic::Ordering::Relaxed);
-                with_backlog = false;
+                reports = None;
             }
             Err(error) if agent_version.is_some() && is_body_rejected(&error) => {
                 compat
@@ -322,6 +326,19 @@ pub fn heartbeat(
         tracing::debug!(%error, "heartbeat receipt carries no version information");
         HeartbeatReceipt::default()
     });
+    if receipt.netcheck_ack.is_some() {
+        compat
+            .hub_lacks_netcheck_reports
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+    if reports.is_none() {
+        // An empty acknowledgement can advertise support. Only a request that
+        // carried reports can confirm their delivery.
+        return Ok(HeartbeatReceipt {
+            netcheck_ack: None,
+            ..receipt
+        });
+    }
     Ok(receipt)
 }
 
@@ -447,21 +464,57 @@ mod tests {
     #[test]
     fn only_a_rejection_of_the_backlog_field_disables_the_backlog() {
         assert!(is_field_rejected(
-            "server returned 422: unknown field `netcheck_backlog`, expected one of `hostname`",
-            "netcheck_backlog"
+            "server returned 422: unknown field `netcheck_reports`, expected one of `hostname`",
+            "netcheck_reports"
         ));
         assert!(!is_field_rejected(
             "server returned 400: bad timestamp",
-            "netcheck_backlog"
+            "netcheck_reports"
         ));
         assert!(!is_field_rejected(
             "server returned 401: unauthorized",
-            "netcheck_backlog"
+            "netcheck_reports"
         ));
         assert!(!is_field_rejected(
             "transport failure: connection refused",
-            "netcheck_backlog"
+            "netcheck_reports"
         ));
+    }
+
+    #[test]
+    fn old_hub_omits_ack_and_an_upgrade_resumes_reports() {
+        let compat = HubCompat::default();
+        let reports = [meshlet_network::NetCheckReport {
+            id: "journal:1".into(),
+            verdict: serde_json::from_str(
+                r#"{"collected_at":null,"overall":"unknown","score":0,"findings":[]}"#,
+            )
+            .unwrap(),
+        }];
+        let mut attempts = Vec::new();
+        let receipt = send_heartbeat(&compat, Some(&reports), |_, batch| {
+            attempts.push(batch.is_some());
+            if batch.is_some() {
+                Err("server returned 422: unknown field `netcheck_reports`".into())
+            } else {
+                Ok(r#"{"online_state":"online"}"#.into())
+            }
+        })
+        .unwrap();
+        assert_eq!(attempts, [true, false]);
+        assert_eq!(receipt.netcheck_ack, None);
+
+        send_heartbeat(&compat, Some(&reports), |_, batch| {
+            assert!(batch.is_none());
+            Ok(r#"{"netcheck_ack":[]}"#.into())
+        })
+        .unwrap();
+        let receipt = send_heartbeat(&compat, Some(&reports), |_, batch| {
+            assert_eq!(batch.unwrap()[0].id, "journal:1");
+            Ok(r#"{"netcheck_ack":["journal:1"]}"#.into())
+        })
+        .unwrap();
+        assert_eq!(receipt.netcheck_ack.unwrap(), ["journal:1"]);
     }
 
     #[test]

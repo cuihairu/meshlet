@@ -144,6 +144,10 @@ impl MacSystemBackend {
         self.base.diagnostics_sync()
     }
 
+    pub fn wg_peer_diagnostics_sync(&self) -> Result<Vec<crate::WgPeerDiagnostic>, NetworkError> {
+        self.base.wg_peer_diagnostics_sync()
+    }
+
     pub fn ping_rtt_ms(&self, target: Ipv4Addr) -> Option<u128> {
         self.base.ping_rtt_ms(target)
     }

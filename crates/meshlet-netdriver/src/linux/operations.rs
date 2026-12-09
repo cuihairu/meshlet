@@ -93,6 +93,22 @@ impl LinuxNetworkBackend {
         Ok(String::from_utf8_lossy(&dump.stdout).into_owned())
     }
 
+    pub fn wg_peer_diagnostics_sync(&self) -> Result<Vec<crate::WgPeerDiagnostic>, NetworkError> {
+        let dump = self.wg_dump_on_interface()?;
+        let mut lines = dump.lines();
+        if lines.next().is_none() {
+            return Err(NetworkError::Io(
+                "WireGuard dump missing interface header".into(),
+            ));
+        }
+        lines
+            .map(|line| {
+                parse_wg_dump_diag_line(line)
+                    .ok_or_else(|| NetworkError::Io("invalid WireGuard peer row".into()))
+            })
+            .collect()
+    }
+
     /// The managed interface's actual IPv4 address (the one-line format of
     /// `ip -4 -o addr show dev <if>`, reusing [`parse_ip_octet_addrs`] line
     /// parsing). Returns None when unreadable.
@@ -264,16 +280,7 @@ impl LinuxNetworkBackend {
 
         // wg-mlt readings: `wg show <if> dump` (first line the interface,
         // then one peer per line).
-        let wg = self
-            .run(&["wg", "show", &self.interface, "dump"])
-            .map(|out| {
-                String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .skip(1)
-                    .filter_map(parse_wg_dump_diag_line)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let wg = self.wg_peer_diagnostics_sync().unwrap_or_default();
 
         // Link imaging: derived from the same read-only snapshots above (no extra
         // commands). Multiple default routes / overlay interfaces are the drift

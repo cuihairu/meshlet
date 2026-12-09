@@ -134,6 +134,7 @@ mod tests {
 
     fn receipt(server_version: &str, peers: &[(&str, Option<&str>)]) -> HeartbeatReceipt {
         HeartbeatReceipt {
+            netcheck_ack: None,
             server_version: server_version.to_string(),
             peers: peers
                 .iter()
