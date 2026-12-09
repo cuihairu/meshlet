@@ -8,9 +8,11 @@ mod tests {
     }
 
     #[test]
+    // Read the source entry, not dist/: dist/ is gitignored, so reading it would only pass
+    // after a frontend build.
     fn settings_page_is_built_as_a_react_entry() {
-        let html = std::fs::read_to_string(tray_dir().join("dist/index.html"))
-            .expect("read built settings page; run the frontend build first");
+        let html = std::fs::read_to_string(tray_dir().join("index.html"))
+            .expect("read settings page entry");
         assert!(
             html.contains("id=\"root\""),
             "settings page must have a React root"
@@ -20,8 +22,8 @@ mod tests {
             "settings page must load its module bundle"
         );
         assert!(
-            html.contains("/assets/"),
-            "settings page must reference generated assets"
+            html.contains("src/settings/main.tsx"),
+            "settings page must load the settings React entry"
         );
     }
 
