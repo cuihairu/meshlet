@@ -1,6 +1,6 @@
 # migrations
 
-SQLx migrations 落库目录。当前版本：`018_netcheck_runs.sql`。
+SQLx migrations 落库目录。当前版本：`019_netcheck_delivery.sql`。
 
 | 版本 | 内容 |
 | --- | --- |
@@ -22,6 +22,7 @@ SQLx migrations 落库目录。当前版本：`018_netcheck_runs.sql`。
 | 016_tasks_confirm | MT-003 用户确认交互：`tasks` 增 `confirmed_at` / `rejected_at`（用户侧确认/驳回时刻，agent 端点无确认能力）+ `parent_task_id`（重跑新代指向被驳回任务） |
 | 017_device_labels | MT-005 设备标签任务路由：`devices.labels`（JSON 对象，默认 `'{}'`）+ `tasks.required_labels`（调度约束随载荷持久化，重启不丢） |
 | 018_netcheck_runs | NET-DIAG-2/3 每设备网络体检判定账本：`netcheck_runs`（network_id / device_id / collected_at / overall / score / findings JSON / reported_at）+ `idx_netcheck_network`、`idx_netcheck_device`（跨设备分层故障统计的读取路径） |
+| 019_netcheck_delivery | NET-DIAG 上报投递可靠性：`netcheck_runs.report_id` + `idx_netcheck_report`（network_id / device_id / report_id 唯一，重复上报幂等）+ `idx_netcheck_collected`（按收集时刻倒序的读取路径） |
 
 ## 应用方式
 

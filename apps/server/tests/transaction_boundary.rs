@@ -4,6 +4,7 @@ use axum::Router;
 use http_body_util::BodyExt;
 use meshlet_domain::PresenceThresholds;
 use serde_json::{json, Value};
+use sqlx::AssertSqlSafe;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
@@ -123,25 +124,26 @@ async fn call(
     (status, body(response).await)
 }
 
+// The interpolated identifiers come only from literals in this test file.
 async fn trigger(ctx: &Ctx, name: &str, table: &str) {
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "CREATE TRIGGER {name} BEFORE INSERT ON {table}
          BEGIN SELECT RAISE(FAIL, '{name}'); END"
-    ))
+    )))
     .execute(&ctx.pool)
     .await
     .unwrap();
 }
 
 async fn drop_trigger(ctx: &Ctx, name: &str) {
-    sqlx::query(&format!("DROP TRIGGER {name}"))
+    sqlx::query(AssertSqlSafe(format!("DROP TRIGGER {name}")))
         .execute(&ctx.pool)
         .await
         .unwrap();
 }
 
 async fn counts(ctx: &Ctx, table: &str) -> i64 {
-    sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+    sqlx::query_scalar(AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
         .fetch_one(&ctx.pool)
         .await
         .unwrap()
