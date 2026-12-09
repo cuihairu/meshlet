@@ -182,6 +182,9 @@ mod windows_detect_tests {
             running_wireguard_tunnel_name(text),
             Some("wg-meshlet".to_string())
         );
-        assert_eq!(running_wireguard_tunnel_name("SERVICE_NAME: Dnscache\n"), None);
+        assert_eq!(
+            running_wireguard_tunnel_name("SERVICE_NAME: Dnscache\n"),
+            None
+        );
     }
 }

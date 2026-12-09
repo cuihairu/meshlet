@@ -70,19 +70,19 @@ fn wg_readable(interface: &str) -> bool {
     #[cfg(windows)]
     {
         let service = wg_tunnel_service_name(interface);
-        return std::process::Command::new("sc")
+        std::process::Command::new("sc")
             .args(["query", &service])
             .output()
             .map(|output| output.status.success())
-            .unwrap_or(false);
+            .unwrap_or(false)
     }
     #[cfg(not(windows))]
     {
-        return std::process::Command::new("wg")
+        std::process::Command::new("wg")
             .args(["show", interface, "dump"])
             .output()
             .map(|output| output.status.success())
-            .unwrap_or(false);
+            .unwrap_or(false)
     }
 }
 
@@ -198,9 +198,9 @@ pub(crate) fn format_bytes(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_bytes, peer_mode};
     #[cfg(windows)]
     use super::wg_tunnel_service_name;
+    use super::{format_bytes, peer_mode};
 
     #[test]
     fn usage_works() {
