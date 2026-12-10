@@ -32,9 +32,17 @@ needed; the agent runs in the user session, not as a machine service):
   agent.key                            generated once, then preserved
   state\                               agent state directory
 
-Autostart: HKCU Run entries start both the agent (hidden) and the tray app at
-logon. The tray app locates its configuration itself (no arguments); its
-autostart entry uses the same 'meshlet' value the app's settings page manages.
+Autostart: two models are supported, and this script does not mix them.
+  - Default: HKCU Run entries start both the agent (hidden) and the tray app at
+    logon.
+  - Service: if a `MeshletAgent` service exists, the SCM owns the agent and this
+    script removes the HKCU Run agent entry instead of re-creating it, so an
+    upgrade cannot resurrect a second launcher. Install it with
+    `install-agent-service.ps1`, and converge a host that already has both with
+    `migrate-to-service.ps1`.
+The tray app is always started via HKCU Run (it needs an interactive session)
+and locates its configuration itself (no arguments); its autostart entry uses
+the same 'meshlet' value the app's settings page manages.
 Legacy cleanup: the retired meshlet-tray-host.exe process/Run entry/autostart
 task is stopped and removed on upgrade. Started from an SSH session the tray
 lands in session 0 (icon invisible) — run from a logon session, or use a
@@ -256,7 +264,18 @@ $trayCmd = "`"$trayExe`""
 # Set-ItemProperty cannot create a registry key; ensure it exists (a clean
 # image may not have created HKCU Run yet) before writing autostart entries.
 New-Item -Path $runKey -Force | Out-Null
-if ($NoStart) {
+# A host migrated to the service model (see migrate-to-service.ps1) must not get
+# its HKCU Run agent entry back on the next upgrade: the SCM is the only launcher
+# there, and a second one yields two agents competing for the single-instance
+# lock and for the executable file during upgrades. The tray entry is always
+# (re)written — the tray needs an interactive session and is never a service.
+$serviceHostsAgent = $null -ne (Get-Service -Name 'MeshletAgent' -ErrorAction SilentlyContinue)
+if ($serviceHostsAgent) {
+    Remove-ItemProperty -Path $runKey -Name 'meshlet-agent' -ErrorAction SilentlyContinue
+    Write-Host 'MeshletAgent service detected: the SCM owns the agent; HKCU Run agent entry removed.'
+    Set-ItemProperty -Path $runKey -Name 'meshlet' -Value $trayCmd
+}
+elseif ($NoStart) {
     Remove-ItemProperty -Path $runKey -Name 'meshlet-agent' -ErrorAction SilentlyContinue
 }
 else {
@@ -267,7 +286,7 @@ else {
 }
 
 # --- Start now if it is not already running ---
-if (-not $NoStart -and -not (Get-Process -Name 'meshlet-agent' -ErrorAction SilentlyContinue)) {
+if (-not $NoStart -and -not $serviceHostsAgent -and -not (Get-Process -Name 'meshlet-agent' -ErrorAction SilentlyContinue)) {
     Start-Process -FilePath $agentExe `
         -ArgumentList $configPath `
         -WindowStyle Hidden

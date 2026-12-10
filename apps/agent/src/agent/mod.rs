@@ -282,6 +282,9 @@ pub struct Agent {
     /// file under `~/.ssh`).
     ssh_config_sync: meshlet_config::SshConfigSyncConfig,
     ssh_sync_status_path: std::path::PathBuf,
+    /// Set once the "running as a system account while `target_homes` is empty"
+    /// warning has been logged, so a per-round sync does not repeat it.
+    ssh_sync_warned_system_profile_home: bool,
     /// MCP local service (`[mcp] enabled`, off by default): lets AI clients
     /// query this machine's mesh facts over loopback. `None` = not enabled
     /// (not listening).
@@ -607,6 +610,7 @@ impl Agent {
             recovery: RecoveryGate::new(recovery_required),
             ssh_config_sync: config.ssh_config_sync,
             ssh_sync_status_path: crate::ssh_sync::status_path(&config.state_dir),
+            ssh_sync_warned_system_profile_home: false,
             mcp_server,
             slo,
         }

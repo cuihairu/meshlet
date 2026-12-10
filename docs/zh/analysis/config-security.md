@@ -62,6 +62,25 @@ Hub 可为网络内每台在线设备下发 SSH 主机别名，运维即可用 `
 
 Include 行与片段路径是同一份契约的两半，因此有测试（`fragment_path_and_include_line_agree`）把二者钉在一起：只改一边时 Include 会指向一个没人写入的文件，`ssh <别名>` 静默失效、任何地方都不报错。
 
+**以服务方式运行时必须配置 `target_homes`**
+
+推荐的主机形态是把 agent 装成服务（`MeshletAgent`，LocalSystem，`start=auto`），与 ZeroTier 的 `ZeroTierOneService` 同构。该模型把引擎与界面分开：服务负责路由、网卡与数据面，托盘仍作为用户进程运行（图标需要交互式会话）。
+
+有一个后果容易被忽略：`target_homes` 为空表示“使用本进程账户的 home”。以用户会话运行时那是人的 home；以服务运行时那是 LocalSystem 的 home —— `%WINDIR%\system32\config\systemprofile`，片段会写到任何交互式 `ssh` 都不会读取的地方，而用户 config 里那行 `Include` 指向的文件永远不会有内容。表现为 SSH 别名静默无法解析，且任何一层都不报错。
+
+因此服务托管的 agent 必须显式指定交互用户 home：
+
+```toml
+[ssh_config_sync]
+enabled = true
+manage_include = true
+target_homes = ["C:/Users/<用户>"]
+```
+
+agent 会检测这种情况（解析到的 home 是系统 profile 时告警一次并点名 `target_homes`），而不是静默写入系统 profile。`scripts/migrate-to-service.ps1` 在转换主机后也会打印同样的提醒。
+
+**存量主机迁移**：早期安装会同时留下多个启动器——`install.ps1` 写的 HKCU Run agent 项、开机/登录计划任务，部分主机还有服务。两个 agent 会争抢单实例锁与可执行文件，导致“实际在跑哪个构建”与“片段写进谁的 home”都不可预测。`scripts/migrate-to-service.ps1` 把主机收敛为仅服务一个启动器（移除多余任务与 HKCU Run 的 agent 项，保留托盘项）；同时 `install.ps1` 在检测到服务已存在时不再重建 agent 的 Run 项，避免升级把重复启动器又带回来。
+
 【待核】信任模型（[存档 §16.1](/zh/review/chatgpt-2026-10-13#_16-1-信任模型)）：默认不信任未加入设备、已撤销设备、未授权用户、任意 CIDR、未验证配置、
 公网管理请求、Agent 上报的任意路由/状态数据。
 

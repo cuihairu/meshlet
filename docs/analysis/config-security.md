@@ -73,3 +73,41 @@ The Include line and the fragment path are two halves of one contract, so a test
 (`fragment_path_and_include_line_agree`) pins them together: if only one side
 moves, the Include points at a file nothing writes and `ssh <alias>` stops
 resolving with no error anywhere.
+
+### Running as a service: `target_homes` is required
+
+The recommended host layout runs the agent as a service (`MeshletAgent`,
+LocalSystem, `start=auto`), the same model ZeroTier uses for
+`ZeroTierOneService`. That model separates the engine from the UI: the service
+owns routes, adapters and the data plane, while the tray stays a user process
+because its icon needs an interactive session.
+
+One consequence is easy to miss. An empty `target_homes` means "the home of the
+account this process runs as". For a user-session agent that is the human's home.
+For a service it is LocalSystem's home — `%WINDIR%\system32\config\systemprofile`
+— so the fragment is written somewhere no interactive `ssh` will ever read it,
+and the user's config gains an `Include` for a path that never fills in. SSH
+aliases then silently fail to resolve, with no error at any layer.
+
+So on a service-hosted agent, name the interactive user's home explicitly:
+
+```toml
+[ssh_config_sync]
+enabled = true
+manage_include = true
+target_homes = ["C:/Users/<user>"]
+```
+
+The agent detects the case (it warns once, naming `target_homes`, when the
+resolved home is a system profile) rather than writing quietly into the system
+profile. `scripts/migrate-to-service.ps1` prints the same reminder after
+converting a host.
+
+Migrating an existing host: earlier installs left several launchers active — the
+HKCU Run agent entry from `install.ps1`, a boot/logon task, and in some cases the
+service as well. Two agents then compete for the single-instance lock and for the
+executable file, which makes both the running build and the resulting home
+directory unpredictable. `scripts/migrate-to-service.ps1` converges a host to the
+service alone (removing the redundant tasks and the HKCU Run agent entry, keeping
+the tray entry), and `install.ps1` no longer re-creates the agent Run entry on
+hosts where the service already exists.

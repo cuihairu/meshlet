@@ -1,0 +1,37 @@
+feat(scripts): converge Windows hosts to a single service launcher
+
+Existing hosts carried several agent launchers at once: the HKCU Run entry that
+`install.ps1` writes, a boot/logon scheduled task, and in some cases the
+`MeshletAgent` service as well. Two live agents then compete for the
+single-instance lock and for the executable file, and the outcome is
+unpredictable in two ways that matter:
+
+- *Which build is running* depends on who started last. A binary copy fails with
+  "file is in use" while the non-service launcher holds the exe open, so upgrades
+  silently leave a mixed state.
+- *Which home the agent resolves* depends on the account it runs as. The service
+  runs as LocalSystem, whose home is the system profile, so a `~`-relative
+  artifact lands in `%WINDIR%\system32\config\systemprofile` and never reaches the
+  human. The observed symptom was an SSH fragment written there while the user's
+  own `~/.meshlet/` stayed empty.
+
+`scripts/migrate-to-service.ps1` converges a host to the service alone: it removes
+the redundant agent tasks and the HKCU Run agent entry, keeps the tray entry (the
+tray needs an interactive session and is never a service), and reconverges the
+service to `start=auto`, LocalSystem, restart-on-failure. It is idempotent, and
+`-WhatIf` previews without elevation — that is exactly when an operator wants to
+see what it would do, so the dry run must not require the privilege it is only
+reporting on.
+
+`install.ps1` no longer re-creates the HKCU Run agent entry on hosts where the
+service already exists. Without that, every upgrade resurrected the duplicate
+launcher that had just been removed.
+
+The agent now also says something when it would write into a system profile with
+an empty `target_homes`, instead of writing quietly. That is not an error — a
+user-session agent legitimately writes to its own home — but the failure mode is
+silent (SSH aliases simply do not resolve), so it is worth one clear line naming
+the setting that fixes it.
+
+Both the English and Chinese security analyses record the reasoning, including
+why the service model requires `target_homes` for anything user-facing.
