@@ -14,7 +14,28 @@ fn committed_path() -> PathBuf {
 
 fn rendered() -> String {
     let doc = meshlet_server::openapi::document();
-    let mut text = serde_json::to_string_pretty(&doc).expect("document serializes");
+    canonical(&serde_json::to_value(doc).expect("document serializes"))
+}
+
+/// Render JSON with object keys sorted. `serde_json` orders maps by insertion
+/// unless `preserve_order` is on, and utoipa's maps are `IndexMap`, so the order
+/// can differ between builds; the contract is the content, not the order.
+fn canonical(value: &serde_json::Value) -> String {
+    fn sort_keys(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                let sorted: std::collections::BTreeMap<String, serde_json::Value> =
+                    std::mem::take(map).into_iter().collect();
+                map.extend(sorted);
+                map.values_mut().for_each(sort_keys);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(sort_keys),
+            _ => {}
+        }
+    }
+    let mut value = value.clone();
+    sort_keys(&mut value);
+    let mut text = serde_json::to_string_pretty(&value).expect("document serializes");
     text.push('\n');
     text
 }
@@ -39,8 +60,11 @@ fn the_committed_specification_matches_the_generated_one() {
             path.display()
         )
     });
+    let committed_json: serde_json::Value =
+        serde_json::from_str(&committed).expect("the committed document is valid JSON");
     assert_eq!(
-        committed, actual,
+        canonical(&committed_json),
+        actual,
         "the committed OpenAPI document is out of date; regenerate it with \
          MESHLET_WRITE_OPENAPI=1 cargo test -p meshlet-server --test openapi_spec"
     );
