@@ -18,6 +18,10 @@ needed; the agent runs in the user session, not as a machine service):
   meshlet-tray.exe                     tray app (settings panel), replaced on
                                        every run; msvc links the WebView2
                                        loader statically, so no dll ships
+  WebView2Loader.dll                   only present in windows-gnu packages,
+                                       where the tray links the loader
+                                       dynamically; shipped beside the exe
+                                       because the tray cannot start without it
   wireguard.dll,                       wireguard-nt runtime (WG-NT-SWITCH),
   wireguard-nt-LICENSE.txt             replaced on every run; the official
                                        WireGuard for Windows install does not
@@ -180,6 +184,13 @@ try {
     # continue to find meshlet-cli.exe.
     Copy-Item $cliSource (Join-Path $installDir 'meshlet.exe') -Force
     Copy-Item (Join-Path $work 'package\meshlet-tray.exe') (Join-Path $installDir 'meshlet-tray.exe') -Force
+    # WebView2 loader: required only when the tray links it dynamically. msvc
+    # embeds it (WebView2LoaderStatic); windows-gnu imports WebView2Loader.dll
+    # and the tray aborts at load time with 0xC0000135 without it — before any
+    # logging, so the only symptom is "the tray never appears".
+    if (Test-Path (Join-Path $work 'package\WebView2Loader.dll')) {
+        Copy-Item (Join-Path $work 'package\WebView2Loader.dll') (Join-Path $installDir 'WebView2Loader.dll') -Force
+    }
     Copy-Item (Join-Path $work 'package\wireguard.dll') (Join-Path $installDir 'wireguard.dll') -Force
     Copy-Item (Join-Path $work 'package\wireguard-nt-LICENSE.txt') (Join-Path $installDir 'wireguard-nt-LICENSE.txt') -Force
 }

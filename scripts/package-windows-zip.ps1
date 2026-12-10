@@ -3,13 +3,20 @@ Package the Windows agent, CLI and tray app binaries into the nightly zip asset.
 The Windows build only produces the agent, CLI and tray app (the server stays
 Linux-only); the zip contains meshlet-agent.exe, meshlet-cli.exe,
 meshlet-tray.exe, wireguard.dll, LICENSE, wireguard-nt-LICENSE.txt and
-BUILD_INFO. No WebView2Loader.dll: msvc links the WebView2 loader statically
-(webview2-com-sys WebView2LoaderStatic); only windows-gnu builds need that dll
-beside the exe. wireguard.dll is the wireguard-nt runtime (WG-NT-SWITCH) the
-official WireGuard for Windows install does not ship (its tunnel service
-static-links it into wireguard.exe) — vendored at
-packaging/windows/wireguard-nt/, dormant until tunnel_backend=nt. The legacy
-meshlet-tray-host.exe was retired on 2026-11-20.
+BUILD_INFO.
+
+WebView2Loader.dll is included only when meshlet-tray.exe actually imports it.
+webview2-com-sys links WebView2LoaderStatic under target_env=msvc (so msvc
+packages need no dll) but WebView2Loader.dll under any other ABI, which makes a
+windows-gnu tray a directory-dependent binary: without the dll it dies before
+`main` with 0xC0000135 and the tray never even logs. The check reads the
+binary's import table instead of assuming the target, so the msvc nightly stays
+byte-identical while a gnu package still comes out runnable.
+
+wireguard.dll is the wireguard-nt runtime (WG-NT-SWITCH) the official WireGuard
+for Windows install does not ship (its tunnel service static-links it into
+wireguard.exe) — vendored at packaging/windows/wireguard-nt/, dormant until
+tunnel_backend=nt. The legacy meshlet-tray-host.exe was retired on 2026-11-20.
 #>
 param([Parameter(Mandatory = $true)][string]$Target)
 
@@ -23,6 +30,16 @@ foreach ($name in 'meshlet-agent.exe', 'meshlet-cli.exe', 'meshlet-tray.exe') {
         throw "missing built binary: $(Join-Path $binroot $name)"
     }
 }
+
+# Whether this tray binary links the WebView2 loader dynamically. msvc embeds it
+# (WebView2LoaderStatic); every other ABI needs WebView2Loader.dll beside the
+# exe, or the process aborts at load time with 0xC0000135 before it can log.
+function Test-TrayNeedsWebView2Loader([string]$Path) {
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
+    return $ascii.Contains('WebView2Loader.dll')
+}
+
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
 $stage = Join-Path $env:RUNNER_TEMP 'meshlet-zip-stage'
@@ -33,6 +50,19 @@ Copy-Item (Join-Path $binroot 'meshlet-agent.exe') $stage
 Copy-Item (Join-Path $binroot 'meshlet-cli.exe') $stage
 Copy-Item (Join-Path $binroot 'meshlet-tray.exe') $stage
 Copy-Item (Join-Path $root 'LICENSE') $stage
+
+# WebView2 loader: only for ABI's that link it dynamically (windows-gnu today).
+if (Test-TrayNeedsWebView2Loader (Join-Path $binroot 'meshlet-tray.exe')) {
+    $wvDir = Join-Path $root 'packaging\windows\webview2'
+    $wvDll = Join-Path $wvDir 'WebView2Loader.dll'
+    if (-not (Test-Path $wvDll)) {
+        throw "meshlet-tray.exe imports WebView2Loader.dll but the vendored copy is missing: $wvDll"
+    }
+    Copy-Item $wvDll $stage
+    Write-Host 'packaged WebView2Loader.dll (tray links it dynamically)'
+} else {
+    Write-Host 'skipped WebView2Loader.dll (tray links the loader statically)'
+}
 
 # wireguard-nt runtime dll (WG-NT-SWITCH): the official WireGuard for Windows
 # install does not ship it (tunnel service static-links it into wireguard.exe),
