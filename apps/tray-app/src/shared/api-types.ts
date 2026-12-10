@@ -1,0 +1,258 @@
+/**
+ * Mirror of `meshlet-api-types::tray` — the shapes the Tauri commands return.
+ *
+ * One definition per shape, kept in lockstep with the Rust side by the contract
+ * test in `apps/tray-app/src-tauri/src/ui_assets.rs`, which parses this file and
+ * asserts every field name and optionality matches the Rust struct. Renaming a
+ * field on one side and not the other therefore fails the build rather than
+ * rendering a blank cell.
+ *
+ * Field names are `snake_case` because they cross the IPC boundary unchanged.
+ */
+
+/** Four-tier status bucket; matches `StatusTier` (serialized lowercase). */
+export type StatusTier = 'online' | 'degraded' | 'error' | 'offline';
+
+/** Which channel produced a reading; matches `StatusSource`. */
+export type StatusSource = 'socket' | 'files' | 'wireguard' | 'unknown';
+
+/** `get_status`. */
+export interface StatusReport {
+  /** Producer state sentence, e.g. `Meshlet online`. */
+  state: string;
+  /** Human-readable one-liner for the tray tooltip. */
+  tooltip: string;
+  /** Bucket derived from `state` by the tray. */
+  tier: StatusTier;
+  /** Where the reading came from. */
+  source: StatusSource;
+}
+
+/** `get_config` — the subset of `agent.toml` the settings window edits. */
+export interface ConfigView {
+  server_url: string;
+  device_name: string;
+  hub_endpoint: string;
+}
+
+/** One WireGuard peer row as the tray reports it. */
+export interface PeerRow {
+  /** Public key, truncated for display. */
+  public_key: string;
+  /** `ip:port`; empty when not configured. */
+  endpoint: string;
+  /** Comma-separated AllowedIPs CIDR list. */
+  allowed_ips: string;
+  /** Most recent handshake, Unix seconds; 0 = never. */
+  last_handshake: number;
+  rx_bytes: number;
+  tx_bytes: number;
+  /** Handshake freshness verdict. */
+  connected: boolean;
+}
+
+/** `get_peers`. */
+export interface PeersReport {
+  peers: PeerRow[];
+  source: StatusSource;
+  /** Collection time, Unix seconds. */
+  collected_at_secs: number;
+}
+
+/** Build version of one node, as reported by the hub. */
+export interface NodeVersion {
+  device_id: string;
+  name: string;
+  /** `null` = the node reported no version. */
+  agent_version: string | null;
+  outdated: boolean;
+}
+
+/** `get_versions`; `null` = no version information yet. */
+export interface VersionsSnapshot {
+  /** When this snapshot last changed (RFC 3339). */
+  updated_at: string;
+  self_name: string;
+  self_version: string;
+  /** Empty = the hub reported no version. */
+  server_version: string;
+  /** The highest version among the hub, this node and every peer. */
+  latest_version: string;
+  server_outdated: boolean;
+  self_outdated: boolean;
+  peers: NodeVersion[];
+}
+
+/** Direct-link mode of one peer. */
+export type DirectMode = 'p2p_direct' | 'direct_pending' | 'hub_relay';
+
+/** `get_direct_peers` — one `direct-peers.json` entry. */
+export interface DirectPeerView {
+  name: string;
+  device_id: string;
+  /** The peer's overlay address (dotted IPv4). */
+  virtual_ipv4: string;
+  public_key: string;
+  /**
+   * `DirectMode` when produced by this agent. Typed as `string` because the
+   * field crosses the hub and old peers may report modes this build does not
+   * know; the UI maps unknown values to a neutral label rather than crashing.
+   */
+  mode: string;
+  /** Measured RTT in milliseconds; `null` when unmeasured. */
+  rtt_ms: number | null;
+  /** Where the RTT reading comes from; `null` for unmeasured or old agents. */
+  rtt_source: string | null;
+  /** The current direct endpoint (`ip:port`); empty when unestablished. */
+  endpoint: string;
+  /** Most recent handshake, Unix seconds; `null` = no handshake yet. */
+  last_handshake_at: number | null;
+}
+
+/** `get_commands` — one CLI command entry. */
+export interface CommandEntry {
+  /** Invocation without the binary prefix, e.g. `agent diag`. */
+  name: string;
+  /** `connection` | `diagnostics` | `config` | `service`. */
+  group: string;
+  summary: string;
+  /** Extra argument tokens; empty = bare command. */
+  args: string[];
+}
+
+/**
+ * Diagnostic carriers, mirroring `meshlet-netdriver::types` and the `link`
+ * sub-struct. Optional fields are the ones Rust marks `#[serde(default,
+ * skip_serializing_if = "Option::is_none")]`, so they are absent (not null) when
+ * unset.
+ */
+export interface InterfaceDiagnostic {
+  name: string;
+  /** IPv4 address (dotted); empty when there is none. */
+  ipv4: string;
+  /** Prefix length 0–32; `null` when not obtained. */
+  prefix: number | null;
+  /** `up` / `down` / `unknown`, or a verbatim OS value (`Up`); compare case-insensitively. */
+  state: string;
+  /** IP-layer MTU; `null` = not obtained. */
+  mtu: number | null;
+  /** Which command produced `mtu` (provenance). */
+  mtu_source?: string;
+  /**
+   * Driver/hardware description. The only field that tells two radios apart:
+   * the alias reports `WLAN` / `WLAN 7`, which says nothing about PCIe vs USB.
+   */
+  description?: string;
+}
+
+/** One `wg show dump` peer reading. */
+export interface WgPeerDiagnostic {
+  public_key: string;
+  /** `ip:port`; empty = not configured. */
+  endpoint: string;
+  /** Comma-separated CIDR list. */
+  allowed_ips: string;
+  /** Most recent handshake, Unix seconds; 0 = never. */
+  last_handshake: number;
+  rx_bytes: number;
+  tx_bytes: number;
+}
+
+/** `get_diag` — the structured diagnostics snapshot. */
+export interface NetworkDiagnostics {
+  /** Collection time (agent-local ISO-8601); `null` = incomplete. */
+  collected_at: string | null;
+  /** Full route table, verbatim; empty = not obtained. */
+  route_table: string[];
+  interfaces: InterfaceDiagnostic[];
+  wg: WgPeerDiagnostic[];
+  /** Link imaging; absent = not collected (older agents). */
+  link?: LinkDiagnostics;
+  /** Netcheck verdict; absent = not classified. */
+  netcheck?: NetCheckVerdict;
+}
+
+/** Medium of one interface; `unknown` is the honest value when unreported. */
+export type MediaType = 'wifi' | 'ethernet' | 'virtual' | 'unknown';
+
+/** Media classification of one interface. */
+export interface InterfaceMedia {
+  name: string;
+  media: MediaType;
+}
+
+/**
+ * One IPv4 default route. More than one means the host may flip its egress
+ * path — the drift mechanism.
+ */
+export interface DefaultRoute {
+  /** Next hop. */
+  via: string;
+  /** Interface alias (`WLAN 7`, `ZeroTier One [...]`); empty = not obtained. */
+  interface: string;
+  /** Effective metric (route + interface metric); 0 = unknown. */
+  metric: number;
+}
+
+/** One wireless link reading (only present for interfaces reported as Wi-Fi). */
+export interface WifiLink {
+  interface: string;
+  ssid: string;
+  /** `2.4 GHz` / `5 GHz` / `6 GHz`; empty = not reported. */
+  band: string;
+  channel: number | null;
+  /** Received signal strength in dBm (e.g. -54); `null` = not reported. */
+  rssi_dbm: number | null;
+  /** Signal percentage (e.g. 86); `null` = not reported. */
+  signal_percent: number | null;
+  rx_mbps: number | null;
+  tx_mbps: number | null;
+}
+
+/** NDIS-level error/discard counters for one interface. */
+export interface InterfaceErrorCounters {
+  name: string;
+  recv_discards: number;
+  send_discards: number;
+  recv_errors: number;
+  send_errors: number;
+}
+
+/** The whole link-imaging snapshot. */
+export interface LinkDiagnostics {
+  media: InterfaceMedia[];
+  default_routes: DefaultRoute[];
+  wifi: WifiLink[];
+  interface_errors: InterfaceErrorCounters[];
+  /** Active tunnel/overlay interface names. */
+  tunnels: string[];
+}
+
+/** Severity of one netcheck finding. */
+export type NetCheckSeverity = 'info' | 'warn' | 'fault';
+
+/** Overall verdict; `unknown` = no evidence collected, distinct from healthy. */
+export type NetCheckOverall = 'healthy' | 'degraded' | 'down' | 'unknown';
+
+/** One named root-cause finding with its targeted fix. */
+export interface NetCheckFinding {
+  /** Stable identifier (the ledger aggregates by it). */
+  id: string;
+  severity: NetCheckSeverity;
+  /** One-line verdict. */
+  title: string;
+  /** Why this leads to instability / breakage. */
+  cause: string;
+  /** The targeted fix for this exact situation. */
+  remediation: string;
+}
+
+/** The verdict of one netcheck run. */
+export interface NetCheckVerdict {
+  /** Copy of the diagnostics collection time; `null` = not stamped. */
+  collected_at: string | null;
+  overall: NetCheckOverall;
+  /** 0–100 explainable score. */
+  score: number;
+  findings: NetCheckFinding[];
+}

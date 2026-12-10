@@ -1,35 +1,33 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
+import type {
+  CommandEntry,
+  ConfigView,
+  DirectPeerView,
+  NetworkDiagnostics,
+  PeersReport,
+  StatusReport,
+  VersionsSnapshot,
+} from './api-types';
 
-export type PeerSnapshot = {
-  peers: {
-    public_key: string;
-    endpoint: string;
-    allowed_ips: string;
-    connected: boolean;
-    rx_bytes: number;
-    tx_bytes: number;
-    last_handshake: number;
-  }[];
-  source: 'socket' | 'wireguard';
-  collected_at_secs: number;
-};
+export type { PeersReport } from './api-types';
 
 /** Tauri command names, arguments and responses. Keep in sync with commands.rs. */
 export interface Commands {
   get_data_source: { args: undefined; result: 'socket' | 'files' };
-  get_status: { args: undefined; result: Record<string, unknown> };
-  get_config: { args: undefined; result: Record<string, string> };
+  get_status: { args: undefined; result: StatusReport };
+  get_config: { args: undefined; result: ConfigView };
   save_config: {
     args: { serverUrl: string; deviceName: string; hubEndpoint: string };
     result: void;
   };
-  get_peers: { args: undefined; result: PeerSnapshot };
-  get_direct_peers: { args: undefined; result: Record<string, unknown>[] };
-  get_versions: { args: undefined; result: Record<string, unknown> };
+  get_peers: { args: undefined; result: PeersReport };
+  get_direct_peers: { args: undefined; result: DirectPeerView[] };
+  /** `null` = no version information yet (agent too old, or no heartbeat yet). */
+  get_versions: { args: undefined; result: VersionsSnapshot | null };
   get_channel: { args: undefined; result: string };
   get_tunnel_backend: { args: undefined; result: string };
-  get_commands: { args: undefined; result: { name: string; group: string; args?: string[]; summary: string }[] };
-  get_diag: { args: undefined; result: Record<string, unknown> };
+  get_commands: { args: undefined; result: CommandEntry[] };
+  get_diag: { args: undefined; result: NetworkDiagnostics };
   get_autostart: { args: undefined; result: boolean };
   set_autostart: { args: { enabled: boolean }; result: void };
   open_log_dir: { args: undefined; result: void };

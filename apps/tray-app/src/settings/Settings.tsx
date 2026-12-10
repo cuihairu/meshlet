@@ -1,45 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { currentLang, dictionary, type Lang } from '../shared/lang';
-import { invoke, type PeerSnapshot } from '../shared/tauri';
+import { invoke } from '../shared/tauri';
+import type {
+  CommandEntry,
+  ConfigView,
+  DirectPeerView,
+  DirectMode,
+  NetworkDiagnostics,
+  PeersReport,
+  StatusReport,
+  StatusTier,
+  VersionsSnapshot,
+} from '../shared/api-types';
 
 type Zone = 'conn' | 'direct' | 'diag' | 'cmd' | 'gen';
-type Tier = 'online' | 'degraded' | 'error' | 'offline';
-type Json = {
-  [key: string]: unknown;
-  name?: string;
-  endpoint?: string;
-  allowed_ips?: string;
-  public_key?: string;
-  connected?: boolean;
-  rx_bytes?: number;
-  tx_bytes?: number;
-  last_handshake?: number | string | null;
-  last_handshake_at?: number | string | null;
-  device_id?: string;
-  virtual_ipv4?: string;
-  mode?: string;
-  rtt_ms?: number | null;
-  rtt_source?: string;
-  ipv4?: string;
-  prefix?: number;
-  state?: string;
-  mtu?: number;
-  // Driver/hardware description. The alias alone (`WLAN` / `WLAN 7`) never
-  // says which radio is PCIe and which is USB; this does.
-  description?: string;
-  interfaces?: Json[];
-  route_table?: string[];
-  wg?: Json[];
-  server_version?: string;
-  latest_version?: string;
-  self_version?: string;
-  self_name?: string;
-  server_outdated?: boolean;
-  self_outdated?: boolean;
-  agent_version?: string;
-  outdated?: boolean;
-  peers?: Json[];
-};
 type Message = { text: string; error?: boolean } | null;
 
 const t = dictionary({
@@ -63,48 +37,40 @@ const t = dictionary({
 
 type Texts = ReturnType<typeof t>;
 
-function tier(value: unknown): Tier {
-  const s = String(value ?? '').toLowerCase();
-  if (s.includes('tunnel only') || s.includes('tunnel_only') || s.includes('tunnel drift') || s.includes('tunnel_drift') || s.includes('degraded')) return 'degraded';
-  if (s.includes('error') || s.includes('failed')) return 'error';
-  if (s.includes('online') || ['connected', 'ready', 'up', 'ok'].includes(s)) return 'online';
-  return 'offline';
-}
-function bytes(value: unknown): string {
-  const n = Number(value) || 0;
+function bytes(n: number): string {
+  if (!Number.isFinite(n)) return '—';
   if (n < 1024) return `${n} B`;
   if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
   if (n < 1073741824) return `${(n / 1048576).toFixed(1)} MB`;
   return `${(n / 1073741824).toFixed(2)} GB`;
 }
-function time(value: unknown, lang: Lang, t: Texts): string {
-  const epoch = Number(value) || 0;
-  if (epoch <= 0) return t.never;
+/** `epoch` is Unix seconds; `null` (no handshake yet) renders as "never". */
+function time(epoch: number | null, lang: Lang, t: Texts): string {
+  if (epoch === null || epoch <= 0) return t.never;
   const secs = Math.max(0, Math.floor(Date.now() / 1000) - epoch);
   if (secs < 60) return lang === 'zh' ? `${secs} 秒前` : `${secs}s ago`;
   if (secs < 3600) return lang === 'zh' ? `${Math.floor(secs / 60)} 分钟前` : `${Math.floor(secs / 60)}m ago`;
   if (secs < 86400) return lang === 'zh' ? `${Math.floor(secs / 3600)} 小时前` : `${Math.floor(secs / 3600)}h ago`;
   return new Date(epoch * 1000).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US');
 }
-function safe(value: unknown): string { return value == null ? '' : String(value); }
 function Icon({ children }: { children: React.ReactNode }) { return <svg viewBox="0 0 20 20" aria-hidden="true">{children}</svg>; }
 
 export function Settings() {
   const lang = currentLang();
   const text = useMemo(() => t(lang), [lang]);
   const [zone, setZone] = useState<Zone>('conn');
-  const [status, setStatus] = useState<Json>({});
-  const [config, setConfig] = useState<Json>({ server_url: '', device_name: '', hub_endpoint: '' });
+  const [status, setStatus] = useState<StatusReport | null>(null);
+  const [config, setConfig] = useState<ConfigView | null>(null);
   const [form, setForm] = useState({ serverUrl: '', deviceName: '', hubEndpoint: '' });
-  const [peerSnapshot, setPeerSnapshot] = useState<PeerSnapshot | null>(null);
+  const [peerSnapshot, setPeerSnapshot] = useState<PeersReport | null>(null);
   const [peerError, setPeerError] = useState('');
   const peersInFlight = useRef(false);
-  const [direct, setDirect] = useState<Json[]>([]);
-  const [diag, setDiag] = useState<Json | null>(null);
-  const [versions, setVersions] = useState<Json | null>(null);
+  const [direct, setDirect] = useState<DirectPeerView[]>([]);
+  const [diag, setDiag] = useState<NetworkDiagnostics | null>(null);
+  const [versions, setVersions] = useState<VersionsSnapshot | null>(null);
   const [channel, setChannel] = useState('');
   const [tunnelBackend, setTunnelBackend] = useState('');
-  const [commands, setCommands] = useState<{ name: string; group: string; args?: string[]; summary: string }[]>([]);
+  const [commands, setCommands] = useState<CommandEntry[]>([]);
   const [message, setMessage] = useState<Message>(null);
   const [diagMessage, setDiagMessage] = useState<string>(text.diagLoading);
   /** `diagMessage` is an error, not a pending read (drives the banner palette). */
@@ -146,20 +112,35 @@ export function Settings() {
     } catch { /* keep empty editable fields when config is unavailable */ }
   }, []);
   // `get_diag` shells out to several Windows tools (PowerShell, route, netsh)
-  // and routinely takes 10-11s. The polling effect below fires every 5s, so
+  // and routinely takes 1-3s. The polling effect below fires every 5s, so
   // without this guard each tick re-armed `diagMessage` while the previous
   // request was still in flight: the "Collecting diagnostics..." banner never
   // cleared (it flashed forever on the Diagnostics tab). Same pattern as
   // `peersInFlight` above.
   const diagInFlight = useRef(false);
+  // Whether a diagnostics payload has ever arrived. Only the first fetch shows
+  // the loading banner; later polls are silent. Showing it on every tick swapped
+  // the whole diagnostics block for a one-line banner and back every 5s, which
+  // reads as a full page reload even though only one state changed.
+  const hasDiag = useRef(false);
   const loadDiag = useCallback(async () => {
     if (diagInFlight.current) return;
     diagInFlight.current = true;
-    setDiagMessage(text.diagLoading);
+    if (!hasDiag.current) setDiagMessage(text.diagLoading);
     setDiagFailed(false);
-    try { setDiag(await invoke('get_diag')); setDiagMessage(''); }
-    catch (error) { setDiag(null); setDiagMessage(`${text.diagFailed}${String(error)}`); setDiagFailed(true); }
-    finally { diagInFlight.current = false; }
+    try {
+      setDiag(await invoke('get_diag'));
+      hasDiag.current = true;
+      setDiagMessage('');
+    } catch (error) {
+      // Keep the last good payload mounted: stale data plus a banner beats
+      // blanking the panel, and it avoids unmounting the tables on a transient
+      // failure.
+      setDiagMessage(`${text.diagFailed}${String(error)}`);
+      setDiagFailed(true);
+    } finally {
+      diagInFlight.current = false;
+    }
   }, [text]);
   const loadDirect = useCallback(async () => {
     try { setDirect(await invoke('get_direct_peers')); }
@@ -248,8 +229,8 @@ export function Settings() {
   const changeLang = async (value: Lang) => {
     localStorage.setItem('meshlet-lang', value); try { await invoke('set_tray_lang', { lang: value }); } catch { /* UI still reloads in requested language */ } location.reload();
   };
-  const copy = async (value: unknown) => {
-    const str = safe(value); if (!str || str === '—') return;
+  const copy = async (value: string) => {
+    const str = value; if (!str || str === '—') return;
     try { await navigator.clipboard.writeText(str); setCopyToast(text.copied); }
     catch { setCopyToast(text.copyFailed); }
     window.setTimeout(() => setCopyToast(''), 1300);
@@ -264,25 +245,28 @@ export function Settings() {
     } catch (error) { notify({ text: `${text.guardFailed}${String(error)}`, error: true }); }
   };
 
-  const statusTier = tier(status.tier ?? status.state);
-  const ifaceList: Json[] = diag?.interfaces ?? [];
-  const wgIfaces = ifaceList.filter((i) => /^(wg-meshlet|meshlet|wg-mlt)/i.test(String(i.name ?? '').trim()));
+  // The tray computes the tier; `offline` is the honest fallback before the
+  // first status arrives.
+  const statusTier: StatusTier = status?.tier ?? 'offline';
+  const ifaceList = diag?.interfaces ?? [];
+  const wgIfaces = ifaceList.filter((i) => /^(wg-meshlet|meshlet|wg-mlt)/i.test(i.name.trim()));
   const wgIf = wgIfaces.find((i) => i.ipv4);
-  const tunnelUp = wgIfaces.some((i) => /^(up|connected)$/i.test(String(i.state ?? '').trim()));
+  const tunnelUp = wgIfaces.some((i) => /^(up|connected)$/i.test(i.state.trim()));
   const groups = useMemo(() => ['connection', 'diagnostics', 'config', 'service'].map((group) => ({ group, items: commands.filter((cmd) => cmd.group === group) })).filter((g) => g.items.length), [commands]);
   const selfVersion = versions?.self_version;
-  const versionRows = selfVersion ? [{ name: versions?.server_version ? text.verServer : '', version: versions?.server_version, outdated: !!versions?.server_outdated }, { name: versions?.self_name ? `${text.verSelf} · ${versions.self_name}` : text.verSelf, version: selfVersion, outdated: !!versions?.self_outdated }, ...(versions?.peers ?? []).map((p: Json) => ({ name: p.name, version: p.agent_version, outdated: !!p.outdated }))].filter((row) => row.name) : [];
+  const versionRows = selfVersion ? [{ name: versions?.server_version ? text.verServer : '', version: versions?.server_version, outdated: !!versions?.server_outdated }, { name: versions?.self_name ? `${text.verSelf} · ${versions.self_name}` : text.verSelf, version: selfVersion, outdated: !!versions?.self_outdated }, ...(versions?.peers ?? []).map((p) => ({ name: p.name, version: p.agent_version, outdated: p.outdated }))].filter((row) => row.name) : [];
   const outdated = versionRows.filter((row) => row.version && row.outdated).length;
   const directCount = direct.filter((p) => p.mode === 'p2p_direct' || p.mode === 'direct').length;
   const pendingCount = direct.filter((p) => p.mode === 'direct_pending').length;
   const input = (key: keyof typeof form, label: string, placeholder = '') => <div className="row"><label htmlFor={key}>{label}</label><input id={key} type="text" placeholder={placeholder} value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })}/></div>;
-  const badge = status.source === 'socket' ? text.sourceSocket : text.sourceFiles;
+  const sourceSocket = status?.source === 'socket';
+  const badge = sourceSocket ? text.sourceSocket : text.sourceFiles;
 
   return <>
-    <header className="settings-top"><svg width="22" height="22" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 3 L27 9.5 V22.5 L16 29 L5 22.5 V9.5 Z" stroke="#C97B2E" strokeWidth="2.6" strokeLinejoin="round"/><path d="M16 16 L16 8 M16 16 L9 20 M16 16 L23 20" stroke="#C97B2E" strokeWidth="1.6" strokeLinecap="round" opacity=".85"/><circle cx="16" cy="16" r="3" fill="#0F6E56"/></svg><strong>{text.title}</strong><span className={`source${status.source === 'socket' ? ' socket' : ''}`}>{badge}</span><button type="button" className="btn btn-mini" onClick={() => void invoke('dismiss_window').catch(console.error)}>{text.close}</button></header>
+    <header className="settings-top"><svg width="22" height="22" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 3 L27 9.5 V22.5 L16 29 L5 22.5 V9.5 Z" stroke="#C97B2E" strokeWidth="2.6" strokeLinejoin="round"/><path d="M16 16 L16 8 M16 16 L9 20 M16 16 L23 20" stroke="#C97B2E" strokeWidth="1.6" strokeLinecap="round" opacity=".85"/><circle cx="16" cy="16" r="3" fill="#0F6E56"/></svg><strong>{text.title}</strong><span className={`source${sourceSocket ? ' socket' : ''}`}>{badge}</span><button type="button" className="btn btn-mini" onClick={() => void invoke('dismiss_window').catch(console.error)}>{text.close}</button></header>
     <nav className="tabs" aria-label={lang === 'zh' ? '设置分类' : 'Settings sections'}>{(['conn', 'direct', 'diag', 'cmd', 'gen'] as Zone[]).map((key) => <button key={key} className={`tab${zone === key ? ' active' : ''}`} onClick={() => activate(key)}><Icon>{key === 'conn' ? <><path d="M3 12a7 7 0 0 1 14 0"/><circle cx="10" cy="12" r="3"/></> : key === 'direct' ? <><path d="M3 14 8 9l3 3 6-6"/><path d="M13 6h4v4"/></> : key === 'diag' ? <path d="M3 10h3l2-5 4 10 2-5h3"/> : key === 'cmd' ? <><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M5.5 8h3M5.5 12h6"/></> : <><circle cx="10" cy="10" r="2.5"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4"/></>}</Icon><span>{text.tabs[key]}</span></button>)}</nav>
 
-    {zone === 'conn' && <section className="zone"><div className="card"><div className="row"><span className={`status-dot ${statusTier}`}/><span>{ipcReady ? String(status.tooltip ?? status.state ?? text.statusUnknown) : text.ipcMissing}</span></div><KV label={text.tunnelState} value={wgIfaces.length ? tunnelUp ? 'up (interface present)' : 'down (no interface)' : '—'}/><KV label={text.overlayIp} value={wgIf ? `${wgIf.ipv4}${wgIf.prefix != null ? `/${wgIf.prefix}` : ''}` : '—'}/><KV label={text.channel} value={channelLabel(channel)}/><KV label={text.wgBackend} value={backendLabel(tunnelBackend, text)}/><KV label={text.serverVer} value={safe(versions?.server_version) || '—'}/><KV label={text.latestVer} value={safe(versions?.latest_version) || '—'}/></div>
+    {zone === 'conn' && <section className="zone"><div className="card"><div className="row"><span className={`status-dot ${statusTier}`}/><span>{ipcReady ? (status?.tooltip || status?.state || text.statusUnknown) : text.ipcMissing}</span></div><KV label={text.tunnelState} value={wgIfaces.length ? tunnelUp ? 'up (interface present)' : 'down (no interface)' : '—'}/><KV label={text.overlayIp} value={wgIf ? `${wgIf.ipv4}${wgIf.prefix != null ? `/${wgIf.prefix}` : ''}` : '—'}/><KV label={text.channel} value={channelLabel(channel)}/><KV label={text.wgBackend} value={backendLabel(tunnelBackend, text)}/><KV label={text.serverVer} value={versions?.server_version || '' || '—'}/><KV label={text.latestVer} value={versions?.latest_version || '' || '—'}/></div>
       <h2>{text.verTitle}</h2><div className="card">{!selfVersion ? <div className="muted">{text.verNoData}</div> : <><div className={`ver-summary${outdated ? ' warn' : ''}`}>{outdated ? text.verSummary.replace('{outdated}', String(outdated)) : text.verSummaryOk}</div><table><thead><tr>{text.verCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{versionRows.map((row, i) => <tr key={`${row.name}-${i}`} className={row.outdated ? 'ver-outdated-row' : ''}><td><CopyValue value={row.name} onCopy={copy} hint={text.copyHint}/></td><td className={row.outdated ? 'ver-outdated' : ''}>{version(row.version, text)}</td><td>{row.version ? row.outdated ? <span className="ver-outdated">{text.verOutdated}</span> : <span className="ver-latest">{text.verLatest}</span> : <span className="ver-unknown">{text.verUnknown}</span>}</td></tr>)}</tbody></table><p className="ver-hint">{text.verHint}</p></>}</div>
       <h2>{text.hubCfg}</h2><div className="card">{input('serverUrl', text.server, 'https://meshlet.example.com')}{input('deviceName', text.device)}{input('hubEndpoint', text.hub)}<div className="row"><button className="btn btn-primary" onClick={() => void save()}>{text.save}</button></div>{message && <MessageBox message={message}/>}</div>
       <h2 id="peers-anchor">{text.peers}</h2>
@@ -297,7 +281,7 @@ export function Settings() {
 
     {zone === 'direct' && <section className="zone"><h2>{text.directTitle}</h2><div className="card">{direct.length === 0 ? <><div className="muted">{text.noDirect}</div><p className="direct-hint">{text.directHint}</p></> : <><p className="direct-summary">{text.directSummary.replace('{total}', String(direct.length)).replace('{direct}', String(directCount)).replace('{pending}', String(pendingCount))}</p><table><thead><tr>{text.directCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{[...direct].sort((a, b) => Number(b.last_handshake_at ?? 0) - Number(a.last_handshake_at ?? 0)).map((peer, i) => <tr key={`${peer.device_id}-${i}`}><td><CopyValue value={peer.name} onCopy={copy} hint={text.copyHint}/></td><td><CopyValue value={peer.virtual_ipv4} onCopy={copy} hint={text.copyHint}/></td><td><CopyValue value={peer.endpoint} onCopy={copy} hint={text.copyHint}/></td><td><span className={peer.mode === 'direct' || peer.mode === 'p2p_direct' ? 'mode-direct' : peer.mode === 'direct_pending' ? 'mode-pending' : 'mode-relay'}>{mode(peer.mode, text)}</span></td><td>{peer.rtt_ms == null ? '—' : `${peer.rtt_ms} ms`} <span className="muted">({rttReason(peer.rtt_source, text)})</span></td><td title={text.handshakeHint}>{time(peer.last_handshake_at, lang, text)}</td></tr>)}</tbody></table><p className="direct-hint">{text.directHint}</p></>}</div></section>}
 
-    {zone === 'diag' && <section className="zone">{diagMessage ? <div className={`msg ${diagFailed ? 'err' : 'pending'}`}>{diagMessage}</div> : diag && <><h2 id="routes-anchor">{text.routes}</h2><div className="card"><pre>{diag.route_table?.length ? diag.route_table.join('\n') : text.notCollected}</pre></div><h2 id="ifaces-anchor">{text.ifaces}</h2><div className="card"><table><thead><tr>{text.diagCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{ifaceList.length ? ifaceList.map((item, i) => <tr key={`${item.name}-${i}`}><td className="mono">{safe(item.name)}</td><td className="mono">{item.ipv4 ? `${item.ipv4}${item.prefix != null ? `/${item.prefix}` : ''}` : '—'}</td><td>{safe(item.state)}</td><td>{item.mtu ?? '?'}</td><td>{safe(item.description) || '—'}</td></tr>) : <tr><td colSpan={5} className="muted">{text.notCollected}</td></tr>}</tbody></table></div><h2 id="wg-anchor">{text.wg}</h2><div className="card"><table><thead><tr>{text.wgCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{diag.wg?.length ? diag.wg.map((peer: Json, i: number) => <tr key={`${peer.endpoint}-${i}`}><td className="mono">{safe(peer.endpoint) || '—'}</td><td className="mono">{safe(peer.allowed_ips) || '—'}</td><td>{time(peer.last_handshake, lang, text)}</td><td className="mono">↓{bytes(peer.rx_bytes)} ↑{bytes(peer.tx_bytes)}</td></tr>) : <tr><td colSpan={4} className="muted">{text.noPeersWg}</td></tr>}</tbody></table></div></>}</section>}
+    {zone === 'diag' && <section className="zone">{diagMessage && <div className={`msg ${diagFailed ? 'err' : 'pending'}`} role="status">{diagMessage}</div>}{diag ? <><h2 id="routes-anchor">{text.routes}</h2><div className="card"><pre>{diag.route_table?.length ? diag.route_table.join('\n') : text.notCollected}</pre></div><h2 id="ifaces-anchor">{text.ifaces}</h2><div className="card"><table><thead><tr>{text.diagCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{ifaceList.length ? ifaceList.map((item, i) => <tr key={`${item.name}-${i}`}><td className="mono">{item.name || '—'}</td><td className="mono">{item.ipv4 ? `${item.ipv4}${item.prefix != null ? `/${item.prefix}` : ''}` : '—'}</td><td>{item.state || '—'}</td><td>{item.mtu ?? '?'}</td><td>{item.description || '—' || '—'}</td></tr>) : <tr><td colSpan={5} className="muted">{text.notCollected}</td></tr>}</tbody></table></div><h2 id="wg-anchor">{text.wg}</h2><div className="card"><table><thead><tr>{text.wgCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{diag.wg?.length ? diag.wg.map((peer, i) => <tr key={`${peer.endpoint}-${i}`}><td className="mono">{peer.endpoint || '—' || '—'}</td><td className="mono">{peer.allowed_ips || '—' || '—'}</td><td>{time(peer.last_handshake, lang, text)}</td><td className="mono">↓{bytes(peer.rx_bytes)} ↑{bytes(peer.tx_bytes)}</td></tr>) : <tr><td colSpan={4} className="muted">{text.noPeersWg}</td></tr>}</tbody></table></div></> : <div className="msg pending">{text.diagLoading}</div>}</section>}
 
     {zone === 'cmd' && <section className="zone">{readError && <div className="error-text">{readError}</div>}{groups.map(({ group, items }) => <div className="cmd-group" key={group}><h2>{text.groupLabels[group as keyof typeof text.groupLabels] ?? group}</h2><div className="card">{items.map((cmd) => { const args = cmd.args?.join(' ') ?? ''; const line = `meshlet ${cmd.name}${args ? ` ${args}` : ''}`; return <div className="cmd-row" key={cmd.name}><span className="cmd-name">{cmd.name}{args ? ` ${args}` : ''}</span><span className="cmd-summary">{cmd.summary}</span><button className="btn-mini" onClick={() => void copy(line)}>{text.copy}</button></div>; })}</div></div>)}</section>}
 
@@ -309,8 +293,16 @@ export function Settings() {
 function KV({ label, value }: { label: string; value: string }) { return <div className="kv"><span className="k">{label}</span><span className="v">{value}</span></div>; }
 function MessageBox({ message }: { message: NonNullable<Message> }) { return <div className={`msg${message.error ? ' err' : ''}`}>{message.text}</div>; }
 function PasswordRow({ id, label, value, onChange }: { id: string; label: string; value: string; onChange: (value: string) => void }) { return <div className="row"><label htmlFor={id}>{label}</label><input id={id} type="password" value={value} onChange={(e) => onChange(e.target.value)}/></div>; }
-function CopyValue({ value, onCopy, hint }: { value: unknown; onCopy: (value: unknown) => void; hint: string }) { const str = safe(value); return str ? <span className="copy-wrap"><span className="copyable" title={hint} onDoubleClick={() => onCopy(str)}>{str}</span><button className="btn-copy" title={hint} aria-label={hint} onClick={() => onCopy(str)}>⧉</button></span> : <span className="muted">—</span>; }
-function mode(value: unknown, t: Texts): string { return value === 'direct' || value === 'p2p_direct' ? t.modeDirect : value === 'direct_pending' ? t.modePending : value === 'hub_relay' ? t.modeRelay : safe(value) || '—'; }
+function CopyValue({ value, onCopy, hint }: { value: string; onCopy: (value: string) => void; hint: string }) {
+  return value ? <span className="copy-wrap"><span className="copyable" title={hint} onDoubleClick={() => onCopy(value)}>{value}</span><button className="btn-copy" title={hint} aria-label={hint} onClick={() => onCopy(value)}>⧉</button></span> : <span className="muted">—</span>;
+}
+/** Direct-link mode label; an unknown mode is shown verbatim, never guessed. */
+function mode(value: DirectMode | string, t: Texts): string {
+  if (value === 'p2p_direct') return t.modeDirect;
+  if (value === 'direct_pending') return t.modePending;
+  if (value === 'hub_relay') return t.modeRelay;
+  return value || '—';
+}
 /** Release channel label: `stable` / `dev` verbatim, `—` when unknown. */
 function channelLabel(value: string): string {
   const v = value.trim();
@@ -326,9 +318,15 @@ function backendLabel(value: string, t: Texts): string {
   if (v === 'mac-boringtun') return `${v} (${t.backendMacBoringtun})`;
   return v;
 }
-function rttReason(value: unknown, t: Texts): string { const map: Record<string, string> = { probe_ok: t.rttMeasured, probe_failed: t.rttProbeFailed, unprobed: t.rttUnprobed, handshake_fresh: t.rttHandshakeFresh }; return map[String(value)] ?? (safe(value) || t.rttNoPath); }
-function version(value: unknown, t: Texts): React.ReactNode {
+/** Where an RTT reading came from; an unrecognised source is shown verbatim. */
+function rttReason(value: string | null, t: Texts): string {
+  if (!value) return t.rttNoPath;
+  const map: Record<string, string> = { probe_ok: t.rttMeasured, probe_failed: t.rttProbeFailed, unprobed: t.rttUnprobed, handshake_fresh: t.rttHandshakeFresh };
+  return map[value] ?? value;
+}
+/** Render `pkg+major.minor.commit.date` as package · commit · date. */
+function version(value: string | null, t: Texts): React.ReactNode {
   if (!value) return <span className="ver-unknown">{t.verUnknown}</span>;
-  const [pkg, meta] = String(value).split('+'); const [commit, rawDate = ''] = (meta ?? '').split('.'); const date = /^\d{8}$/.test(rawDate) ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}` : null;
+  const [pkg, meta] = value.split('+'); const [commit, rawDate = ''] = (meta ?? '').split('.'); const date = /^\d{8}$/.test(rawDate) ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}` : null;
   return <>{pkg}{commit && <> · <span className="muted">{commit}</span></>}{date && <> · <span className="muted">{date}</span></>}</>;
 }

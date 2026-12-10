@@ -7,6 +7,167 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
     }
 
+    /// The TypeScript mirror of the IPC shapes must declare the same field names
+    /// as the Rust structs they mirror.
+    ///
+    /// `meshlet-api-types::tray` and `src/shared/api-types.ts` describe the same
+    /// wire objects from two languages. Without this check, renaming a field in
+    /// Rust and not in TypeScript compiles on both sides and silently renders a
+    /// blank cell — the exact failure mode the typed contract was introduced to
+    /// remove.
+    #[test]
+    fn typescript_mirror_matches_rust_field_names() {
+        let ts = std::fs::read_to_string(tray_dir().join("src/shared/api-types.ts"))
+            .expect("read the TypeScript mirror");
+
+        // (Rust struct, every field it serializes)
+        let contract: &[(&str, &[&str])] = &[
+            ("StatusReport", &["state", "tooltip", "tier", "source"]),
+            (
+                "ConfigView",
+                &["server_url", "device_name", "hub_endpoint"],
+            ),
+            (
+                "PeerRow",
+                &[
+                    "public_key",
+                    "endpoint",
+                    "allowed_ips",
+                    "last_handshake",
+                    "rx_bytes",
+                    "tx_bytes",
+                    "connected",
+                ],
+            ),
+            ("PeersReport", &["peers", "source", "collected_at_secs"]),
+            (
+                "DirectPeerView",
+                &[
+                    "name",
+                    "device_id",
+                    "virtual_ipv4",
+                    "public_key",
+                    "mode",
+                    "rtt_ms",
+                    "rtt_source",
+                    "endpoint",
+                    "last_handshake_at",
+                ],
+            ),
+            (
+                "VersionsSnapshot",
+                &[
+                    "updated_at",
+                    "self_name",
+                    "self_version",
+                    "server_version",
+                    "latest_version",
+                    "server_outdated",
+                    "self_outdated",
+                    "peers",
+                ],
+            ),
+            ("NodeVersion", &["device_id", "name", "agent_version", "outdated"]),
+            ("CommandEntry", &["name", "group", "summary", "args"]),
+            (
+                "InterfaceDiagnostic",
+                &[
+                    "name",
+                    "ipv4",
+                    "prefix",
+                    "state",
+                    "mtu",
+                    "mtu_source",
+                    "description",
+                ],
+            ),
+            (
+                "WgPeerDiagnostic",
+                &[
+                    "public_key",
+                    "endpoint",
+                    "allowed_ips",
+                    "last_handshake",
+                    "rx_bytes",
+                    "tx_bytes",
+                ],
+            ),
+            (
+                "NetworkDiagnostics",
+                &["collected_at", "route_table", "interfaces", "wg", "link", "netcheck"],
+            ),
+            (
+                "LinkDiagnostics",
+                &[
+                    "media",
+                    "default_routes",
+                    "wifi",
+                    "interface_errors",
+                    "tunnels",
+                ],
+            ),
+            ("DefaultRoute", &["via", "interface", "metric"]),
+            (
+                "WifiLink",
+                &[
+                    "interface",
+                    "ssid",
+                    "band",
+                    "channel",
+                    "rssi_dbm",
+                    "signal_percent",
+                    "rx_mbps",
+                    "tx_mbps",
+                ],
+            ),
+            (
+                "InterfaceErrorCounters",
+                &[
+                    "name",
+                    "recv_discards",
+                    "send_discards",
+                    "recv_errors",
+                    "send_errors",
+                ],
+            ),
+            ("InterfaceMedia", &["name", "media"]),
+            (
+                "NetCheckVerdict",
+                &["collected_at", "overall", "score", "findings"],
+            ),
+            (
+                "NetCheckFinding",
+                &["id", "severity", "title", "cause", "remediation"],
+            ),
+        ];
+
+        for (struct_name, fields) in contract {
+            // Locate `export interface <Name> {` and read to its closing brace.
+            let marker = format!("export interface {struct_name} {{");
+            let start = ts.find(&marker).unwrap_or_else(|| {
+                panic!("api-types.ts must declare `export interface {struct_name}`")
+            });
+            let body_start = start + marker.len();
+            let body_end = ts[body_start..]
+                .find("\n}")
+                .map(|offset| body_start + offset)
+                .unwrap_or_else(|| panic!("unterminated interface {struct_name}"));
+            let body = &ts[body_start..body_end];
+
+            for field in *fields {
+                // Optional fields are declared `field?: T`; both spellings are
+                // the same field on the wire (Rust omits it when unset).
+                let required = format!("{field}:");
+                let optional = format!("{field}?:");
+                assert!(
+                    body.contains(&required) || body.contains(&optional),
+                    "api-types.ts `{struct_name}` is missing field `{field}`; \
+                     the Rust struct serializes it, so a mismatch here renders a blank cell"
+                );
+            }
+        }
+    }
+
     #[test]
     // Read the source entry, not dist/: dist/ is gitignored, so reading it would only pass
     // after a frontend build.

@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { invoke, type PeerSnapshot } from '../shared/tauri';
+import { invoke } from '../shared/tauri';
 import { currentLang, dictionary } from '../shared/lang';
-
-type Tier = 'online' | 'degraded' | 'error' | 'offline';
-type JsonRecord = Record<string, unknown>;
-type Status = JsonRecord & { tier?: string; state?: string; tooltip?: string; updated_at?: string; source?: string };
-type DiagnosticInterface = { name?: string; ipv4?: string; prefix?: number; state?: string };
-type Diagnostics = JsonRecord & { interfaces?: DiagnosticInterface[] };
+import type {
+  ConfigView,
+  NetworkDiagnostics,
+  PeersReport,
+  StatusReport,
+  StatusTier,
+} from '../shared/api-types';
 
 const texts = dictionary({
   en: {
@@ -29,16 +30,8 @@ const texts = dictionary({
   },
 });
 
-function tierOf(state: unknown): Tier {
-  const s = String(state ?? '').toLowerCase();
-  if (s.includes('tunnel only') || s.includes('tunnel_only') || s.includes('tunnel drift') || s.includes('tunnel_drift') || s.includes('degraded')) return 'degraded';
-  if (s.includes('error') || s.includes('failed')) return 'error';
-  if (s.includes('online') || ['connected', 'ready', 'up', 'ok'].includes(s)) return 'online';
-  return 'offline';
-}
-
-function bytes(value: unknown): string {
-  const n = typeof value === 'number' ? value : Number(value);
+function bytes(value: number): string {
+  const n = value;
   if (!Number.isFinite(n)) return '—';
   if (n < 1024) return `${n} B`;
   if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
@@ -46,20 +39,20 @@ function bytes(value: unknown): string {
   return `${(n / 1073741824).toFixed(2)} GB`;
 }
 
-function updated(value: unknown, t: ReturnType<typeof texts>): string {
-  if (!value) return '—';
-  const seconds = Math.max(0, Math.round((Date.now() - new Date(String(value)).getTime()) / 1000));
+/** `collectedAtSecs` is Unix seconds (the peer snapshot's collection time). */
+function updated(collectedAtSecs: number | undefined, t: ReturnType<typeof texts>): string {
+  if (!collectedAtSecs) return '—';
+  const seconds = Math.max(0, Math.round(Date.now() / 1000 - collectedAtSecs));
   return `${t.lastUpdate} ${seconds < 3600 ? t.secsAgo(seconds) : t.minsAgo(Math.round(seconds / 60))}`;
 }
 
-function handshake(value: unknown, t: ReturnType<typeof texts>): string {
-  if (!value) return t.never;
-  const epoch = Number(value);
+function handshake(epoch: number | null, t: ReturnType<typeof texts>): string {
+  if (!epoch) return t.never;
   if (Number.isFinite(epoch) && epoch > 0) {
     const seconds = Math.max(0, Math.round(Date.now() / 1000 - epoch));
     return seconds < 60 ? t.secsAgo(seconds) : t.minsAgo(Math.round(seconds / 60));
   }
-  return String(value);
+  return t.never;
 }
 
 function Icon({ children }: { children: React.ReactNode }) {
@@ -68,10 +61,10 @@ function Icon({ children }: { children: React.ReactNode }) {
 
 export function Popup() {
   const t = texts(currentLang());
-  const [status, setStatus] = useState<Status>({});
-  const [config, setConfig] = useState<JsonRecord>({});
-  const [diagnostics, setDiagnostics] = useState<Diagnostics>({});
-  const [peerSnapshot, setPeerSnapshot] = useState<PeerSnapshot | null>(null);
+  const [status, setStatus] = useState<StatusReport | null>(null);
+  const [config, setConfig] = useState<ConfigView | null>(null);
+  const [diagnostics, setDiagnostics] = useState<NetworkDiagnostics | null>(null);
+  const [peerSnapshot, setPeerSnapshot] = useState<PeersReport | null>(null);
   const [peerError, setPeerError] = useState(false);
   const [ipcReady, setIpcReady] = useState(true);
   const peersInFlight = useRef(false);
@@ -106,10 +99,10 @@ export function Popup() {
     diagInFlight.current = true;
     void invoke('get_diag')
       .then(setDiagnostics)
-      .catch(() => setDiagnostics({}))
+      .catch(() => setDiagnostics(null))
       .finally(() => { diagInFlight.current = false; });
   }, []);
-  const refreshStatus = useCallback((next: Status) => {
+  const refreshStatus = useCallback((next: StatusReport) => {
     setStatus(next);
     refreshLive();
   }, [refreshLive]);
@@ -127,7 +120,7 @@ export function Popup() {
       if (internals?.invoke) {
         void invoke('get_status').then((next) => {
           if (active) {
-            refreshStatus(next as Status);
+            refreshStatus(next);
             loadInitialData();
           }
         }).catch(() => {
@@ -146,8 +139,8 @@ export function Popup() {
   }, [loadInitialData, refreshStatus]);
 
   useEffect(() => {
-    (window as Window & { __meshletRefresh?: (value: Status) => void }).__meshletRefresh = refreshStatus;
-    return () => { delete (window as Window & { __meshletRefresh?: (value: Status) => void }).__meshletRefresh; };
+    (window as Window & { __meshletRefresh?: (value: StatusReport) => void }).__meshletRefresh = refreshStatus;
+    return () => { delete (window as Window & { __meshletRefresh?: (value: StatusReport) => void }).__meshletRefresh; };
   }, [refreshStatus]);
 
   useEffect(() => {
@@ -155,20 +148,22 @@ export function Popup() {
     return () => window.clearInterval(timer);
   }, [refreshDiagnostics]);
 
-  const tier: Tier = ['online', 'degraded', 'error', 'offline'].includes(String(status.tier)) ? status.tier as Tier : tierOf(status.state);
+  // The tray computes the tier; `offline` is the honest fallback when no status
+  // has arrived yet.
+  const tier: StatusTier = status?.tier ?? 'offline';
   const peers = peerSnapshot?.peers ?? [];
   const peerTooltip = peerSnapshot
     ? `${peerSnapshot.source === 'socket' ? t.sourceSocket : t.wireguard} · ${new Date(peerSnapshot.collected_at_secs * 1000).toLocaleString()}`
     : undefined;
   const online = peers.filter((peer) => peer.connected).length;
   const total = peers.length;
-  const rx = peers.reduce((sum, peer) => sum + (peer.rx_bytes ?? 0), 0);
-  const tx = peers.reduce((sum, peer) => sum + (peer.tx_bytes ?? 0), 0);
-  const newestHandshake = peers.reduce((latest, peer) => Math.max(latest, Number(peer.last_handshake) || 0), 0);
-  const interfaces = (diagnostics.interfaces ?? []).filter((item) => /^(wg-meshlet|meshlet|wg-mlt)/i.test(String(item.name ?? '').trim()));
+  const rx = peers.reduce((sum, peer) => sum + peer.rx_bytes, 0);
+  const tx = peers.reduce((sum, peer) => sum + peer.tx_bytes, 0);
+  const newestHandshake = peers.reduce((latest, peer) => Math.max(latest, peer.last_handshake), 0);
+  const interfaces = (diagnostics?.interfaces ?? []).filter((item) => /^(wg-meshlet|meshlet|wg-mlt)/i.test(item.name.trim()));
   const wgInterface = interfaces.find((item) => item.ipv4);
-  const tunnelUp = interfaces.some((item) => /^(up|connected)$/i.test(String(item.state ?? '').trim()));
-  const sourceSocket = status.source === 'socket';
+  const tunnelUp = interfaces.some((item) => /^(up|connected)$/i.test(item.state.trim()));
+  const sourceSocket = status?.source === 'socket';
   const goto = (zone: string) => { void invoke('open_settings_at', { zone }).catch(() => undefined); };
   const logo = useMemo(() => <svg width="20" height="20" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 3 L27 9.5 V22.5 L16 29 L5 22.5 V9.5 Z" stroke="#C97B2E" strokeWidth="2.6" strokeLinejoin="round"/><path d="M16 16 L16 8 M16 16 L9 20 M16 16 L23 20" stroke="#C97B2E" strokeWidth="1.6" strokeLinecap="round" opacity="0.85"/><circle cx="16" cy="16" r="3" fill="#0F6E56"/></svg>, []);
 
@@ -180,9 +175,9 @@ export function Popup() {
         <Icon><path d="m5 5 10 10M15 5 5 15"/></Icon>
       </button>
     </div>
-    <div className={`hero ${tier}`}><div className="row"><span className="dot"/><span className="st">{t.tiers[tier]}</span><span className="sten">{texts('en').tiers[tier]}</span><span className="upd">{updated(status.updated_at, t)}</span></div><div className="tip">{ipcReady ? String(status.tooltip ?? '') : t.ipcUnavailable}</div></div>
+    <div className={`hero ${tier}`}><div className="row"><span className="dot"/><span className="st">{t.tiers[tier]}</span><span className="sten">{texts('en').tiers[tier]}</span><span className="upd">{updated(peerSnapshot?.collected_at_secs, t)}</span></div><div className="tip">{ipcReady ? status?.tooltip ?? '' : t.ipcUnavailable}</div></div>
     <div className="bd"><div className="grid">
-      <Card label={t.device} value={String(config.device_name ?? '—')} />
+      <Card label={t.device} value={config?.device_name || '—'} />
       <Card label={t.overlay} value={wgInterface ? `${wgInterface.ipv4}${wgInterface.prefix != null ? `/${wgInterface.prefix}` : ''}` : '—'} />
       <div className="card" title={peerTooltip}>
         <div className="k">{t.peers}</div>
