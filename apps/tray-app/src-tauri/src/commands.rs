@@ -62,55 +62,88 @@ pub(crate) async fn get_data_source() -> &'static str {
 }
 
 #[tauri::command]
-pub(crate) async fn get_status() -> Result<Value, String> {
+pub(crate) async fn get_status() -> Result<meshlet_api_types::StatusReport, String> {
     tauri::async_runtime::spawn_blocking(get_status_blocking)
         .await
         .map_err(|error| error.to_string())
 }
 
-pub(crate) fn get_status_blocking() -> Value {
-    let (mut value, source) = match ask_agent(Request::Status) {
-        Some(value) => (value, "socket"),
-        None => (crate::state::get_status(), "files"),
+/// Build the status report: the agent's document plus the tray's own verdicts.
+///
+/// `tier` and `source` are computed here so the UI never re-implements the
+/// classification or has to guess the provenance.
+pub(crate) fn get_status_blocking() -> meshlet_api_types::StatusReport {
+    use meshlet_api_types::{StatusSource, StatusTier};
+    use serde_json::Value;
+
+    let (value, source) = match ask_agent(Request::Status) {
+        Some(value) => (value, StatusSource::Socket),
+        None => (crate::state::get_status(), StatusSource::Files),
     };
     let state = value
         .get("state")
         .and_then(Value::as_str)
-        .unwrap_or("unknown");
-    let tier = format!("{:?}", crate::state::state_tier(state)).to_lowercase();
-    if let Value::Object(ref mut map) = value {
-        map.insert("tier".into(), Value::String(tier));
-        map.insert("source".into(), Value::String(source.into()));
+        .unwrap_or("unknown")
+        .to_string();
+    let tooltip = value
+        .get("tooltip")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    meshlet_api_types::StatusReport {
+        tier: StatusTier::from_state(&state),
+        state,
+        tooltip,
+        source,
     }
-    value
 }
 
 #[tauri::command]
-pub(crate) async fn get_config() -> Value {
+pub(crate) async fn get_config() -> meshlet_api_types::ConfigView {
     tauri::async_runtime::spawn_blocking(|| match ask_agent(Request::Config) {
-        Some(value) => value,
+        Some(value) => config_from_value(value),
         None => read_config_from_file(),
     })
     .await
     .unwrap_or_default()
 }
 
-fn read_config_from_file() -> Value {
+/// Project the agent's config document onto the three fields the UI edits.
+fn config_from_value(value: Value) -> meshlet_api_types::ConfigView {
+    let field = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    meshlet_api_types::ConfigView {
+        server_url: field("server_url"),
+        device_name: field("device_name"),
+        hub_endpoint: field("hub_endpoint"),
+    }
+}
+
+fn read_config_from_file() -> meshlet_api_types::ConfigView {
     let text = std::fs::read_to_string(meshlet_config_path()).unwrap_or_default();
-    let mut result = serde_json::Map::new();
+    let mut config = meshlet_api_types::ConfigView::default();
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with('[') {
             continue;
         }
-        if let Some((key, value)) = line.split_once('=') {
-            result.insert(
-                key.trim().to_string(),
-                Value::String(value.trim().trim_matches('"').to_string()),
-            );
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim().trim_matches('"').to_string();
+        match key.trim() {
+            "server_url" => config.server_url = value,
+            "device_name" => config.device_name = value,
+            "hub_endpoint" => config.hub_endpoint = value,
+            _ => {}
         }
     }
-    Value::Object(result)
+    config
 }
 
 #[tauri::command]
@@ -125,24 +158,26 @@ pub(crate) fn save_config(
     std::fs::write(config_path, content).map_err(|error| error.to_string())
 }
 
-#[derive(serde::Serialize)]
-pub(crate) struct PeerSnapshot {
-    pub(crate) peers: Vec<Value>,
-    source: &'static str,
-    collected_at_secs: u64,
-}
+/// Peer rows plus provenance and collection time (shape owned by
+/// `meshlet_api_types::PeersReport`, which the TypeScript mirror matches).
+pub(crate) use meshlet_api_types::PeersReport as PeerSnapshot;
 
 /// Blocking peer snapshot shared by the tray menu summary and the async command.
 pub(crate) fn get_peers_blocking() -> Result<PeerSnapshot, String> {
+    use meshlet_api_types::StatusSource;
+
     let agent = meshlet_local_ipc::call(&state_dir(), Request::Peers)
         .map_err(|error| error.to_string())
-        .and_then(|value| serde_json::from_value(value).map_err(|error| error.to_string()));
+        .and_then(|value| {
+            serde_json::from_value::<Vec<meshlet_api_types::PeerRow>>(value)
+                .map_err(|error| error.to_string())
+        });
     let (peers, source) = match agent {
-        Ok(peers) => (peers, "socket"),
+        Ok(peers) => (peers, StatusSource::Socket),
         Err(agent_error) => {
             let peers = crate::state::get_peers()
                 .map_err(|fallback_error| format!("{agent_error}; {fallback_error}"))?;
-            (peers, "wireguard")
+            (peers, StatusSource::Wireguard)
         }
     };
     let collected_at_secs = std::time::SystemTime::now()
@@ -165,17 +200,17 @@ pub(crate) async fn get_peers() -> Result<PeerSnapshot, String> {
 
 /// Direct-peer table from the agent's reconciliation loop.
 #[tauri::command]
-pub(crate) async fn get_direct_peers() -> Vec<Value> {
+pub(crate) async fn get_direct_peers() -> Vec<meshlet_api_types::DirectPeerView> {
     tauri::async_runtime::spawn_blocking(|| {
         ask_agent(Request::DirectPeers)
-            .and_then(|value| serde_json::from_value::<Vec<Value>>(value).ok())
+            .and_then(|value| serde_json::from_value(value).ok())
             .unwrap_or_else(read_direct_peers_from_file)
     })
     .await
     .unwrap_or_default()
 }
 
-fn read_direct_peers_from_file() -> Vec<Value> {
+fn read_direct_peers_from_file() -> Vec<meshlet_api_types::DirectPeerView> {
     let path = state_dir().join("direct-peers.json");
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -191,15 +226,17 @@ fn read_direct_peers_from_file() -> Vec<Value> {
 /// before the first heartbeat) it is empty, and the board says so instead of
 /// showing a version that was never reported.
 #[tauri::command]
-pub(crate) async fn get_versions() -> Value {
+pub(crate) async fn get_versions() -> Option<meshlet_api_types::VersionsSnapshot> {
     tauri::async_runtime::spawn_blocking(|| {
-        ask_agent(Request::Versions).unwrap_or_else(read_versions_from_file)
+        ask_agent(Request::Versions)
+            .and_then(|value| serde_json::from_value(value).ok())
+            .or_else(read_versions_from_file)
     })
     .await
     .unwrap_or_else(|_| read_versions_from_file())
 }
 
-fn read_versions_from_file() -> Value {
+fn read_versions_from_file() -> Option<meshlet_api_types::VersionsSnapshot> {
     read_versions_from(std::path::Path::new(&state_dir()))
 }
 
@@ -224,12 +261,14 @@ pub(crate) fn get_tunnel_backend() -> String {
     crate::config_io::tunnel_backend_from_toml(&text)
 }
 
-/// The snapshot file, or an empty object when it is missing or unreadable.
-fn read_versions_from(state_dir: &std::path::Path) -> Value {
+/// The snapshot file, or `None` when it is missing or unreadable.
+///
+/// `None` (rather than an empty object) is what lets the UI distinguish "no
+/// version information yet" from "a snapshot that happens to be empty".
+fn read_versions_from(state_dir: &std::path::Path) -> Option<meshlet_api_types::VersionsSnapshot> {
     std::fs::read_to_string(state_dir.join("versions.json"))
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_else(|| Value::Object(Default::default()))
 }
 
 #[cfg(test)]
@@ -247,16 +286,16 @@ mod versions_tests {
     }
 
     #[test]
-    fn a_missing_snapshot_file_is_an_empty_object() {
+    fn a_missing_snapshot_file_is_none() {
         let dir = temp_state("missing");
-        assert_eq!(read_versions_from(&dir), serde_json::json!({}));
+        assert!(read_versions_from(&dir).is_none());
     }
 
     #[test]
-    fn a_corrupt_snapshot_file_is_an_empty_object_not_an_error() {
+    fn a_corrupt_snapshot_file_is_none_not_a_panic() {
         let dir = temp_state("corrupt");
         std::fs::write(dir.join("versions.json"), "{not json").unwrap();
-        assert_eq!(read_versions_from(&dir), serde_json::json!({}));
+        assert!(read_versions_from(&dir).is_none());
     }
 
     #[test]
@@ -269,16 +308,25 @@ mod versions_tests {
                 "server_outdated":false,"self_outdated":true,"peers":[]}"#,
         )
         .unwrap();
-        let value = read_versions_from(&dir);
-        assert_eq!(value["self_name"], "alpha");
-        assert_eq!(value["self_outdated"], true);
-        assert_eq!(value["latest_version"], "0.1.0+bbbbbbb.20261205");
+        let snapshot = read_versions_from(&dir).expect("snapshot decodes");
+        assert_eq!(snapshot.self_name, "alpha");
+        assert!(snapshot.self_outdated);
+        assert_eq!(snapshot.latest_version, "0.1.0+bbbbbbb.20261205");
+        assert!(snapshot.peers.is_empty());
     }
 }
 
 #[tauri::command]
-pub(crate) fn get_commands() -> Vec<meshlet_commands::CommandSpec> {
-    meshlet_commands::COMMANDS.to_vec()
+pub(crate) fn get_commands() -> Vec<meshlet_api_types::CommandEntry> {
+    meshlet_commands::COMMANDS
+        .iter()
+        .map(|spec| meshlet_api_types::CommandEntry {
+            name: spec.name.to_string(),
+            group: spec.group.to_string(),
+            summary: spec.summary.to_string(),
+            args: spec.args.iter().map(|arg| arg.to_string()).collect(),
+        })
+        .collect()
 }
 
 #[tauri::command]

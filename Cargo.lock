@@ -2764,6 +2764,7 @@ dependencies = [
 name = "meshlet-tray"
 version = "0.1.0"
 dependencies = [
+ "meshlet-api-types",
  "meshlet-commands",
  "meshlet-local-ipc",
  "meshlet-network",

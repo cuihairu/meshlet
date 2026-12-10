@@ -5,6 +5,13 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod tray;
+
+pub use tray::{
+    CommandEntry, ConfigView, DirectPeerView, NodeVersion, PeerRow, PeersReport, StatusReport,
+    StatusSource, StatusTier, VersionsSnapshot,
+};
+
 /// Unified error codes (§13.7, openapi.yaml `Error.error.code`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

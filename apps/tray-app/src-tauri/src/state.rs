@@ -3,50 +3,16 @@
 use crate::config_io::meshlet_state_dir;
 
 // ── State tiering (pure functions, testable) ────────────────────────────────────────────
-/// Four-tier state classification: buckets every `state` string the agent writes to status.json.
-/// Real producer values are `accessible_name()` full sentences (see the `state_tier` comment);
-/// maps onto the four [`TrayState`] states in `apps/agent/src/tray.rs`: tunnel only/drift →
-/// Degraded (tunnel up, control channel down); error/failed → Error; offline/unknown → Offline.
-/// `degraded` isn't produced by the backend yet — mapped here ahead of time (takes effect once the agent adds it).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Tier {
-    Online,
-    Degraded,
-    Error,
-    Offline,
-}
+/// Four-tier state classification, re-exported from the shared transport types.
+///
+/// The classification lives in `meshlet_api_types::StatusTier` because it is part
+/// of the wire contract (`get_status().tier`) and the TypeScript mirror declares
+/// the same four values. Keeping one implementation means the tray icon and the
+/// settings panel can never disagree about what "online" means.
+pub(crate) use meshlet_api_types::StatusTier as Tier;
 
 pub(crate) fn state_tier(state: &str) -> Tier {
-    // The real producer is the agent's `accessible_name()` (apps/agent/src/tray.rs:106)
-    // full sentence: "Meshlet online" / "Meshlet tunnel only" / "Meshlet tunnel drift" /
-    // "Meshlet offline". Hence match **lowercased substrings** (case-insensitive) instead of
-    // exact snake_case equality — the latter always misses real input and lands on Offline for all four tiers.
-    // Fixed check order: Degraded first (tunnel only/drift/degraded), then Error (error/
-    // failed), then Online ("offline" lacks the "online" substring, so they are naturally
-    // exclusive); everything else is Offline. snake_case (online/tunnel_only/degraded/error…)
-    // stays supported in case the agent adds those fields later.
-    let state = state.to_lowercase();
-    if state.contains("tunnel only")
-        || state.contains("tunnel_only")
-        || state.contains("tunnel drift")
-        || state.contains("tunnel_drift")
-        || state.contains("degraded")
-    {
-        return Tier::Degraded;
-    }
-    if state.contains("error") || state.contains("failed") {
-        return Tier::Error;
-    }
-    // Short words like "up"/"ok" use equality only: substring matching would swallow values such as "setup"/"lookup".
-    if state.contains("online")
-        || state == "connected"
-        || state == "ready"
-        || state == "up"
-        || state == "ok"
-    {
-        return Tier::Online;
-    }
-    Tier::Offline
+    Tier::from_state(state)
 }
 
 /// State → tray icon file name. The 16px variants were hand-tuned pixel by pixel (inner hole not
@@ -112,7 +78,7 @@ pub(crate) fn get_status() -> serde_json::Value {
         .unwrap_or(serde_json::json!({"state": "unknown", "tooltip": "Meshlet"}))
 }
 
-pub(crate) fn get_peers() -> Result<Vec<serde_json::Value>, String> {
+pub(crate) fn get_peers() -> Result<Vec<meshlet_api_types::PeerRow>, String> {
     let wg_path = "C:\\Program Files\\WireGuard\\wg.exe";
     let mut command = std::process::Command::new(wg_path);
     command.args(["show", "all", "dump"]);
@@ -133,7 +99,7 @@ pub(crate) fn get_peers() -> Result<Vec<serde_json::Value>, String> {
     parse_peer_snapshot(&text)
 }
 
-fn parse_peer_snapshot(text: &str) -> Result<Vec<serde_json::Value>, String> {
+fn parse_peer_snapshot(text: &str) -> Result<Vec<meshlet_api_types::PeerRow>, String> {
     let mut peers = Vec::new();
     let mut found_interface = false;
     let now = std::time::SystemTime::now()
@@ -158,15 +124,15 @@ fn parse_peer_snapshot(text: &str) -> Result<Vec<serde_json::Value>, String> {
             let tx: u64 = columns[7].parse().unwrap_or(0);
 
             let short_key: String = public_key.chars().take(16).collect();
-            peers.push(serde_json::json!({
-                "public_key": format!("{short_key}…"),
-                "endpoint": endpoint,
-                "allowed_ips": allowed_ips,
-                "last_handshake": handshake,
-                "rx_bytes": rx,
-                "tx_bytes": tx,
-                "connected": handshake > 0 && now.saturating_sub(handshake) < 180,
-            }));
+            peers.push(meshlet_api_types::PeerRow {
+                public_key: format!("{short_key}…"),
+                endpoint: endpoint.to_string(),
+                allowed_ips: allowed_ips.to_string(),
+                last_handshake: handshake,
+                rx_bytes: rx,
+                tx_bytes: tx,
+                connected: handshake > 0 && now.saturating_sub(handshake) < 180,
+            });
         } else {
             return Err("invalid WireGuard dump for Meshlet interface".into());
         }

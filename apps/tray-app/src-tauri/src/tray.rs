@@ -2,14 +2,12 @@
 
 use crate::commands::get_peers_blocking;
 use crate::i18n;
-use crate::state::state_tier;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 
 /// Current text of the menu's first-row summary (state + direct-peer count; language follows the tray language).
-pub(crate) fn tray_summary_text(status: &serde_json::Value) -> String {
-    let state = status["state"].as_str().unwrap_or("unknown");
+pub(crate) fn tray_summary_text(status: &meshlet_api_types::StatusReport) -> String {
     let lang = i18n::read_tray_lang();
-    let tier = state_tier(state);
+    let tier = status.tier;
     match get_peers_blocking() {
         Ok(snapshot) => {
             let (online, total) = i18n::peers_summary(&snapshot.peers);

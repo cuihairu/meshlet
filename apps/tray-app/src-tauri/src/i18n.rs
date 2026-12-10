@@ -75,13 +75,10 @@ pub(crate) fn summary_line(tier: Tier, online: usize, total: usize, lang: &str) 
     }
 }
 
-/// get_peers result → (online count, total). `connected` is decided in
-/// main.rs get_peers by handshake freshness (<180s); this only aggregates.
-pub(crate) fn peers_summary(peers: &[serde_json::Value]) -> (usize, usize) {
-    let online = peers
-        .iter()
-        .filter(|p| p["connected"].as_bool().unwrap_or(false))
-        .count();
+/// get_peers result → (online count, total). `connected` is decided when the
+/// peer rows are parsed (handshake freshness <180s); this only aggregates.
+pub(crate) fn peers_summary(peers: &[meshlet_api_types::PeerRow]) -> (usize, usize) {
+    let online = peers.iter().filter(|peer| peer.connected).count();
     (online, peers.len())
 }
 
@@ -137,12 +134,18 @@ mod tests {
 
     #[test]
     fn peers_summary_counts_connected() {
-        let peers = vec![
-            serde_json::json!({"connected": true}),
-            serde_json::json!({"connected": false}),
-            serde_json::json!({"connected": true}),
-            serde_json::json!({}), // missing field counts as not connected
-        ];
+        fn row(connected: bool) -> meshlet_api_types::PeerRow {
+            meshlet_api_types::PeerRow {
+                public_key: "KEY…".into(),
+                endpoint: "1.2.3.4:51820".into(),
+                allowed_ips: "10.240.0.0/16".into(),
+                last_handshake: if connected { 1 } else { 0 },
+                rx_bytes: 0,
+                tx_bytes: 0,
+                connected,
+            }
+        }
+        let peers = vec![row(true), row(false), row(true), row(false)];
         assert_eq!(peers_summary(&peers), (2, 4));
         assert_eq!(peers_summary(&[]), (0, 0));
     }

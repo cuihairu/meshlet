@@ -170,13 +170,16 @@ fn second_instance_focus<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 fn start_status_polling(app_handle: tauri::AppHandle, tray: tauri::tray::TrayIcon<tauri::Wry>) {
     std::thread::spawn(move || loop {
         let status = commands::get_status_blocking();
-        let tooltip = status["tooltip"].as_str().unwrap_or("Meshlet");
-        let _ = tray.set_tooltip(Some(tooltip));
+        let tooltip = if status.tooltip.is_empty() {
+            "Meshlet".to_string()
+        } else {
+            status.tooltip.clone()
+        };
+        let _ = tray.set_tooltip(Some(&tooltip));
 
         // Swap the icon per state (loaded from the Resources dir next to the exe; prefer the
         // hand-tuned 16px variant, falling back to the 32px original when missing).
-        let state = status["state"].as_str().unwrap_or("unknown");
-        let (icon_preferred, icon_fallback) = state::icon_for_state(state);
+        let (icon_preferred, icon_fallback) = state::icon_for_state(&status.state);
         if let Ok(executable) = std::env::current_exe() {
             if let Some(directory) = executable.parent().and_then(|parent| parent.parent()) {
                 let resources = directory.join("Resources");
