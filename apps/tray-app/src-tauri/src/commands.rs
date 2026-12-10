@@ -154,7 +154,57 @@ pub(crate) fn save_config(
 ) -> Result<(), String> {
     let config_path = meshlet_config_path();
     let existing = std::fs::read_to_string(&config_path).unwrap_or_default();
-    let content = rebuild_config(&existing, &server_url, &device_name, &hub_endpoint);
+    let content = rebuild_config(&existing, &server_url, &device_name, &hub_endpoint, None);
+    std::fs::write(config_path, content).map_err(|error| error.to_string())
+}
+
+/// Channel this build belongs to, used as the default when the file says nothing.
+#[tauri::command]
+pub(crate) fn get_default_channel() -> String {
+    crate::config_io::default_channel().to_string()
+}
+
+/// Switch the update channel by writing `agent.toml` `[upgrade] channel`.
+///
+/// The agent reads this at start-up and on reload, so the change takes effect on
+/// its next upgrade check rather than immediately. Validating here keeps an
+/// invalid value out of the file: the agent rejects anything that is not
+/// `stable`/`dev` at load time, and a rejected config would leave the machine
+/// running on its previous settings with only a log line to show for it.
+#[tauri::command]
+pub(crate) fn set_channel(channel: String) -> Result<(), String> {
+    if channel != "stable" && channel != "dev" {
+        return Err(format!(
+            "channel must be \"stable\" or \"dev\", got {channel:?}"
+        ));
+    }
+    let config_path = meshlet_config_path();
+    let existing = std::fs::read_to_string(&config_path).unwrap_or_default();
+    if existing.is_empty() {
+        return Err("agent.toml not found; start the agent once before switching channels".into());
+    }
+    // Preserve the connection fields as they stand: this call only changes the
+    // channel, and re-deriving the others from the form would let a stale form
+    // overwrite them.
+    let server_url = crate::config_io::parse_agent_toml(&existing)
+        .get("server_url")
+        .cloned()
+        .unwrap_or_default();
+    let device_name = crate::config_io::parse_agent_toml(&existing)
+        .get("device_name")
+        .cloned()
+        .unwrap_or_default();
+    let hub_endpoint = crate::config_io::parse_agent_toml(&existing)
+        .get("hub_endpoint")
+        .cloned()
+        .unwrap_or_default();
+    let content = rebuild_config(
+        &existing,
+        &server_url,
+        &device_name,
+        &hub_endpoint,
+        Some(&channel),
+    );
     std::fs::write(config_path, content).map_err(|error| error.to_string())
 }
 
@@ -265,7 +315,15 @@ pub(crate) fn get_tunnel_backend() -> String {
 ///
 /// `None` (rather than an empty object) is what lets the UI distinguish "no
 /// version information yet" from "a snapshot that happens to be empty".
+///
+/// An empty `state_dir` returns `None` rather than joining: `Path::new("")`
+/// joined with a file name yields a *relative* path, so an unresolved directory
+/// would silently read `./versions.json` from the process working directory and
+/// report whatever happened to be there.
 fn read_versions_from(state_dir: &std::path::Path) -> Option<meshlet_api_types::VersionsSnapshot> {
+    if state_dir.as_os_str().is_empty() {
+        return None;
+    }
     std::fs::read_to_string(state_dir.join("versions.json"))
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
@@ -296,6 +354,35 @@ mod versions_tests {
         let dir = temp_state("corrupt");
         std::fs::write(dir.join("versions.json"), "{not json").unwrap();
         assert!(read_versions_from(&dir).is_none());
+    }
+
+    /// An unresolved state directory must not fall through to a relative path.
+    ///
+    /// `Path::new("").join("versions.json")` is `versions.json`, which resolves
+    /// against the process working directory. When the per-user directory cannot
+    /// be resolved the path is empty, and reading `./versions.json` would report a
+    /// file that has nothing to do with this agent.
+    #[test]
+    fn an_empty_state_dir_does_not_read_a_relative_path() {
+        // Leave a decoy in the working directory: a naive join would pick it up.
+        let decoy = std::path::Path::new("versions.json");
+        let had_decoy = decoy.exists();
+        if !had_decoy {
+            let _ = std::fs::write(
+                decoy,
+                r#"{"updated_at":"t","self_name":"decoy","self_version":"9.9.9",
+                    "server_version":"9.9.9","latest_version":"9.9.9",
+                    "server_outdated":false,"self_outdated":false,"peers":[]}"#,
+            );
+        }
+        let result = read_versions_from(std::path::Path::new(""));
+        if !had_decoy {
+            let _ = std::fs::remove_file(decoy);
+        }
+        assert!(
+            result.is_none(),
+            "an empty state dir must not read ./versions.json"
+        );
     }
 
     #[test]

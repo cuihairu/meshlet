@@ -14,6 +14,24 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    // Which release channel this binary was built for.
+    //
+    // The channel is a property of the *build*, not something a machine can infer
+    // about itself: a binary produced by the nightly pipeline is a `dev` build
+    // even on a host whose config never mentions a channel, and a binary cut from
+    // a tagged release is `stable` even if the same host ran nightly yesterday.
+    // CI sets `MESHLET_BUILD_CHANNEL`; local builds default to `dev`, because an
+    // un-tagged local build is never a published stable artifact.
+    //
+    // `rerun-if-env-changed` makes the value actually re-embed when it changes,
+    // instead of reusing whatever the last build cached.
+    println!("cargo:rerun-if-env-changed=MESHLET_BUILD_CHANNEL");
+    let channel = std::env::var("MESHLET_BUILD_CHANNEL")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| value == "stable" || value == "dev")
+        .unwrap_or_else(|| "dev".to_string());
+    println!("cargo:rustc-env=MESHLET_BUILD_CHANNEL={channel}");
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
     watch_head(&manifest);
     let sha = git(&manifest, &["rev-parse", "--short=7", "HEAD"]);

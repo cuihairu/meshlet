@@ -22,6 +22,23 @@ use std::sync::OnceLock;
 const BUILD_SHA: &str = env!("MESHLET_BUILD_SHA");
 /// Commit time as Unix seconds, embedded by the build script (empty = none).
 const BUILD_TIME: &str = env!("MESHLET_BUILD_TIME");
+/// Release channel this binary was built for, embedded by the build script.
+const BUILD_CHANNEL: &str = env!("MESHLET_BUILD_CHANNEL");
+
+/// The release channel this binary belongs to: `"stable"` or `"dev"`.
+///
+/// This is a build property, so it is the honest default for a host that has not
+/// chosen a channel itself. A settings page that prints a hard-coded `stable`
+/// while the machine runs a nightly build is not reporting a default — it is
+/// reporting something false, and it hides the difference between "configured
+/// stable" and "never configured at all".
+///
+/// The value is whatever `MESHLET_BUILD_CHANNEL` said at compile time; the build
+/// script defaults it to `dev`, since an un-tagged build is not a published
+/// stable artifact.
+pub fn build_channel() -> &'static str {
+    BUILD_CHANNEL
+}
 
 /// The version of this binary: `{package}+{commit}.{commit date}`, or the bare
 /// package version when the source had no git metadata.

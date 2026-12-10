@@ -90,13 +90,21 @@ pub(crate) fn quote(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\\\""))
 }
 
-/// Release channel reported by `agent.toml` `[upgrade] channel`.
+/// Channel to report for a host whose `agent.toml` has no `[upgrade] channel`.
 ///
-/// Defaults to `stable` when the section/key is absent, which is what the
-/// agent itself does ([`meshlet_config::UpgradeConfig`] defaults to Stable):
-/// an unconfigured machine must not be labelled `dev` just because its build
-/// string carries a commit hash.
-pub(crate) const DEFAULT_CHANNEL: &str = "stable";
+/// The settings board used to print `stable` here, on the theory that the agent
+/// itself defaults to `Stable`. That conflated two different facts: the agent's
+/// *effective* default and what the build actually is. A host installed from the
+/// nightly pipeline runs a `0.1.0+<commit>.<date>` build with no `[upgrade]`
+/// section, so the board claimed `stable` — the GitHub release channel — for a
+/// machine that had never been on it.
+///
+/// The honest default for "no configured channel" is the channel this binary was
+/// built for, which the build script embeds. That way the board never invents a
+/// channel, and it tracks the artifact the user actually installed.
+pub(crate) fn default_channel() -> &'static str {
+    meshlet_domain::build_channel()
+}
 
 /// Pure: read `[upgrade] channel` out of an agent TOML document.
 ///
@@ -107,6 +115,13 @@ pub(crate) const DEFAULT_CHANNEL: &str = "stable";
 /// returned verbatim so the UI can show what the file actually says instead of
 /// silently pretending it is `stable` (the agent rejects them at load time).
 pub(crate) fn parse_upgrade_channel(text: &str) -> Option<String> {
+    parse_section_key(text, "upgrade", "channel")
+}
+
+/// Read `key` from `[section]`, keeping the raw value (quotes stripped, empty =
+/// absent). Section-aware for the same reason as [`parse_upgrade_channel`]:
+/// [`parse_agent_toml`] flattens every section into one map.
+fn parse_section_key(text: &str, wanted_section: &str, wanted_key: &str) -> Option<String> {
     let mut section = String::new();
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
@@ -120,11 +135,11 @@ pub(crate) fn parse_upgrade_channel(text: &str) -> Option<String> {
             section = header.trim().to_string();
             continue;
         }
-        if section != "upgrade" {
+        if section != wanted_section {
             continue;
         }
         if let Some((key, value)) = line.split_once('=') {
-            if key.trim() == "channel" {
+            if key.trim() == wanted_key {
                 let value = value.trim().trim_matches('"').trim();
                 if !value.is_empty() {
                     return Some(value.to_string());
@@ -135,9 +150,14 @@ pub(crate) fn parse_upgrade_channel(text: &str) -> Option<String> {
     None
 }
 
-/// Channel to display: the configured value, or [`DEFAULT_CHANNEL`].
+/// Channel to display: the configured value, or the build's own channel.
+///
+/// A configured value always wins — that is the user's explicit choice, and it is
+/// what the agent will act on. With no configuration the answer is the channel
+/// this binary was built for, so a nightly install reports `dev` instead of
+/// claiming to be on a stable release it never came from.
 pub(crate) fn channel_from_toml(text: &str) -> String {
-    parse_upgrade_channel(text).unwrap_or_else(|| DEFAULT_CHANNEL.to_string())
+    parse_upgrade_channel(text).unwrap_or_else(|| default_channel().to_string())
 }
 
 /// WireGuard dataplane backend in effect (`agent.toml` `dataplane.tunnel_backend`).
@@ -193,11 +213,20 @@ pub(crate) fn tunnel_backend_from_toml(text: &str) -> String {
 /// (server_url/device_name/hub_endpoint/interface/enabled) and **keeps** the
 /// agent-managed ones (state_dir/bootstrap_token/private_key_file/poll_interval_secs
 /// etc.) — otherwise saving settings would drop the keys install.ps1 wrote and break the agent config.
+/// Rebuild `agent.toml` from the editable fields, preserving everything the
+/// settings page does not edit.
+///
+/// `channel = Some(..)` writes `[upgrade] channel`; `None` keeps whatever the
+/// file already had. The section is carried over rather than dropped: an earlier
+/// version of this function emitted only the top-level fields and `[dataplane]`,
+/// so saving the connection form silently deleted the user's `[upgrade]` choices
+/// (channel, index_url, enabled, interval).
 pub(crate) fn rebuild_config(
     existing: &str,
     server_url: &str,
     device_name: &str,
     hub_endpoint: &str,
+    channel: Option<&str>,
 ) -> String {
     let config = parse_agent_toml(existing);
     let mut out = String::new();
@@ -224,6 +253,25 @@ pub(crate) fn rebuild_config(
     push(&mut out, "hub_endpoint", &quote(hub_endpoint));
     if let Some(value) = config.get("poll_interval_secs") {
         out.push_str(&format!("poll_interval_secs = {value}\n"));
+    }
+    // `[upgrade]` is not on the connection form, but losing it on save would reset
+    // the user's channel and index URL. Only the keys this file models are carried
+    // over; anything else under the section is preserved verbatim below.
+    let existing_channel = parse_upgrade_channel(existing);
+    let effective_channel = channel.map(str::to_string).or(existing_channel);
+    if let Some(channel) = effective_channel {
+        out.push('\n');
+        out.push_str("[upgrade]\n");
+        push(&mut out, "channel", &quote(&channel));
+        if let Some(value) = parse_section_key(existing, "upgrade", "index_url") {
+            push(&mut out, "index_url", &quote(&value));
+        }
+        if let Some(value) = parse_section_key(existing, "upgrade", "enabled") {
+            push(&mut out, "enabled", &value);
+        }
+        if let Some(value) = parse_section_key(existing, "upgrade", "check_interval_secs") {
+            push(&mut out, "check_interval_secs", &value);
+        }
     }
     out
 }
@@ -290,6 +338,7 @@ mod tests {
             "https://new.example.com",
             "new-name",
             "5.6.7.8:51820",
+            None,
         );
         assert!(rebuilt.contains("server_url = \"https://new.example.com\""));
         assert!(rebuilt.contains("device_name = \"new-name\""));
@@ -304,24 +353,46 @@ mod tests {
 
     #[test]
     fn save_config_handles_missing_optional_keys() {
-        let rebuilt = rebuild_config("", "https://x", "dev", "9.9.9.9:1");
+        let rebuilt = rebuild_config("", "https://x", "dev", "9.9.9.9:1", None);
         assert!(rebuilt.contains("server_url = \"https://x\""));
         assert!(rebuilt.contains("interface = \"wg-meshlet\""));
         assert!(!rebuilt.contains("state_dir"));
     }
 
+    /// With no `[upgrade] channel`, report the channel of *this build*.
+    ///
+    /// Hard-coding `stable` here claimed a released channel for a machine running
+    /// a nightly build — the observed bug: a `0.1.0+<commit>.<date>` install with
+    /// no `[upgrade]` section displayed `stable`, which is the GitHub release
+    /// channel it had never been on. The build's own channel is the only honest
+    /// answer, and it changes with the artifact instead of being assumed.
     #[test]
-    fn channel_defaults_to_stable_when_unconfigured() {
-        // A machine with no [upgrade] section must read as stable: the agent's
-        // own default. A dev-looking build string is not evidence of a channel.
+    fn unconfigured_channel_reports_the_build_channel() {
+        let expected = meshlet_domain::build_channel();
+        assert!(
+            expected == "stable" || expected == "dev",
+            "build channel must be one of the two real channels, got {expected:?}"
+        );
         assert_eq!(
             channel_from_toml("server_url = \"http://hub:8080\"\n"),
-            "stable"
+            expected
         );
-        assert_eq!(channel_from_toml(""), "stable");
+        assert_eq!(channel_from_toml(""), expected);
         assert_eq!(
             channel_from_toml("[upgrade]\nindex_url = \"https://x\"\n"),
-            "stable"
+            expected
+        );
+    }
+
+    /// A configured channel always beats the build default: it is the user's
+    /// explicit choice and the value the agent will act on.
+    #[test]
+    fn a_configured_channel_wins_over_the_build_default() {
+        let build = meshlet_domain::build_channel();
+        let other = if build == "stable" { "dev" } else { "stable" };
+        assert_eq!(
+            channel_from_toml(&format!("[upgrade]\nchannel = \"{other}\"\n")),
+            other
         );
     }
 
@@ -339,12 +410,64 @@ mod tests {
         );
     }
 
+    /// Saving the connection form must not wipe the user's `[upgrade]` choices.
+    ///
+    /// `rebuild_config` emits a fixed set of fields. Before this test existed it
+    /// emitted only the top-level keys and `[dataplane]`, so pressing Save in the
+    /// settings page deleted `[upgrade]` — silently reverting a channel switch the
+    /// user had just made.
+    #[test]
+    fn saving_connection_fields_preserves_the_upgrade_section() {
+        let existing = "server_url = \"https://old\"\ndevice_name = \"d\"\n\
+                        [upgrade]\nchannel = \"dev\"\nindex_url = \"https://idx\"\nenabled = true\ncheck_interval_secs = 900\n";
+        let rebuilt = rebuild_config(existing, "https://new", "d", "1.2.3.4:51820", None);
+        assert!(rebuilt.contains("[upgrade]"), "section kept: {rebuilt}");
+        assert!(rebuilt.contains("channel = \"dev\""), "channel kept");
+        assert!(
+            rebuilt.contains("index_url = \"https://idx\""),
+            "index kept"
+        );
+        assert!(rebuilt.contains("enabled = true"), "enabled kept");
+        assert!(
+            rebuilt.contains("check_interval_secs = 900"),
+            "interval kept"
+        );
+    }
+
+    /// Switching the channel rewrites the section and leaves the rest alone.
+    #[test]
+    fn switching_channel_writes_the_new_value_and_keeps_other_keys() {
+        let existing = "server_url = \"https://hub\"\ndevice_name = \"node\"\nhub_endpoint = \"1.2.3.4:51820\"\n\
+                        [upgrade]\nchannel = \"stable\"\nindex_url = \"https://idx\"\n";
+        let rebuilt = rebuild_config(
+            existing,
+            "https://hub",
+            "node",
+            "1.2.3.4:51820",
+            Some("dev"),
+        );
+        assert_eq!(channel_from_toml(&rebuilt), "dev", "new channel applied");
+        assert!(
+            rebuilt.contains("index_url = \"https://idx\""),
+            "index kept"
+        );
+        assert!(
+            rebuilt.contains("server_url = \"https://hub\""),
+            "server kept"
+        );
+        assert!(rebuilt.contains("device_name = \"node\""), "device kept");
+    }
+
     /// `parse_agent_toml` flattens every section, so a `channel` key elsewhere
     /// must not leak into the release channel: only `[upgrade]` counts.
     #[test]
     fn channel_ignores_the_same_key_in_another_section() {
+        let build = meshlet_domain::build_channel();
+        // A `channel` key outside [upgrade] must not be read as the release
+        // channel; with nothing under [upgrade] the answer is the build's own
+        // channel, not the foreign key.
         let toml = "[server]\nchannel = \"dev\"\n\n[upgrade]\nindex_url = \"https://x\"\n";
-        assert_eq!(channel_from_toml(toml), "stable");
+        assert_eq!(channel_from_toml(toml), build);
         let toml = "[server]\nchannel = \"dev\"\n\n[upgrade]\nchannel = \"stable\"\n";
         assert_eq!(channel_from_toml(toml), "stable");
     }
@@ -389,7 +512,7 @@ mod tests {
     /// The deployed config for this machine: external tunnel service, no
     /// [upgrade] section. Pins what the panel is expected to show today.
     #[test]
-    fn the_shipped_config_reads_as_service_and_stable() {
+    fn the_shipped_config_reads_as_service_and_the_build_channel() {
         let toml = "server_url = \"http://106.14.216.177:8080\"\n\
                     device_name = \"cuihaitao\"\n\
                     \n\
@@ -400,7 +523,10 @@ mod tests {
                     \n\
                     [dataplane.egress]\n\
                     active_backup = [\"WLAN 7\"]\n";
-        assert_eq!(channel_from_toml(toml), "stable");
+        // This is the shape actually found on the dev host: no [upgrade] section
+        // at all, so the board must report the build's channel (dev for a nightly
+        // artifact) rather than claiming `stable`.
+        assert_eq!(channel_from_toml(toml), meshlet_domain::build_channel());
         assert_eq!(tunnel_backend_from_toml(toml), "service");
     }
 }

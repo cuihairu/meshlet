@@ -25,6 +25,10 @@ export interface Commands {
   /** `null` = no version information yet (agent too old, or no heartbeat yet). */
   get_versions: { args: undefined; result: VersionsSnapshot | null };
   get_channel: { args: undefined; result: string };
+  /** Channel this binary was built for; the default when `agent.toml` is silent. */
+  get_default_channel: { args: undefined; result: string };
+  /** Persist a channel choice to `agent.toml` `[upgrade] channel`. */
+  set_channel: { args: { channel: string }; result: void };
   get_tunnel_backend: { args: undefined; result: string };
   get_commands: { args: undefined; result: CommandEntry[] };
   get_diag: { args: undefined; result: NetworkDiagnostics };

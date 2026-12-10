@@ -3812,6 +3812,7 @@ dependencies = [
  "dirs 7.0.0",
  "meshlet-api-types",
  "meshlet-commands",
+ "meshlet-domain",
  "meshlet-local-ipc",
  "meshlet-network",
  "rand 0.9.5",

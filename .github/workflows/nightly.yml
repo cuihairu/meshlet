@@ -121,6 +121,13 @@ jobs:
     needs: [checks, dataplane]
     runs-on: windows-latest
     timeout-minutes: 60
+    # Everything this workflow publishes comes from the nightly pipeline, so the
+    # binaries embed `dev` as their build channel. That embedded value is what the
+    # tray reports as the default channel on a host that has not chosen one; the
+    # alternative is a hard-coded `stable` that describes a release the build is
+    # not part of.
+    env:
+      MESHLET_BUILD_CHANNEL: dev
     steps:
       - uses: actions/checkout@v7.0.1
       # Keep the channel in sync with rust-toolchain.toml (see the build job).
@@ -190,6 +197,10 @@ jobs:
   build:
     needs: [checks, dataplane, console]
     timeout-minutes: 45
+    # Same reason as the `windows` job: these are nightly artifacts, so `dev` is
+    # what the binary reports as its build channel.
+    env:
+      MESHLET_BUILD_CHANNEL: dev
     strategy:
       fail-fast: false
       matrix:

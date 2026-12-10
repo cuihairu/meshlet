@@ -21,7 +21,7 @@ const t = dictionary({
     title: 'Meshlet Settings', tabs: { conn: 'Connection', direct: 'Direct', diag: 'Diagnostics', cmd: 'Commands', gen: 'General' },
     tunnelState: 'Tunnel state', overlayIp: 'Overlay IP', channel: 'Release channel', wgBackend: 'WireGuard backend', backendService: 'external wireguard.exe', backendNt: 'embedded WireGuardNT', backendMacBoringtun: 'macOS boringtun', serverVer: 'Server version', latestVer: 'Highest version', verTitle: 'Versions', hubCfg: 'Hub', server: 'Server URL', device: 'Device Name', hub: 'Hub Endpoint', save: 'Save', close: 'Close', saved: 'Saved. Restart agent to apply.', saveFailed: 'Save failed: ', peers: 'WireGuard peers', noPeers: 'No peers connected', lastHandshake: 'Last handshake', never: 'never',
     directTitle: 'Direct peers', directCols: ['Name', 'VIP', 'Endpoint', 'Mode', 'RTT', 'Last handshake'], noDirect: 'No direct peers', directSummary: '{total} peers · {direct} direct · {pending} connecting', directHint: 'RTT and last handshake appear after a direct link is established; relayed peers have no direct handshake.', modeDirect: 'direct', modePending: 'connecting', modeRelay: 'via hub', rttMeasured: 'measured', rttProbeFailed: 'probe failed', rttUnprobed: 'not probed', rttHandshakeFresh: 'handshake fresh', rttNoPath: 'no direct path', handshakeHint: 'No handshake until a direct link is established', copyHint: 'Double-click to copy', copyFailed: 'Copy failed', copied: 'Copied',
-    verCols: ['Node', 'Version', 'State'], verServer: 'Server (hub)', verSelf: 'This device', verLatest: 'Up to date', verOutdated: 'Below the highest', verUnknown: 'Not reported', verSummary: '{outdated} below the highest version', verSummaryOk: 'The server and every node are on the highest version.', verNoData: 'No version information yet. It appears after the agent’s first heartbeat.', verHint: 'Red indicates a version below the highest. Nodes that do not report a version may be running an older agent.',
+    verCols: ['Node', 'Version', 'State'], verServer: 'Server (hub)', verSelf: 'This device', verLatest: 'Up to date', verOutdated: 'Below the highest', verUnknown: 'Not reported', verSummary: '{outdated} below the highest version', verSummaryOk: 'The server and every node are on the highest version.', verNoData: 'No version information yet. It appears after the agent’s first heartbeat.', verHint: 'Red indicates a version below the highest. Nodes that do not report a version may be running an older agent.', verNoSnapshot: 'No versions.json was found in the agent state directory. The agent writes it after its first successful heartbeat.', verReadFailed: 'The version snapshot could not be read; see the read error above.', channelBuildDefault: 'This build belongs to the {channel} channel. Nothing is configured in agent.toml yet, so the build’s channel is reported; choosing one writes it to the config.', channelFailed: 'Could not switch the release channel: ',
     readFailed: 'Read failed: ', statusUnknown: 'Unknown', statusError: 'Cannot read status', ipcMissing: 'Tauri IPC unavailable', sourceSocket: 'agent socket', sourceFiles: 'local files', diagLoading: 'Collecting diagnostics...', diagFailed: 'Diagnostics failed: ', routes: 'Route table', ifaces: 'Interfaces', wg: 'WireGuard peers', diagCols: ['Interface', 'Address', 'State', 'MTU', 'Hardware'], wgCols: ['Endpoint', 'AllowedIPs', 'Handshake', 'Traffic'], notCollected: '(not collected)', noPeersWg: '(no direct peers)',
     autostart: 'Start with Windows', anim: 'Animations', lang: 'Language', logDir: 'Open log directory', logDirFailed: 'Open failed: ', autostartFailed: 'Autostart change failed: ', guardH2: 'Quit password', guard: 'Status', guardOn: 'On — password required to quit', guardOff: 'Not set', guardCurrent: 'Current password', guardNew: 'New password', guardSetBtn: 'Set password', guardChangeBtn: 'Change password', guardClearBtn: 'Remove password', guardMinLen: 'Password must be at least 4 characters', guardSetOk: 'Quit password set', guardChangeOk: 'Quit password changed', guardClearOk: 'Quit password removed', guardFailed: 'Operation failed: ', groupLabels: { connection: 'Connection management', diagnostics: 'Diagnostics', config: 'Configuration', service: 'Service control' }, copy: 'Copy',
   },
@@ -29,7 +29,7 @@ const t = dictionary({
     title: 'Meshlet 设置', tabs: { conn: '连接', direct: '直连', diag: '诊断', cmd: '命令', gen: '常规' },
     tunnelState: '隧道状态', overlayIp: '本机 overlay IP', channel: '发布渠道', wgBackend: 'WireGuard 后端', backendService: '外部 wireguard.exe', backendNt: '内置 WireGuardNT', backendMacBoringtun: 'macOS boringtun', serverVer: '服务器版本', latestVer: '最高版本', verTitle: '版本', hubCfg: 'Hub 配置', server: '服务器地址', device: '设备名称', hub: 'Hub 端点', save: '保存', close: '关闭', saved: '已保存，重启 agent 后生效', saveFailed: '保存失败: ', peers: '直连节点', noPeers: '暂无直连节点', lastHandshake: '最近握手', never: '从未',
     directTitle: '直连对端', directCols: ['名称', '虚拟 IP', '端点', '模式', 'RTT', '最近握手'], noDirect: '暂无直连对端', directSummary: '共 {total} 个对端 · {direct} 个直连 · {pending} 个建立中', directHint: 'RTT / 最近握手仅在直连建立后才有值；经 Hub 中继的对端没有直连握手。', modeDirect: '直连', modePending: '建立中', modeRelay: '经 Hub 中继', rttMeasured: '实测', rttProbeFailed: '探测失败', rttUnprobed: '未探测', rttHandshakeFresh: '握手新鲜', rttNoPath: '无直连路径', handshakeHint: '直连建立后才会产生握手', copyHint: '双击复制', copyFailed: '复制失败', copied: '已复制',
-    verCols: ['节点', '版本', '状态'], verServer: '服务器（Hub）', verSelf: '本机', verLatest: '已是最高', verOutdated: '低于最高版本', verUnknown: '未上报', verSummary: '{outdated} 个低于最高版本', verSummaryOk: '服务器和所有节点都是最高版本。', verNoData: '暂无版本信息，agent 首次心跳后出现。', verHint: '红色表示低于最高版本，建议优先升级。未上报版本的节点可能运行着较旧的 agent。',
+    verCols: ['节点', '版本', '状态'], verServer: '服务器（Hub）', verSelf: '本机', verLatest: '已是最高', verOutdated: '低于最高版本', verUnknown: '未上报', verSummary: '{outdated} 个低于最高版本', verSummaryOk: '服务器和所有节点都是最高版本。', verNoData: '暂无版本信息，agent 首次心跳后出现。', verHint: '红色表示低于最高版本，建议优先升级。未上报版本的节点可能运行着较旧的 agent。', verNoSnapshot: '在 agent 状态目录中未找到 versions.json。agent 首次心跳成功后才会写入该文件。', verReadFailed: '版本快照读取失败，详见上方的读取错误。', channelBuildDefault: '本构建属于 {channel} 渠道。agent.toml 里尚未配置渠道，因此显示构建自带的渠道；选择一个渠道会写入配置文件。', channelFailed: '切换发布渠道失败：',
     readFailed: '读取失败: ', statusUnknown: '未知', statusError: '无法读取状态', ipcMissing: 'Tauri IPC 不可用', sourceSocket: 'agent socket', sourceFiles: '本地文件', diagLoading: '诊断采集中...', diagFailed: '诊断失败: ', routes: '路由表', ifaces: '接口清单', wg: 'WireGuard 对端', diagCols: ['接口', '地址', '状态', 'MTU', '硬件'], wgCols: ['端点', 'AllowedIPs', '握手', '流量'], notCollected: '(未采集到)', noPeersWg: '(无直连对端)',
     autostart: '开机自启', anim: '动效', lang: '语言', logDir: '打开日志目录', logDirFailed: '打开失败: ', autostartFailed: '自启设置失败: ', guardH2: '退出密码', guard: '状态', guardOn: '已开启（退出时需验证）', guardOff: '未设置', guardCurrent: '当前密码', guardNew: '新密码', guardSetBtn: '设置密码', guardChangeBtn: '修改密码', guardClearBtn: '清除密码', guardMinLen: '密码至少 4 位', guardSetOk: '退出密码已设置', guardChangeOk: '退出密码已修改', guardClearOk: '退出密码已清除', guardFailed: '操作失败: ', groupLabels: { connection: '连接管理', diagnostics: '诊断', config: '配置', service: '服务控制' }, copy: '复制',
   },
@@ -69,6 +69,10 @@ export function Settings() {
   const [diag, setDiag] = useState<NetworkDiagnostics | null>(null);
   const [versions, setVersions] = useState<VersionsSnapshot | null>(null);
   const [channel, setChannel] = useState('');
+  // Channel this binary was built for. Shown next to the selector so "no channel
+  // configured" is explainable: the board falls back to the build's own channel
+  // instead of claiming a release the machine may never have been on.
+  const [defaultChannel, setDefaultChannel] = useState('');
   const [tunnelBackend, setTunnelBackend] = useState('');
   const [commands, setCommands] = useState<CommandEntry[]>([]);
   const [message, setMessage] = useState<Message>(null);
@@ -103,6 +107,7 @@ export function Settings() {
     }
     try { setVersions(await invoke('get_versions')); } catch (error) { setReadError(`${text.readFailed}${String(error)}`); }
     try { setChannel(await invoke('get_channel')); } catch { /* keep the previous label */ }
+    try { setDefaultChannel(await invoke('get_default_channel')); } catch { /* label stays blank */ }
     try { setTunnelBackend(await invoke('get_tunnel_backend')); } catch { /* keep the previous label */ }
   }, [text]);
   const loadConfig = useCallback(async () => {
@@ -226,6 +231,15 @@ export function Settings() {
     try { await invoke('set_autostart', { enabled }); notify({ text: `${text.autostart}: ${enabled ? 'on' : 'off'}` }); }
     catch (error) { setAutostart(previous); notify({ text: `${text.autostartFailed}${String(error)}`, error: true }); }
   };
+  // Switching the channel writes `agent.toml`; the agent picks it up on its next
+  // upgrade check. Optimistic then reverted on failure, like autostart, so the
+  // select never shows a value the file does not actually contain.
+  const changeChannel = async (value: string) => {
+    const previous = channel;
+    setChannel(value);
+    try { await invoke('set_channel', { channel: value }); notify({ text: `${text.channel}: ${value}` }); }
+    catch (error) { setChannel(previous); notify({ text: `${text.channelFailed}${String(error)}`, error: true }); }
+  };
   const changeLang = async (value: Lang) => {
     localStorage.setItem('meshlet-lang', value); try { await invoke('set_tray_lang', { lang: value }); } catch { /* UI still reloads in requested language */ } location.reload();
   };
@@ -254,6 +268,16 @@ export function Settings() {
   const tunnelUp = wgIfaces.some((i) => /^(up|connected)$/i.test(i.state.trim()));
   const groups = useMemo(() => ['connection', 'diagnostics', 'config', 'service'].map((group) => ({ group, items: commands.filter((cmd) => cmd.group === group) })).filter((g) => g.items.length), [commands]);
   const selfVersion = versions?.self_version;
+  // `get_versions` returns `null` when no snapshot exists — distinct from a
+  // snapshot that exists but reports no version. The version board used to
+  // collapse both into "show an em dash", so a missing file, a wrong directory and
+  // a genuinely absent report all looked identical and nothing was diagnosable.
+  // Say which one it is, and point at the source so the next reader can check.
+  const versionHint = versions
+    ? null
+    : readError
+      ? text.verReadFailed
+      : text.verNoSnapshot;
   const versionRows = selfVersion ? [{ name: versions?.server_version ? text.verServer : '', version: versions?.server_version, outdated: !!versions?.server_outdated }, { name: versions?.self_name ? `${text.verSelf} · ${versions.self_name}` : text.verSelf, version: selfVersion, outdated: !!versions?.self_outdated }, ...(versions?.peers ?? []).map((p) => ({ name: p.name, version: p.agent_version, outdated: p.outdated }))].filter((row) => row.name) : [];
   const outdated = versionRows.filter((row) => row.version && row.outdated).length;
   const directCount = direct.filter((p) => p.mode === 'p2p_direct' || p.mode === 'direct').length;
@@ -266,8 +290,8 @@ export function Settings() {
     <header className="settings-top"><svg width="22" height="22" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 3 L27 9.5 V22.5 L16 29 L5 22.5 V9.5 Z" stroke="#C97B2E" strokeWidth="2.6" strokeLinejoin="round"/><path d="M16 16 L16 8 M16 16 L9 20 M16 16 L23 20" stroke="#C97B2E" strokeWidth="1.6" strokeLinecap="round" opacity=".85"/><circle cx="16" cy="16" r="3" fill="#0F6E56"/></svg><strong>{text.title}</strong><span className={`source${sourceSocket ? ' socket' : ''}`}>{badge}</span><button type="button" className="btn btn-mini" onClick={() => void invoke('dismiss_window').catch(console.error)}>{text.close}</button></header>
     <nav className="tabs" aria-label={lang === 'zh' ? '设置分类' : 'Settings sections'}>{(['conn', 'direct', 'diag', 'cmd', 'gen'] as Zone[]).map((key) => <button key={key} className={`tab${zone === key ? ' active' : ''}`} onClick={() => activate(key)}><Icon>{key === 'conn' ? <><path d="M3 12a7 7 0 0 1 14 0"/><circle cx="10" cy="12" r="3"/></> : key === 'direct' ? <><path d="M3 14 8 9l3 3 6-6"/><path d="M13 6h4v4"/></> : key === 'diag' ? <path d="M3 10h3l2-5 4 10 2-5h3"/> : key === 'cmd' ? <><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M5.5 8h3M5.5 12h6"/></> : <><circle cx="10" cy="10" r="2.5"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4"/></>}</Icon><span>{text.tabs[key]}</span></button>)}</nav>
 
-    {zone === 'conn' && <section className="zone"><div className="card"><div className="row"><span className={`status-dot ${statusTier}`}/><span>{ipcReady ? (status?.tooltip || status?.state || text.statusUnknown) : text.ipcMissing}</span></div><KV label={text.tunnelState} value={wgIfaces.length ? tunnelUp ? 'up (interface present)' : 'down (no interface)' : '—'}/><KV label={text.overlayIp} value={wgIf ? `${wgIf.ipv4}${wgIf.prefix != null ? `/${wgIf.prefix}` : ''}` : '—'}/><KV label={text.channel} value={channelLabel(channel)}/><KV label={text.wgBackend} value={backendLabel(tunnelBackend, text)}/><KV label={text.serverVer} value={versions?.server_version || '' || '—'}/><KV label={text.latestVer} value={versions?.latest_version || '' || '—'}/></div>
-      <h2>{text.verTitle}</h2><div className="card">{!selfVersion ? <div className="muted">{text.verNoData}</div> : <><div className={`ver-summary${outdated ? ' warn' : ''}`}>{outdated ? text.verSummary.replace('{outdated}', String(outdated)) : text.verSummaryOk}</div><table><thead><tr>{text.verCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{versionRows.map((row, i) => <tr key={`${row.name}-${i}`} className={row.outdated ? 'ver-outdated-row' : ''}><td><CopyValue value={row.name} onCopy={copy} hint={text.copyHint}/></td><td className={row.outdated ? 'ver-outdated' : ''}>{version(row.version, text)}</td><td>{row.version ? row.outdated ? <span className="ver-outdated">{text.verOutdated}</span> : <span className="ver-latest">{text.verLatest}</span> : <span className="ver-unknown">{text.verUnknown}</span>}</td></tr>)}</tbody></table><p className="ver-hint">{text.verHint}</p></>}</div>
+    {zone === 'conn' && <section className="zone"><div className="card"><div className="row"><span className={`status-dot ${statusTier}`}/><span>{ipcReady ? (status?.tooltip || status?.state || text.statusUnknown) : text.ipcMissing}</span></div><KV label={text.tunnelState} value={wgIfaces.length ? tunnelUp ? 'up (interface present)' : 'down (no interface)' : '—'}/><KV label={text.overlayIp} value={wgIf ? `${wgIf.ipv4}${wgIf.prefix != null ? `/${wgIf.prefix}` : ''}` : '—'}/><div className="row"><label htmlFor="channel">{text.channel}</label><select id="channel" value={channel || defaultChannel} onChange={(e) => void changeChannel(e.target.value)}><option value="stable">stable</option><option value="dev">dev</option></select></div><KV label={text.wgBackend} value={backendLabel(tunnelBackend, text)}/><KV label={text.serverVer} value={versions?.server_version || '' || '—'}/><KV label={text.latestVer} value={versions?.latest_version || '' || '—'}/></div>{!channel && defaultChannel && <p className="muted">{text.channelBuildDefault.replace('{channel}', defaultChannel)}</p>}
+      <h2>{text.verTitle}</h2><div className="card">{versionHint ? <div className={readError ? 'error-text' : 'muted'}>{versionHint}</div> : !selfVersion ? <div className="muted">{text.verNoData}</div> : <><div className={`ver-summary${outdated ? ' warn' : ''}`}>{outdated ? text.verSummary.replace('{outdated}', String(outdated)) : text.verSummaryOk}</div><table><thead><tr>{text.verCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{versionRows.map((row, i) => <tr key={`${row.name}-${i}`} className={row.outdated ? 'ver-outdated-row' : ''}><td><CopyValue value={row.name} onCopy={copy} hint={text.copyHint}/></td><td className={row.outdated ? 'ver-outdated' : ''}>{version(row.version, text)}</td><td>{row.version ? row.outdated ? <span className="ver-outdated">{text.verOutdated}</span> : <span className="ver-latest">{text.verLatest}</span> : <span className="ver-unknown">{text.verUnknown}</span>}</td></tr>)}</tbody></table><p className="ver-hint">{text.verHint}</p></>}</div>
       <h2>{text.hubCfg}</h2><div className="card">{input('serverUrl', text.server, 'https://meshlet.example.com')}{input('deviceName', text.device)}{input('hubEndpoint', text.hub)}<div className="row"><button className="btn btn-primary" onClick={() => void save()}>{text.save}</button></div>{message && <MessageBox message={message}/>}</div>
       <h2 id="peers-anchor">{text.peers}</h2>
       <div className="card">
@@ -302,11 +326,6 @@ function mode(value: DirectMode | string, t: Texts): string {
   if (value === 'direct_pending') return t.modePending;
   if (value === 'hub_relay') return t.modeRelay;
   return value || '—';
-}
-/** Release channel label: `stable` / `dev` verbatim, `—` when unknown. */
-function channelLabel(value: string): string {
-  const v = value.trim();
-  return v || '—';
 }
 /** WireGuard backend label. The raw config value stays visible so a value the
  *  agent would reject is never dressed up as a working backend. */
