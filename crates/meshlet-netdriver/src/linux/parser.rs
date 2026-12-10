@@ -338,11 +338,8 @@ pub(crate) fn parse_dns_servers(resolv_conf: &str) -> Vec<Ipv4Addr> {
 /// Pure data so the decision is unit-testable without touching the kernel.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct LocalEgress {
-    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub gateway: Option<Ipv4Addr>,
-    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub dns: Vec<Ipv4Addr>,
-    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub subnets: Vec<Ipv4Cidr>,
 }
 

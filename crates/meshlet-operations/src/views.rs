@@ -23,8 +23,8 @@ pub struct NetworkView {
     pub apply_status: String,
 }
 
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DeviceView {
     pub id: String,
     pub network_id: String,
@@ -189,8 +189,8 @@ pub struct RegistrationView {
     pub dataplane_evidence: Option<DataplaneEvidence>,
 }
 
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ApproveRegistrationResponse {
     pub device_id: String,
     pub network_id: String,
@@ -232,8 +232,8 @@ pub struct SetDeviceLabelsRequest {
     pub labels: BTreeMap<String, String>,
 }
 
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct EnrollResponse {
     pub device_id: String,
     pub network_id: String,
