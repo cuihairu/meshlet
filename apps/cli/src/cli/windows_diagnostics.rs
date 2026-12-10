@@ -46,21 +46,27 @@ pub(crate) fn cmd_agent_diag(show_peers: bool) {
     if network.interfaces.is_empty() {
         println!("(not collected)");
     } else {
-        println!("{:<16} {:<6} {:>5}  IPV4", "NAME", "STATE", "MTU");
+        println!("{:<16} {:<6} {:>5}  {:<18} HARDWARE", "NAME", "STATE", "MTU", "IPV4");
         for interface_info in &network.interfaces {
             let ipv4 = match (&interface_info.ipv4, interface_info.prefix) {
                 (ip, Some(prefix)) if !ip.is_empty() => format!("{ip}/{prefix}"),
+                // An address without a known prefix length is still an address:
+                // printing "—" here claimed "no IPv4" and hid a real one.
+                (ip, None) if !ip.is_empty() => ip.clone(),
                 _ => "—".to_string(),
             };
             println!(
-                "{:<16} {:<6} {:>5}  {}",
+                "{:<16} {:<6} {:>5}  {:<18} {}",
                 interface_info.name,
                 interface_info.state,
                 interface_info
                     .mtu
                     .map(|mtu| mtu.to_string())
                     .unwrap_or_else(|| "?".into()),
-                ipv4
+                ipv4,
+                // The alias alone (`WLAN` / `WLAN 7`) never says which radio is
+                // PCIe and which is USB; the driver description does.
+                interface_info.description.as_deref().unwrap_or("—")
             );
         }
     }

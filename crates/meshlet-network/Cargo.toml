@@ -17,6 +17,12 @@ rand_core = { workspace = true }
 x25519-dalek = { workspace = true }
 base64 = { workspace = true }
 tracing = { workspace = true }
+# Cross-platform interface enumeration (Linux netlink/sysfs, Windows IP Helper,
+# macOS SystemConfiguration, BSD/illumos). Replaces shelling out to
+# PowerShell/netsh/ip/ifconfig for the diagnostics inventory: one native call
+# per platform instead of a subprocess whose text has to be parsed and whose
+# labels are localized. `gateway` brings default-route information with it.
+netdev = { version = "0.48", default-features = false, features = ["gateway"] }
 
 [dev-dependencies]
 tokio = { workspace = true }

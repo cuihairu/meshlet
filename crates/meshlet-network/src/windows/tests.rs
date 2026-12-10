@@ -1,8 +1,8 @@
 use super::backend::WindowsNetworkBackend;
 use super::parsing::{
     is_windows_lan_interface, mask_to_prefix, parse_ip_enable_router, parse_lan_ip_json,
-    parse_netsh_interface_ipv4_address, parse_ping_rtt_ms_windows, parse_wg_dump_diag_line_windows,
-    parse_windows_interfaces_json,
+    parse_netsh_interface_ipv4_address, parse_ping_rtt_ms_windows, parse_route_print_default_routes,
+    parse_wg_dump_diag_line_windows,
 };
 use std::net::Ipv4Addr;
 
@@ -114,30 +114,128 @@ fn netsh_interface_address_parses_en_and_zh_labels() {
     assert_eq!(parse_netsh_interface_ipv4_address("not a netsh dump"), None);
 }
 
+/// `route print` also contains the interface list, persistent routes and the
+/// IPv6 table, each with its own header. Only real IPv4 default routes may be
+/// picked up, and the interface address must resolve back to its alias so the
+/// egress layer keeps working on names.
 #[test]
-fn windows_interfaces_json_parses_object_and_array() {
-    let single = r#"{"Name":"meshlet","IP":"10.240.0.2","Prefix":16,"State":"Up","Mtu":1420}"#;
-    let v = parse_windows_interfaces_json(single);
-    assert_eq!(v.len(), 1);
-    assert_eq!(v[0].name, "meshlet");
-    assert_eq!(v[0].ipv4, "10.240.0.2");
-    assert_eq!(v[0].prefix, Some(16));
-    assert_eq!(v[0].state, "Up");
-    assert_eq!(v[0].mtu, Some(1420));
+fn route_print_yields_only_ipv4_default_routes() {
+    let text = "\
+===========================================================================
+Interface List
+ 27...8c 3d 16 61 9e 24 ......USB 802.11AX Wireless Adapter
+ 25...6c f6 da 51 91 e5 ......Intel(R) Wi-Fi 7 BE200 320MHz #6
+===========================================================================
 
-    let arr = r#"[{"Name":"eth0","IP":"192.168.1.5","Prefix":24,"State":"Up","Mtu":1500},
-                   {"Name":"meshlet","IP":"10.240.0.2","Prefix":16,"State":"Up","Mtu":1420}]"#;
-    let v = parse_windows_interfaces_json(arr);
-    assert_eq!(v.len(), 2);
-    assert_eq!(v[1].name, "meshlet");
-    assert_eq!(v[1].ipv4, "10.240.0.2");
-    assert_eq!(v[1].prefix, Some(16));
-    assert_eq!(v[1].state, "Up");
-    assert_eq!(v[1].mtu, Some(1420));
+IPv4 Route Table
+===========================================================================
+Active Routes:
+Network Destination        Netmask          Gateway       Interface  Metric
+          0.0.0.0          0.0.0.0     192.168.88.1  192.168.88.117    100
+          0.0.0.0          0.0.0.0     192.168.88.1   192.168.88.68     35
+        127.0.0.0        255.0.0.0         On-link         127.0.0.1    331
+===========================================================================
+Persistent Routes:
+  None
 
-    // Empty / invalid JSON → empty (no interfaces are invented).
-    assert!(parse_windows_interfaces_json("").is_empty());
-    assert!(parse_windows_interfaces_json("not-json").is_empty());
+IPv6 Route Table
+===========================================================================
+Active Routes:
+ If Metric Network Destination      Gateway
+  1    331 ::1/128                  On-link
+          0.0.0.0          0.0.0.0     10.0.0.1     10.0.0.5      7
+";
+    let mut alias_by_ip = std::collections::BTreeMap::new();
+    alias_by_ip.insert("192.168.88.117".to_string(), "WLAN 7".to_string());
+    alias_by_ip.insert("192.168.88.68".to_string(), "WLAN".to_string());
+    let routes = parse_route_print_default_routes(text, &alias_by_ip);
+    assert_eq!(routes.len(), 2, "the IPv6 row must not leak in: {routes:?}");
+    assert_eq!(routes[0].interface, "WLAN 7");
+    assert_eq!(routes[0].via, "192.168.88.1");
+    assert_eq!(routes[0].metric, 100);
+    assert_eq!(routes[1].interface, "WLAN");
+    assert_eq!(routes[1].metric, 35);
+}
+
+/// The section headers are localized, so the parse must not depend on them.
+/// Captured from this zh-CN machine, where `route print` prints `IPv4 路由表`
+/// and `活动路由:` — matching English headers silently produced an empty
+/// default-route list while the rows were right there.
+#[test]
+fn route_print_parses_localized_headers() {
+    let text = "\
+===========================================================================
+接口列表
+ 27...8c 3d 16 61 9e 24 ......USB 802.11AX Wireless Adapter
+===========================================================================
+
+IPv4 路由表
+===========================================================================
+活动路由:
+网络目标        网络掩码          网关       接口   跃点数
+          0.0.0.0          0.0.0.0   25.255.255.254     10.147.19.97  10999
+          0.0.0.0          0.0.0.0     192.168.88.1   192.168.88.117    100
+      10.147.19.0    255.255.255.0            在链路上      10.147.19.97   1256
+===========================================================================
+永久路由:
+  无
+
+IPv6 路由表
+===========================================================================
+活动路由:
+ 接口 跃点数 网络目标          网关
+  1    331 ::1/128                  在链路上
+";
+    let mut alias_by_ip = std::collections::BTreeMap::new();
+    alias_by_ip.insert("10.147.19.97".to_string(), "ZeroTier One".to_string());
+    alias_by_ip.insert("192.168.88.117".to_string(), "WLAN 7".to_string());
+    let routes = parse_route_print_default_routes(text, &alias_by_ip);
+    assert_eq!(routes.len(), 2, "localized output must parse: {routes:?}");
+    assert_eq!(routes[0].interface, "ZeroTier One");
+    assert_eq!(routes[0].via, "25.255.255.254");
+    assert_eq!(routes[0].metric, 10999);
+    assert_eq!(routes[1].interface, "WLAN 7");
+    assert_eq!(routes[1].metric, 100);
+}
+
+/// `On-link` gateways and non-IPv4 columns must not be mistaken for default
+/// routes just because the first two fields read `0.0.0.0`.
+#[test]
+fn route_print_rejects_non_ipv4_row_shapes() {
+    let text = "\
+IPv4 Route Table
+          0.0.0.0          0.0.0.0         On-link      10.9.9.20     50
+          0.0.0.0          0.0.0.0      10.9.9.9           sw       50
+";
+    assert!(
+        parse_route_print_default_routes(text, &Default::default()).is_empty(),
+        "on-link / non-numeric rows are not default routes"
+    );
+}
+
+/// An unresolvable interface address keeps the address rather than dropping the
+/// route: a default route with an unknown outlet is still drift evidence.
+#[test]
+fn route_print_keeps_unresolved_interface_address() {
+    let text = "\
+IPv4 Route Table
+Network Destination        Netmask          Gateway       Interface  Metric
+          0.0.0.0          0.0.0.0      10.9.9.9      10.9.9.20     50
+";
+    let routes = parse_route_print_default_routes(text, &Default::default());
+    assert_eq!(routes.len(), 1);
+    assert_eq!(routes[0].interface, "10.9.9.20");
+}
+
+#[test]
+fn route_print_without_default_routes_is_empty() {
+    assert!(parse_route_print_default_routes("", &Default::default()).is_empty());
+    let no_default = "\
+IPv4 Route Table
+Network Destination        Netmask          Gateway       Interface  Metric
+        127.0.0.0        255.0.0.0         On-link         127.0.0.1    331
+";
+    assert!(parse_route_print_default_routes(no_default, &Default::default()).is_empty());
 }
 
 #[test]

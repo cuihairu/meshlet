@@ -12,9 +12,14 @@
   The manifest packages the workspace delivery bins; cargo-wix only builds its
   own package's bin (meshlet-cli), so the nightly workflow pre-builds the rest
   with the same release-profile build invocation (without a target).
-  No WebView2Loader.dll File entry: msvc links the WebView2 loader statically
-  (webview2-com-sys uses WebView2LoaderStatic under target_env=msvc); only
-  windows-gnu builds need the dll beside the exe. The legacy
+  No WebView2Loader.dll File entry, deliberately: this MSI is built with
+  x86_64-pc-windows-msvc, where webview2-com-sys links WebView2LoaderStatic
+  (target_env=msvc) and the loader is embedded in meshlet-tray.exe. Only a
+  windows-gnu build imports WebView2Loader.dll; those packages get the dll
+  from packaging/windows/webview2/ via package-windows-zip.ps1 and
+  install.ps1, which detect the import instead of guessing from the target.
+  Do not add the File here without also verifying the msvc tray really needs
+  it — a stray dll would ship an unused binary to every MSI user. The legacy
   meshlet-tray-host.exe was retired from the installer on 2026-11-20
   (replaced by the meshlet-tray settings app).
 -->

@@ -1,12 +1,9 @@
 use super::backend::WindowsNetworkBackend;
-use super::parsing::{
-    parse_ping_rtt_ms_windows, parse_wg_dump_diag_line_windows, parse_windows_interfaces_json,
-};
+use super::parsing::{parse_ping_rtt_ms_windows, parse_wg_dump_diag_line_windows};
 use crate::windows_console::NoWindowCommand;
 use crate::{NetworkDiagnostics, NetworkError, WgPeerDiagnostic};
 use meshlet_netdriver::{
-    classify_media, detect_tunnels, parse_wifi_interfaces, InterfaceErrorCounters, InterfaceMedia,
-    LinkDiagnostics,
+    classify_media, detect_tunnels, parse_wifi_interfaces, InterfaceMedia, LinkDiagnostics,
 };
 use std::net::Ipv4Addr;
 
@@ -25,27 +22,6 @@ pub(super) fn powershell_json(expr: &str) -> Option<serde_json::Value> {
     serde_json::from_str(text.trim()).ok()
 }
 
-fn json_str(value: &serde_json::Value, key: &str) -> String {
-    value
-        .get(key)
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string()
-}
-
-fn json_u64(value: &serde_json::Value, key: &str) -> u64 {
-    value
-        .get(key)
-        .and_then(|v| v.as_u64())
-        .or_else(|| {
-            value
-                .get(key)
-                .and_then(|v| v.as_str())
-                .and_then(|s| s.parse().ok())
-        })
-        .unwrap_or(0)
-}
-
 impl WindowsNetworkBackend {
     /// R-DIAG network diagnostics information surface collection (Windows,
     /// ordered by the user 2026-11-01): three kinds of snapshots.
@@ -60,51 +36,49 @@ impl WindowsNetworkBackend {
     /// Collection is read-only; a failing item is reported as empty/missing
     /// (the diagnostic surface faithfully shows "not fetched").
     pub fn diagnostics_sync(&self) -> Result<NetworkDiagnostics, NetworkError> {
-        // Console tools emit redirected output as OEM/ANSI code page bytes
-        // (GBK/936 on zh-CN); it must go through windows_console::decode_output —
-        // a raw from_utf8_lossy would turn Chinese interface names / gateway
-        // descriptions into U+FFFD garbage (pinned down on the imac real machine).
-        let route_table = std::process::Command::new("route")
-            .args(["print"])
-            .no_window()
-            .output()
-            .map(|out| {
-                crate::windows_console::decode_output(&out.stdout)
-                    .lines()
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
+        // No PowerShell and no CIM in this path any more. The inventory comes
+        // from `netdev` (one in-process native call per platform) and the
+        // default routes are parsed out of the `route print` text this function
+        // already captures. What is left — `route print` (~0.25s, a plain Win32
+        // console tool) and the wg/NT peer read — runs concurrently, so the
+        // total tracks the slowest source instead of their sum. Three PowerShell
+        // cold starts (~2.9s each on this machine) used to dominate this call
+        // and made `get_diag` take 5-11s.
+        let (route_table, interfaces, wg) = std::thread::scope(|scope| {
+            let route = scope.spawn(|| {
+                std::process::Command::new("route")
+                    .args(["print"])
+                    .no_window()
+                    .output()
+                    .map(|out| {
+                        // Console tools emit redirected output as OEM/ANSI code
+                        // page bytes (GBK/936 on zh-CN); a raw from_utf8_lossy
+                        // would turn Chinese interface names / gateway
+                        // descriptions into U+FFFD garbage (pinned down on the
+                        // imac real machine).
+                        crate::windows_console::decode_output(&out.stdout)
+                            .lines()
+                            .map(str::to_string)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            });
+            let ifaces = scope.spawn(crate::iface::collect_interfaces);
+            let peers = scope.spawn(|| {
+                if self.nt.is_some() || self.tunnel_service_exists(&self.interface) {
+                    self.wg_peer_diagnostics_sync().unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
+            });
+            (
+                route.join().unwrap_or_default(),
+                ifaces.join().unwrap_or_default(),
+                peers.join().unwrap_or_default(),
+            )
+        });
 
-        // NDIS adapter `MtuSize` is not the IP-layer MTU. WireGuardNT/Wintun
-        // advertise 2147483552 (0x7FFFFFE0, i.e. "unspecified") there while the
-        // stack actually carries 1420; showing the NDIS value in the diagnostic
-        // table looks like a 2 GiB jumbo tunnel. `Get-NetIPInterface.NlMtu` is
-        // the value the dataplane uses (same as `netsh interface ipv4 show
-        // subinterfaces`), so read that instead. Verified on wg-meshlet:
-        // MtuSize=2147483552, NlMtu=1420.
-        // Query by `InterfaceIndex`, not `-InterfaceAlias $name`: aliases such as
-        // `ZeroTier One [db64858fedb29f06]` are treated as wildcard patterns and
-        // match nothing, leaving that trusted underlay's MTU blank.
-        let interfaces = std::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-Command",
-                "Get-NetIPConfiguration | Where-Object { $_.IPv4Address } | ForEach-Object {                  $addr = $_.IPv4Address | Select-Object -First 1;                  $name = $_.InterfaceAlias;                  $idx = $_.InterfaceIndex;                  $state = $_.NetAdapter.Status;                  $mtu = (Get-NetIPInterface -InterfaceIndex $idx -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1).NlMtu;                  $prefix = if ($addr) { $addr.PrefixLength } else { '' };                  [PSCustomObject]@{ Name=$name; IP=$addr.IPAddress; Prefix=$prefix; State=$state; Mtu=$mtu } } |                  ConvertTo-Json -Compress",
-            ])
-            .no_window()
-            .output()
-            .map(|out| crate::windows_console::decode_output(&out.stdout))
-            .unwrap_or_default();
-        let interfaces = parse_windows_interfaces_json(&interfaces);
-
-        let wg = if self.nt.is_some() || self.tunnel_service_exists(&self.interface) {
-            self.wg_peer_diagnostics_sync().unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-
-        let link = self.collect_link_diagnostics(&interfaces);
+        let link = self.collect_link_diagnostics(&interfaces, &route_table);
 
         Ok(NetworkDiagnostics {
             collected_at: Some(now_iso_utc()),
@@ -123,11 +97,20 @@ impl WindowsNetworkBackend {
     fn collect_link_diagnostics(
         &self,
         interfaces: &[crate::InterfaceDiagnostic],
+        route_table: &[String],
     ) -> LinkDiagnostics {
-        // Default routes: effective metric (RouteMetric + InterfaceMetric), one
-        // entry per 0.0.0.0/0 route. Multiple rows are the drift signal (task #84).
-        // One shared reading source with the egress active-backup layer.
-        let default_routes = super::egress::read_default_routes_sync();
+        // Default routes: one entry per 0.0.0.0/0 route. Multiple rows are the
+        // drift signal (task #84). Parsed from the `route print` text already in
+        // hand, so this no longer starts a PowerShell/`Get-NetRoute` round trip
+        // (~2.8s). `route print` reports the interface *address*, so it is
+        // mapped back to the alias the egress layer compares against.
+        let alias_by_ip: std::collections::BTreeMap<String, String> = interfaces
+            .iter()
+            .filter(|i| !i.ipv4.is_empty())
+            .map(|i| (i.ipv4.clone(), i.name.clone()))
+            .collect();
+        let default_routes =
+            super::parsing::parse_route_print_default_routes(&route_table.join("\n"), &alias_by_ip);
 
         // Media classification: reuse the interface inventory already collected
         // (no second query). Wi-Fi interfaces get the MediaType::Wifi kind here;
@@ -149,21 +132,13 @@ impl WindowsNetworkBackend {
             .unwrap_or_default();
         let wifi = parse_wifi_interfaces(&wifi_text);
 
-        // Interface error/discard counters (NDIS level, read-only).
-        let interface_errors = powershell_json("Get-NetAdapterStatistics -ErrorAction SilentlyContinue | ForEach-Object { [PSCustomObject]@{ name=$_.Name; recv_discards=$_.ReceivedDiscardedPackets; send_discards=$_.SentDiscardedPackets; recv_errors=$_.ReceivedPacketErrors; send_errors=$_.OutboundPacketErrors } } | ConvertTo-Json -Compress")
-            .map(|v| {
-                let items: Vec<serde_json::Value> = v.as_array()
-                    .cloned()
-                    .unwrap_or_else(|| vec![v.clone()]);
-                items.into_iter().map(|item| InterfaceErrorCounters {
-                    name: json_str(&item, "name"),
-                    recv_discards: json_u64(&item, "recv_discards"),
-                    send_discards: json_u64(&item, "send_discards"),
-                    recv_errors: json_u64(&item, "recv_errors"),
-                    send_errors: json_u64(&item, "send_errors"),
-                }).collect()
-            })
-            .unwrap_or_default();
+        // Error/discard counters are no longer collected. Their only sources
+        // were PowerShell `Get-NetAdapterStatistics` and CIM, and pulling either
+        // into a diagnostic read pushed the whole call back into multi-second
+        // territory. The field stays in `LinkDiagnostics` so the wire contract
+        // is unchanged and older snapshots still decode; it is simply empty,
+        // which the CLI already renders as "(no counters)".
+        let interface_errors = Vec::new();
 
         // Tunnel/overlay interfaces: classify the already-collected inventory
         // by name (WireGuard / ZeroTier / Tailscale / Hyper-V / WSL).

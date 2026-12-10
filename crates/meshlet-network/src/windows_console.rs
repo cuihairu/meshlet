@@ -23,20 +23,35 @@
 /// Decode process output using the console output code page (UTF-8 first).
 ///
 /// Console tools (route/ping/netsh/sc) emit redirected output in the **OEM code
-/// page** (`GetConsoleOutputCP`), not ANSI (CP_ACP): on en-US OEM=437 and
-/// ANSI=1252, so decoding OEM bytes as ANSI always garbles them. Probe
-/// `GetConsoleOutputCP` first and only fall back to CP_ACP (0) when that
-/// fails.
+/// page**, not ANSI (CP_ACP): on en-US OEM=437 and ANSI=1252, so decoding OEM
+/// bytes as ANSI always garbles them.
+///
+/// `GetConsoleOutputCP` is **not** reliable for this on a modern zh-CN box: it
+/// can report 65001 (UTF-8) while `route print` still writes GBK/936 bytes
+/// (measured 2026-12-10 — `IPv4 路由表` decoded as `IPv4 ·ɱ`). Trusting it
+/// turned every Chinese section header into mojibake, which silently broke the
+/// `route print` default-route parse (the rows were there, the header match was
+/// not). UTF-8 is still attempted first, and a 65001 report is therefore
+/// treated as "no information" and replaced with CP_ACP (0 = the ANSI code page,
+/// 936 here), which decodes those bytes correctly.
 pub fn decode_output(bytes: &[u8]) -> String {
     decode_output_with(bytes, console_output_code_page())
 }
 
-/// Console output code page: fetched on every call (the kernel32 call itself
-/// is nearly free), falling back to 0 (CP_ACP, the old behavior) on failure.
+/// Console output code page to use as the fallback decoder.
+///
+/// Fetched on every call (the kernel32 call is nearly free). Reports of 65001
+/// and of "no console" are both collapsed to 0 (CP_ACP): UTF-8 input is already
+/// handled by [`decode_output_with`] before this is consulted, so 65001 here
+/// can only mis-decode legacy-codepage bytes.
 #[cfg(target_os = "windows")]
 fn console_output_code_page() -> u32 {
     // SAFETY: GetConsoleOutputCP takes no arguments and has no side effects.
-    unsafe { windows_sys::Win32::System::Console::GetConsoleOutputCP() }
+    let cp = unsafe { windows_sys::Win32::System::Console::GetConsoleOutputCP() };
+    if cp == 65001 {
+        return 0;
+    }
+    cp
 }
 
 #[cfg(not(target_os = "windows"))]

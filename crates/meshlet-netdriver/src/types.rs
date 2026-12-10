@@ -57,6 +57,17 @@ pub struct InterfaceDiagnostic {
     /// `#[serde(default)]` keeps old snapshots decoding. `None` = unknown/legacy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mtu_source: Option<String>,
+    /// Hardware description from the OS driver, when it exposes one.
+    ///
+    /// Windows: `Intel(R) Wi-Fi 7 BE200 320MHz`, `USB 802.11AX Wireless
+    /// Adapter`, `Hyper-V Virtual Ethernet Adapter`. This is the only field
+    /// that tells two radios apart — the alias reports `WLAN` / `WLAN 7`, which
+    /// says nothing about which is PCIe and which is USB. Linux/macOS usually
+    /// leave it `None`.
+    ///
+    /// `#[serde(default)]` keeps older snapshots decoding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// One wg-mlt interface reading (R-DIAG "wg show: peer/handshake/traffic").

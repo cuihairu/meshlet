@@ -50,6 +50,7 @@ pub use meshlet_netdriver::NetworkBackend;
 
 pub mod diag;
 pub mod dial;
+pub mod iface;
 pub mod netcheck_probe;
 pub mod probe;
 pub mod ssh_alias;
