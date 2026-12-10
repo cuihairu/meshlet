@@ -114,7 +114,15 @@ pub fn detect_wireguard_interface() -> Option<String> {
 #[cfg(target_os = "windows")]
 pub fn detect_wireguard_interface() -> Option<String> {
     let out = std::process::Command::new("sc")
-        .args(["query", "type=", "service", "state=", "running"])
+        // No `state=` filter: `sc query type= service state= running` is rejected
+        // outright ("Invalid state= field", exit 87) on this build of Windows, so
+        // filtering by state made this function always return None. Every caller
+        // then fell back to the literal `wg0`, which does not exist here — the
+        // installed tunnel is `wg-meshlet` — so peers read as empty and were
+        // misreported as "requires administrator". List the services and pick
+        // the tunnel from the names instead; `running_wireguard_tunnel_name`
+        // only matches the managed `WireGuardTunnel$<name>` convention.
+        .args(["query", "type=", "service"])
         .output()
         .ok()?;
     if !out.status.success() {
@@ -156,6 +164,33 @@ pub fn detect_wireguard_interface() -> Option<String> {
 #[cfg(all(test, target_os = "windows"))]
 mod windows_detect_tests {
     use super::{running_wireguard_tunnel_name, tunnel_name_from_service};
+
+    /// The `sc query` invocation must not filter by state.
+    ///
+    /// `sc query type= service state= running` fails with "Invalid state= field"
+    /// (exit 87) on the shipping Windows build, which made
+    /// `detect_wireguard_interface()` return `None` on every machine. Callers then
+    /// fell back to the literal `wg0` while the real tunnel is `wg-meshlet`, so the
+    /// wg section read as empty and was reported as "requires administrator".
+    ///
+    /// This pins the argument list at the source level because the failure is a
+    /// silent `output.status.success() == false`, not a parse error a pure test
+    /// could observe.
+    #[test]
+    fn sc_query_does_not_filter_by_state() {
+        let source = include_str!("lib.rs");
+        // Only the production half: this test's own text mentions the offending
+        // argument, and `include_str!` sees it.
+        let production = source
+            .split("#[cfg(all(test, target_os = \"windows\"))]")
+            .next()
+            .expect("lib.rs has production code before its test module");
+        assert!(
+            !production.contains(r#""state=""#),
+            "`sc query` must not filter by state: this Windows build rejects \
+             `state= running` with exit 87, which silently disabled tunnel detection"
+        );
+    }
 
     #[test]
     fn tunnel_name_from_service_extracts_managed_name() {
