@@ -23,7 +23,16 @@ meshlet-publish = { workspace = true }
 # server shell enables it.
 [features]
 axum = ["dep:axum"]
+# Schema generation for the HTTP contract. Off by default for the same reason as
+# `axum`: the business layer should not depend on how it is exposed. The server
+# shell enables it, and the `ToSchema` derives are what make the published
+# OpenAPI document describe these shapes instead of a hand-copied approximation.
+openapi = ["dep:utoipa", "meshlet-domain/openapi", "meshlet-network/openapi"]
 
 [dependencies.axum]
+workspace = true
+optional = true
+
+[dependencies.utoipa]
 workspace = true
 optional = true

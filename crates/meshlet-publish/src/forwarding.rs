@@ -7,17 +7,21 @@ const UDP_BUFFER_SIZE: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum ForwardProtocol {
     Tcp,
     Udp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PortForwardConfig {
     pub id: String,
     pub network_id: String,
     pub protocol: ForwardProtocol,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub listener_address: SocketAddr,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub backend_address: SocketAddr,
     pub policy: AuthorizationPolicy,
     pub enabled: bool,

@@ -8,6 +8,7 @@ const MAX_QUESTION_LABELS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum DnsClass {
     Internet,
     Chaos,
@@ -27,6 +28,7 @@ impl DnsClass {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum DnsQuestionType {
     A,
     CNAME,
@@ -50,9 +52,11 @@ impl DnsQuestionType {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DnsRecord {
     pub service_id: String,
     pub name: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub address: Ipv4Addr,
     pub ttl: u32,
     pub priority: u16,
@@ -188,6 +192,7 @@ pub async fn serve_udp(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DnsQuestion {
     pub transaction_id: u16,
     pub name: String,

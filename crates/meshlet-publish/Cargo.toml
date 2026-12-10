@@ -16,3 +16,11 @@ bytes = "1"
 
 [dev-dependencies]
 serde_json = { workspace = true }
+
+[features]
+# Schema derives for plan types published over the HTTP API. Off by default.
+openapi = ["dep:utoipa"]
+
+[dependencies.utoipa]
+workspace = true
+optional = true

@@ -11,12 +11,14 @@ use std::time::Duration;
 /// `DevicePlan` and the agent reconciles on the device. It carries typed
 /// objects only: the runtime never executes commands or shell fragments.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PublishPlan {
     /// L4 port forwards bound on this device.
     #[serde(default)]
     pub forwards: Vec<PortForwardConfig>,
     /// Listener the HTTP(S) router binds; `None` = no HTTP router.
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub http_listener: Option<SocketAddr>,
     /// HTTP(S) routes terminating on this device.
     #[serde(default)]
@@ -63,9 +65,11 @@ impl PublishPlan {
 /// what to answer with. Records stay inside `internal_suffix` (enforced by
 /// [`crate::dns::DnsCatalog`]); public DNS resolution is never overridden.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DnsPlan {
     pub network_id: String,
     pub internal_suffix: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub bind_address: SocketAddr,
     #[serde(default)]
     pub records: Vec<DnsRecord>,
@@ -87,9 +91,13 @@ impl DnsPlan {
 
 /// One probe plus the cadence at which the agent runs it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ProbeSchedule {
     pub id: String,
     pub target: ProbeTarget,
+    // `Duration` has no `ToSchema`; it serializes as a number of seconds via
+    // its serde impl, which the document states as a plain integer.
+    #[cfg_attr(feature = "openapi", schema(value_type = u64))]
     pub interval: Duration,
 }
 
@@ -109,6 +117,7 @@ impl ProbeSchedule {
 
 /// One probe result as the agent reports it back to the control plane.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ProbeReport {
     pub probe_id: String,
     pub state: HealthState,

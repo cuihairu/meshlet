@@ -5,27 +5,34 @@ use tokio::net::TcpStream;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum HealthState {
     Healthy,
     Unreachable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum ProbeTarget {
     Tcp {
+        #[cfg_attr(feature = "openapi", schema(value_type = String))]
         address: SocketAddr,
+        #[cfg_attr(feature = "openapi", schema(value_type = String))]
         timeout: Duration,
     },
     Http {
+        #[cfg_attr(feature = "openapi", schema(value_type = String))]
         address: SocketAddr,
         path: String,
         expected_status: u16,
+        #[cfg_attr(feature = "openapi", schema(value_type = String))]
         timeout: Duration,
     },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum ProbeOutcome {
     Healthy,
     Unreachable,
@@ -96,6 +103,7 @@ async fn http_check(
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct HealthStatus {
     pub state: Option<HealthState>,
     pub checked_at: Option<String>,

@@ -10,6 +10,7 @@ pub fn default_segment_id(network_id: &NetworkId) -> SegmentId {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum SegmentStatus {
     Active,
     Quarantined,
@@ -33,6 +34,7 @@ impl SegmentStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum SegmentGrantStatus {
     Pending,
     Applied,
@@ -58,6 +60,7 @@ impl SegmentGrantStatus {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SegmentGrantBuilder {
     id: SegmentGrantId,
     network_id: NetworkId,
@@ -108,16 +111,19 @@ impl SegmentGrant {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Segment {
     pub id: SegmentId,
     pub network_id: NetworkId,
     pub name: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub cidr: Ipv4Cidr,
     pub status: SegmentStatus,
     pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SegmentGrant {
     pub id: SegmentGrantId,
     pub network_id: NetworkId,

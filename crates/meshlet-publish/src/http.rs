@@ -6,11 +6,13 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct HttpRoute {
     pub id: String,
     pub network_id: String,
     pub hostname: String,
     pub path_prefix: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub backend_address: SocketAddr,
     pub policy: AuthorizationPolicy,
     /// SNI sniffing plus raw TLS byte forwarding. The meshlet holds no
@@ -28,6 +30,7 @@ impl HttpRoute {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct HttpRouteSet {
     routes: Vec<HttpRoute>,
 }

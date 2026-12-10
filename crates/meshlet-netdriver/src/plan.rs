@@ -7,17 +7,21 @@ use meshlet_domain::Ipv4Cidr;
 /// Peer configuration: AllowedIPs must line up with the target routes (§7.2) and must never point
 /// everything at the tunnel.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PeerConfig {
     pub public_key: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub allowed_ips: Vec<Ipv4Cidr>,
     pub endpoint: Option<String>,
     pub persistent_keepalive_secs: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TunnelConfig {
     /// The interface name (Linux) or the tunnel name (Windows).
     pub name: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub address: std::net::Ipv4Addr,
     /// The prefix length of the interface address (on Linux, `ip address replace <addr>/<prefix>`).
     pub address_prefix: u8,
@@ -30,11 +34,14 @@ pub struct TunnelConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct RouteConfig {
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub destination: Ipv4Cidr,
     /// The next-hop interface name.
     pub interface: String,
     /// The next-hop gateway address (the peer device's virtual IP); `None` = a direct route.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub gateway: Option<std::net::Ipv4Addr>,
 }
 
@@ -45,12 +52,14 @@ pub struct RouteConfig {
 /// node's real hostname > the meshlet peer name (`alias_source` states the source as-is; the
 /// panel/docs use the same convention).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SshHostConfig {
     /// The meshlet peer name (matches the console device name; the anchor for logs/troubleshooting).
     pub name: String,
     /// The SSH Host alias (already sanitized into legal Host characters).
     pub alias: String,
     /// The peer's overlay VIP (the `HostName`).
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub address: std::net::Ipv4Addr,
     /// The SSH port; `None` = the agent uses the default 22.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,6 +85,7 @@ pub struct SshHostConfig {
 /// enabled) means the hub pushed nothing — the agent self-generates a single entry from the local
 /// defaults (hostname + its own overlay VIP + 22).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SshConfigPlan {
     pub hosts: Vec<SshHostConfig>,
 }
@@ -98,6 +108,7 @@ pub struct SshConfigPlan {
 /// - `desired_config_hash`: the desired configuration hash this plan corresponds to — the agent uses it
 ///   to decide "replay only when something changed" (§10.1).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DevicePlan {
     #[serde(default)]
     pub desired_revision: u64,
@@ -108,6 +119,7 @@ pub struct DevicePlan {
     pub nat_rules: Vec<nat::NatRule>,
     /// The hub overlay address; absent (old servers) means unknown — probing is skipped accordingly.
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub hub_address: Option<std::net::Ipv4Addr>,
     /// The service publishing plan; absent (old servers / this device has nothing to publish) means `None`.
     #[serde(default)]
@@ -158,6 +170,7 @@ pub fn derive_tunnel_mtu(underlay_mtu: u32) -> u32 {
 
 /// Apply result: **when applied=false an error explanation must be carried** — never pretend success (§10.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ApplyResult {
     pub applied: bool,
     pub error: Option<String>,
@@ -181,6 +194,7 @@ impl ApplyResult {
 
 /// A configuration revision reference (the rollback target, ADR-009).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ConfigRevisionRef {
     pub network_id: String,
     pub revision: u64,
@@ -194,12 +208,14 @@ pub struct ConfigRevisionRef {
 /// that should not be there", and only Meshlet-owned objects are looked at — resources outside this
 /// meshlet are never touched.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct NetworkSnapshot {
     pub tunnel_exists: bool,
     pub forwarding_enabled: Option<bool>,
     /// The WireGuard peers actually present on the managed interface (public key + allowed-ips read as-is).
     pub peers: Vec<PeerObserved>,
     /// Route destinations carrying the Meshlet ownership mark (the backend only enumerates marked objects).
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub installed_routes: Vec<Ipv4Cidr>,
     /// Fingerprints of the kernel's NAT rules under the Meshlet ownership comment (the same shape
     /// as `NatRule::signature`); the plan side and the kernel side do exact set comparison by it.
@@ -217,6 +233,7 @@ pub struct NetworkSnapshot {
     /// The managed interface adapter's actual IPv4 address. Drift verdicts compare it against the
     /// planned address — even a hand-made tunnel that changed its address must be replay-corrected;
     /// unreadable → `None` (missing evidence is not judged).
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub tunnel_address: Option<std::net::Ipv4Addr>,
     /// The managed interface's actual WireGuard listening port (`wg show dump` interface line,
     /// column 3). When direct connect is on, the plan pins a fixed port (`plan.tunnel.listen_port`)
@@ -238,8 +255,10 @@ pub struct NetworkSnapshot {
 
 /// One WireGuard peer read off the managed interface (an identity-level fact: public key + allowed-ips).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PeerObserved {
     pub public_key: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub allowed_ips: Vec<Ipv4Cidr>,
 }
 

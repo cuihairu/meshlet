@@ -37,6 +37,7 @@ pub const DIRECT_PROMOTE_FRESH_SECS: u64 = 180;
 
 /// Direct-link state of a single peer (transitions once per probe cycle).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum PeerLinkState {
     /// Going through the hub relay (current behaviour; direct not established or already fallen back).
     Relay,
@@ -61,6 +62,7 @@ impl PeerLinkState {
 /// Outcome of one direct-link health probe (translated by the execution layer from the per-peer
 /// handshake age; see [classify_probe]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum ProbeResult {
     /// The direct path is healthy (last handshake inside the window).
     Healthy,
@@ -72,6 +74,7 @@ pub enum ProbeResult {
 
 /// Peer configuration action produced by a state transition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum PeerLinkAction {
     /// No change needed (keep as is).
     Keep,
@@ -168,6 +171,7 @@ fn default_connection_mode() -> String {
 /// The agent aggregates these from the probe window (SEL-001) and reports them via [DirectLinkStatus::candidates]:
 /// endpoint / RTT / loss / whether it is currently selected / the selection reason. A pure data carrier, no IO.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DirectCandidateStatus {
     /// Candidate endpoint (`ip:port`).
     pub endpoint: String,
@@ -184,10 +188,12 @@ pub struct DirectCandidateStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DirectLinkStatus {
     /// Peer wg public key (the device's unique identity).
     pub public_key: String,
     /// Peer overlay address.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub virtual_ipv4: Ipv4Addr,
     /// `relay` / `direct_pending` / `direct` ([PeerLinkState::as_str]).
     pub link_state: String,

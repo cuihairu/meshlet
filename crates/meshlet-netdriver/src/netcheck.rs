@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 /// the tunnel is stale); `Warn` = risk conditions in place; `Info` = context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum Severity {
     Info,
     Warn,
@@ -50,6 +51,7 @@ impl Severity {
 /// health (§7.5), so it is explicitly distinct from [Overall::Healthy].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum Overall {
     Healthy,
     Degraded,
@@ -70,6 +72,7 @@ impl Overall {
 
 /// One named root-cause finding with its targeted fix.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Finding {
     /// Stable identifier (the ledger aggregates by it).
     pub id: String,
@@ -104,6 +107,7 @@ impl Finding {
 /// `None` = not probed, no guessing). Finding ids derive from which leg fails:
 /// gateway → local link, public → upstream egress, DNS → resolver.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ProbeOutcomes {
     /// Gateway IP that was probed (from the first physical default route).
     pub gateway: Option<String>,
@@ -131,6 +135,7 @@ impl ProbeOutcomes {
 
 /// A durable journal entry carried by the acknowledged heartbeat protocol.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct NetCheckReport {
     pub id: String,
     pub verdict: NetCheckVerdict,
@@ -139,6 +144,7 @@ pub struct NetCheckReport {
 /// The verdict of one netcheck run, attached to [NetworkDiagnostics] as an
 /// additive optional field so older snapshots still decode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct NetCheckVerdict {
     /// Copy of the diagnostics collection time (`None` = not stamped).
     pub collected_at: Option<String>,

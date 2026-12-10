@@ -4,7 +4,9 @@ use std::net::SocketAddr;
 use crate::PublishError;
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AuthorizedClient {
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub remote: SocketAddr,
     pub auth_header: Option<String>,
 }
@@ -27,8 +29,10 @@ impl AuthorizedClient {
 /// source networks do not grant access and a required bearer token cannot be
 /// satisfied by IP allowlisting alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AuthorizationPolicy {
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub allowed_source_cidrs: Vec<Ipv4Cidr>,
     #[serde(default)]
     pub allowed_bearer_tokens: Vec<String>,
@@ -36,6 +40,7 @@ pub struct AuthorizationPolicy {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum AuthorizationDecision {
     Allowed,
     Denied,

@@ -17,6 +17,7 @@ use meshlet_domain::{AliasMapping, Ipv4Cidr, TranslationMode};
 /// before the packet leaves the gateway (POSTROUTING).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum NatChain {
     Prerouting,
     Postrouting,
@@ -36,11 +37,27 @@ impl NatChain {
 /// matches the rest of the control-plane snake_case contract: `{"net_map":{"to":"…"}}` / `"snat_to_gateway_lan"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::ToSchema),
+    schema(
+        example = json!({"net_map": {"to": "10.240.0.0/16"}}),
+        // The payload carries an `Ipv4Cidr`, which utoipa cannot derive (it is a
+        // domain type, not a string). Declaring the shape here keeps the contract
+        // honest without a wrapper type that could drift from the real one.
+        description = "NAT rewrite: `net_map` rewrites equal-length prefixes 1:1; `snat_to_gateway_lan` source-NATs to the gateway's LAN address."
+    )
+)]
 pub enum NatAction {
     /// 1:1 equal-length prefix rewrite (iptables `NETMAP` semantics). ADR-006's equal-length
     /// constraint guarantees a one-to-one address mapping between the alias and target sides (the
     /// same offset math as `AliasMapping::translate`).
-    NetMap { to: Ipv4Cidr },
+    NetMap {
+        // Variant payload fields take the same annotation as struct fields; the
+        // prefix serializes as a string (`"10.240.0.0/16"`).
+        #[cfg_attr(feature = "openapi", schema(value_type = String))]
+        to: Ipv4Cidr,
+    },
     /// Controlled SNAT to the gateway's own LAN address (§9.5 default compatibility mode). The
     /// address is resolved by the gateway at execution time — the mapping itself carries no
     /// gateway LAN address.
@@ -49,8 +66,10 @@ pub enum NatAction {
 
 /// A single planned NAT rule.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct NatRule {
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub source_cidr: Option<Ipv4Cidr>,
     #[serde(default)]
     pub incoming_interface: Option<String>,
@@ -58,6 +77,7 @@ pub struct NatRule {
     /// Matches on the **destination** prefix: DNAT matches the alias prefix; controlled SNAT matches
     /// the target prefix (i.e. traffic already DNAT-rewritten to the real LAN destination and about
     /// to enter the LAN).
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub match_dest: Ipv4Cidr,
     pub action: NatAction,
     /// Ownership comment (§12.6 cleanup targeting): `meshlet alias {id}` — when a mapping or the whole

@@ -10,6 +10,7 @@ use crate::cidr::Ipv4Cidr;
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum EndpointKind {
     /// RFC1918 private address (used for same-subnet direct connect).
     Lan,
@@ -37,7 +38,9 @@ impl EndpointKind {
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct EndpointCandidate {
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub ip: Ipv4Addr,
     pub port: u16,
     pub kind: EndpointKind,
@@ -92,6 +95,7 @@ pub fn is_lan_reachable(my_lan_subnets: &[Ipv4Cidr], candidate: &EndpointCandida
 
 /// Outcome of the direct-path decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum DirectDecision {
     /// No direct path - keep hub relay (current behaviour, not an error).
     Relay,
@@ -190,6 +194,7 @@ pub const FACE_SWITCH_COOLDOWN_ROUNDS: u8 = 6;
 /// - a committed face that disappears from the candidate set entirely is
 ///   released immediately (no stickiness to a face that can no longer be dialed).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct FaceStabilizer {
     /// The committed path, kept with its exact decision variant (SameLan /
     /// TrustedUnderlay / HolePunch) so sticking never changes the face kind.

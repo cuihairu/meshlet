@@ -30,6 +30,18 @@ fn mask_of(prefix: u8) -> u32 {
 
 /// Normalized IPv4 CIDR (host bits always zero).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::ToSchema),
+    schema(
+        // The custom `Serialize` writes a string, so alias it to String: letting
+        // utoipa describe the private `network`/`prefix` fields would publish an
+        // object shape the API never produces.
+        as = String,
+        description = "An IPv4 prefix such as `10.240.0.0/16`, serialized as a string.",
+        example = "10.240.0.0/16"
+    )
+)]
 pub struct Ipv4Cidr {
     network: u32,
     prefix: u8,

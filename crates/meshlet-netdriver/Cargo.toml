@@ -18,3 +18,12 @@ meshlet-publish = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
+
+[features]
+# Schema derives for plan/diagnostic types published through the HTTP API.
+# Off by default; the server enables it.
+openapi = ["dep:utoipa", "meshlet-publish/openapi", "meshlet-domain/openapi"]
+
+[dependencies.utoipa]
+workspace = true
+optional = true

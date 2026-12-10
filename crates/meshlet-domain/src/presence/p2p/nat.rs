@@ -115,20 +115,42 @@ impl NatMappingBehavior {
 /// kills both (see [punch_worth_attempting]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(
+        feature = "openapi",
+        derive(utoipa::ToSchema),
+        schema(
+            description = "Evidence about whether a hole punch is worth attempting: `suitable` (a stable mapping agreed by several servers), `undetermined` (only one server answered), `costly` (servers disagree, so the mapping is per-destination), or `no_evidence` (no usable probe result).",
+            example = json!({"suitable": {"mapping": "203.0.113.7:51820"}})
+        )
+    )]
 pub enum PunchSuitability {
     /// ≥2 servers agree on one stable mapping — the punch is a reasonable spend.
     /// (Agreement on ip:port across servers is the definition of endpoint-independent
     /// mapping, so no separate behavior field: it cannot disagree.)
-    Suitable { mapping: SocketAddrV4 },
+    Suitable {
+        // `SocketAddrV4` has no `ToSchema` in utoipa 6; it serializes as a
+        // `"ip:port"` string, which is what the contract states.
+        #[cfg_attr(feature = "openapi", schema(value_type = String))]
+        mapping: SocketAddrV4,
+    },
     /// Exactly one server answered: a public mapping exists but its stability is
     /// unproven. Not suitable, not costly — just honestly under-evidenced.
-    Undetermined { mapping: SocketAddrV4 },
+    Undetermined {
+        #[cfg_attr(feature = "openapi", schema(value_type = String))]
+        mapping: SocketAddrV4,
+    },
     /// ≥2 servers disagree — the mapping is per-destination and blind punches
     /// waste the probe budget (the "减少无效打洞" evidence).
-    Costly { behavior: NatMappingBehavior },
+    Costly {
+        #[cfg_attr(feature = "openapi", schema(value_type = String))]
+        behavior: NatMappingBehavior,
+    },
     /// No usable evidence at all. `failure` names the real probe status; `None`
     /// means no STUN servers were configured. Existing candidates stay as they are.
-    NoEvidence { failure: Option<StunFailure> },
+    NoEvidence {
+        #[cfg_attr(feature = "openapi", schema(value_type = String))]
+        failure: Option<StunFailure>,
+    },
 }
 
 impl PunchSuitability {

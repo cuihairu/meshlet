@@ -48,6 +48,7 @@ pub struct EgressRoute {
     pub interface: String,
     /// Nexthop (`via`); `None` for an interface-scoped default
     /// (`default dev up3 scope link metric 300`).
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub gateway: Option<std::net::Ipv4Addr>,
     /// Route priority (`metric`; kernel default 0 when unstated).
     pub metric: u32,

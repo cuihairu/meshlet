@@ -51,12 +51,15 @@ pub const RELAY_SWITCH_COOLDOWN_SECS: u64 = 30;
 /// announces. A relay may announce several endpoints — that is still *one*
 /// relay; identity multiplicity would defeat the standby purpose.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct RelayDescriptor {
     /// The relay's WireGuard public key (its identity in the mesh).
     pub public_key: String,
     /// The relay's overlay address inside the network.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub overlay_address: std::net::Ipv4Addr,
     /// Underlay endpoints this relay announces (at least one).
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub endpoints: Vec<std::net::SocketAddr>,
 }
 

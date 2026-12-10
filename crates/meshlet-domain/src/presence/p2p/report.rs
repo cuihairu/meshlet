@@ -16,15 +16,18 @@ use crate::p2p::nat::PunchSuitability;
 /// listen port plus a list of RFC1918 LAN addresses. The public address comes from the
 /// hub observing the HTTP source address; the agent never self-reports it (self-reports behind NAT are untrustworthy).
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DirectEndpointReport {
     /// UDP listen port of this host's wg interface (direct peers send packets to it).
     pub listen_port: u16,
     /// RFC1918 addresses of this host's interfaces (no port; the port is always `listen_port`).
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub lan_addrs: Vec<Ipv4Addr>,
     /// Addresses of third-party overlay interfaces (ZeroTier/Tailscale) that this host
     /// has explicitly marked trusted in its config. `#[serde(default)]` keeps older
     /// agents (which never send this field) compatible with newer hubs.
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub underlay_addrs: Vec<Ipv4Addr>,
     /// NET-STAB-11: this host's own STUN punch-suitability verdict, shared with
     /// peers over the presence channel so the punch budget can weigh both ends'
@@ -38,8 +41,10 @@ pub struct DirectEndpointReport {
 /// Per-device direct-connect state recorded by the hub: the most recently observed agent
 /// source address plus the most recent report. If either is missing, the device has no usable candidates for now.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DeviceDirectState {
     /// Source address of the heartbeat HTTP request (observed by the hub; `None` = no heartbeat seen yet).
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub observed_ip: Option<Ipv4Addr>,
     /// Most recent [DirectEndpointReport] (`None` = this agent version does not report).
     pub report: Option<DirectEndpointReport>,
@@ -123,11 +128,13 @@ pub fn endpoint_candidates(
 
 /// Per-node direct-connect info the hub sends to the agent (item of `GET .../peers/endpoints`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PeerEndpoints {
     pub device_id: DeviceId,
     /// Peer wg public key (the agent runs `wg set peer` with it).
     pub public_key: String,
     /// Peer overlay address (the source of the AllowedIPs `/32`).
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub virtual_ipv4: Ipv4Addr,
     /// Peer device name (for console/CLI direct-connect peers display; empty by default on older servers).
     #[serde(default)]
@@ -149,6 +156,7 @@ pub struct PeerEndpoints {
 /// as `None` rather than filled in: "not reported" and "reported" are different
 /// facts for the tray's outdated marker.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PeerVersion {
     pub device_id: DeviceId,
     pub name: String,

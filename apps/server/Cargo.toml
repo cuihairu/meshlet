@@ -20,9 +20,12 @@ sqlx = { workspace = true }
 tower-http = { workspace = true }
 meshlet-api-types = { workspace = true }
 meshlet-config = { workspace = true }
-meshlet-domain = { workspace = true }
-meshlet-network = { workspace = true }
-meshlet-operations = { workspace = true, features = ["axum"] }
+# `openapi` turns on the `ToSchema` derives that make the published document
+# describe the real types. Off by default in those crates so the business layer
+# does not depend on how it is exposed.
+meshlet-domain = { workspace = true, features = ["openapi"] }
+meshlet-network = { workspace = true, features = ["openapi"] }
+meshlet-operations = { workspace = true, features = ["axum", "openapi"] }
 meshlet-publish = { workspace = true }
 meshlet-updater = { workspace = true }
 

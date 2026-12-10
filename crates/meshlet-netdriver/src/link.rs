@@ -12,6 +12,7 @@
 /// the platform did not report the media type (no fabricated "ethernet").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum MediaType {
     Wifi,
     Ethernet,
@@ -23,6 +24,7 @@ pub enum MediaType {
 /// One IPv4 default route (`0.0.0.0/0`). More than one of these means the host
 /// may flip its egress path — the drift mechanism behind task #84.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DefaultRoute {
     pub via: String,
     /// Interface alias (`WLAN 7`, `ZeroTier One [...]`, …); empty = not obtained.
@@ -33,6 +35,7 @@ pub struct DefaultRoute {
 
 /// One wireless link reading (only present for interfaces reported as Wi-Fi).
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WifiLink {
     pub interface: String,
     pub ssid: String,
@@ -49,6 +52,7 @@ pub struct WifiLink {
 
 /// NDIS-level error/discard counters for one interface (read-only).
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct InterfaceErrorCounters {
     pub name: String,
     pub recv_discards: u64,
@@ -60,6 +64,7 @@ pub struct InterfaceErrorCounters {
 /// The whole link-imaging snapshot, attached to [crate::NetworkDiagnostics] as
 /// an optional field so older snapshots still decode.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct LinkDiagnostics {
     pub media: Vec<InterfaceMedia>,
     pub default_routes: Vec<DefaultRoute>,
@@ -71,6 +76,7 @@ pub struct LinkDiagnostics {
 
 /// Media classification of one interface (name + kind).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct InterfaceMedia {
     pub name: String,
     pub media: MediaType,
@@ -78,6 +84,7 @@ pub struct InterfaceMedia {
 
 /// Pure stability verdict derived from [LinkDiagnostics].
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct LinkAssessment {
     /// 0–100; 100 = every observable signal healthy.
     pub score: u8,

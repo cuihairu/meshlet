@@ -13,6 +13,14 @@ macro_rules! string_id {
     ($name:ident, $doc:literal) => {
         #[doc = $doc]
         #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+        // Newtype ids serialize as bare strings, so that is what the contract says.
+        // Declaring the schema here covers every id in the domain at once — adding
+        // one to each type by hand would guarantee that the next id is forgotten.
+        #[cfg_attr(
+            feature = "openapi",
+            derive(utoipa::ToSchema),
+            schema(value_type = String)
+        )]
         pub struct $name(pub String);
 
         impl std::fmt::Display for $name {
@@ -38,6 +46,7 @@ string_id!(SegmentGrantId, "段授权标识。");
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum NetworkStatus {
     Active,
     Deleting,
@@ -46,9 +55,11 @@ pub enum NetworkStatus {
 /// Private virtual network. **The overlay CIDR is immutable once created** (ADR-004):
 /// no method on this type modifies `overlay_cidr`; changing it requires rebuilding the network or going through the migration flow.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Network {
     pub id: NetworkId,
     pub name: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub overlay_cidr: Ipv4Cidr,
     pub status: NetworkStatus,
     pub created_at: Timestamp,
@@ -78,6 +89,7 @@ impl Network {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum DeviceStatus {
     Pending,
     Active,
@@ -85,16 +97,19 @@ pub enum DeviceStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum Platform {
     Linux,
     Windows,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Device {
     pub id: DeviceId,
     pub network_id: NetworkId,
     pub name: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub virtual_ipv4: std::net::Ipv4Addr,
     pub public_key: String,
     pub platform: Platform,
@@ -127,6 +142,7 @@ pub struct Device {
 /// enter the desired config, and do not enter Peer AllowedIPs — the virtual IP is only allocated and it moves
 /// into [Device] at approval time (the ID was assigned at registration, approval does not change it, so `agent_tokens` refs need no migration).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DeviceRegistration {
     pub id: DeviceId,
     pub network_id: NetworkId,
@@ -145,6 +161,7 @@ pub struct DeviceRegistration {
 /// Semantic difference: it is a **long-term, reusable** registration entry point (admins can revoke/limit it),
 /// not a single-use join credential.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct BootstrapToken {
     pub id: BootstrapTokenId,
     pub network_id: NetworkId,
@@ -160,6 +177,7 @@ pub struct BootstrapToken {
 /// kernel readings + large-packet probe. Each field being `None` means "not obtainable locally"
 /// (missing tool / probe unreachable); the server treats it as "evidence missing" and never invents defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DataplaneEvidence {
     /// Actual MTU of the tunnel interface (local reading from `ip link show`).
     pub tunnel_mtu: Option<u32>,
@@ -175,6 +193,7 @@ pub struct DataplaneEvidence {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum DeviceError {
     #[error("device already revoked at {0}")]
     AlreadyRevoked(Timestamp),
@@ -223,6 +242,7 @@ pub fn select_by_labels<'a>(
 /// Device key record (kept separate from Device to ease rotation and revocation, §5.5).
 /// The server stores **only** public-key-side information; there is no long-lived private-key field (ADR-010).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DeviceKey {
     pub device_id: DeviceId,
     pub public_key: String,
@@ -242,6 +262,7 @@ impl DeviceKey {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum RouteMode {
     Direct,
     Alias,
@@ -249,12 +270,14 @@ pub enum RouteMode {
 
 /// Return-path mode (ADR-005): real bidirectional routing / controlled SNAT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum ReturnPathMode {
     DualRoute,
     ControlledSnat,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum DesiredStateStatus {
     Pending,
     Applied,
@@ -262,10 +285,12 @@ pub enum DesiredStateStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct LanRoute {
     pub id: LanRouteId,
     pub network_id: NetworkId,
     pub gateway_device_id: DeviceId,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub destination_cidr: Ipv4Cidr,
     pub route_mode: RouteMode,
     pub return_path_mode: ReturnPathMode,
@@ -274,6 +299,7 @@ pub struct LanRoute {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum TranslationMode {
     DnatOnly,
     DnatSnat,
@@ -298,6 +324,7 @@ impl TranslationMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum AliasError {
     #[error("prefix length mismatch: alias /{alias} vs target /{target} (equal length required, ADR-006)")]
     PrefixLengthMismatch { alias: u8, target: u8 },
@@ -307,11 +334,14 @@ pub enum AliasError {
 
 /// Virtual prefix mapping for overlapping subnets (ADR-006): Alias and Target prefixes have equal length and are swapped one-to-one.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AliasMapping {
     pub id: AliasMappingId,
     pub network_id: NetworkId,
     pub lan_route_id: LanRouteId,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub alias_cidr: Ipv4Cidr,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub target_cidr: Ipv4Cidr,
     pub translation_mode: TranslationMode,
     pub status: DesiredStateStatus,
@@ -363,6 +393,7 @@ impl AliasMapping {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum ApplyStatus {
     Pending,
     Applying,
@@ -449,6 +480,7 @@ impl DesiredStateStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ConfigRevision {
     pub network_id: NetworkId,
     pub revision: u64,
@@ -460,6 +492,7 @@ pub struct ConfigRevision {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum RevisionError {
     #[error("illegal transition: {from:?} -> {to:?}")]
     IllegalTransition { from: ApplyStatus, to: ApplyStatus },
@@ -495,6 +528,7 @@ impl ConfigRevision {
 
 /// Per-network device registry: centrally enforces "virtual IP uniqueness within a network" (§5.4).
 #[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DeviceRegistry {
     devices: Vec<Device>,
     /// Pending device registration applications ([DeviceRegistration]). Stored separately from `devices`:

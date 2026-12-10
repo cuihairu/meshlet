@@ -22,3 +22,12 @@ serde = { workspace = true }
 [dev-dependencies]
 rqrr = { version = "0.11", default-features = false }
 serde_json = { workspace = true }
+
+[features]
+# Schema derives for types that travel over the HTTP API. Off by default so the
+# domain layer stays free of documentation concerns; the server enables it.
+openapi = ["dep:utoipa"]
+
+[dependencies.utoipa]
+workspace = true
+optional = true

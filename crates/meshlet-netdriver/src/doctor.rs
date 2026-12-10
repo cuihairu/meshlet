@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 /// Verdict of a single check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum CheckStatus {
     /// Passed.
     Pass,
@@ -39,6 +40,7 @@ pub enum CheckStatus {
 
 /// The verdict of one health check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Check {
     /// Stable identifier (used by the CLI / JSON / console filtering).
     pub id: String,
@@ -67,6 +69,7 @@ impl Check {
 
 /// A single health-check report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DoctorReport {
     /// Collection timestamp (ISO-8601, UTC).
     pub collected_at: String,

@@ -8,6 +8,7 @@ use std::net::Ipv4Addr;
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct NetworkView {
     pub id: String,
     pub name: String,
@@ -22,11 +23,17 @@ pub struct NetworkView {
     pub apply_status: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 pub struct DeviceView {
     pub id: String,
     pub network_id: String,
     pub name: String,
+    // `Ipv4Addr` has no `ToSchema` in utoipa 6, and re-declaring a wrapper type
+    // just for the document would mean the wire shape and the schema could drift
+    // apart. It serializes as a dotted-quad string (`"10.240.0.8"`), so that is
+    // what the contract says.
+    #[cfg_attr(feature = "openapi", schema(value_type = String, example = "10.240.0.8"))]
     pub virtual_ipv4: Ipv4Addr,
     pub public_key: String,
     pub fingerprint: String,
@@ -74,12 +81,14 @@ pub struct DeviceView {
     pub labels: BTreeMap<String, String>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Deserialize)]
 pub struct CreateNetworkRequest {
     pub name: String,
     pub overlay_cidr: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Deserialize)]
 pub struct CreateInviteRequest {
     /// ISO-8601 expiry time; omitted means never expires.
@@ -88,6 +97,7 @@ pub struct CreateInviteRequest {
     pub max_uses: Option<u32>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 pub struct CreateInviteResponse {
     pub invite_id: String,
@@ -102,6 +112,7 @@ pub struct CreateInviteResponse {
 // Pending → control-center approval/rejection)
 // ---------------------------------------------------------------------------
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 /// Bootstrap token: a long-lived, reusable registration-entry credential,
 /// distinct from a one-time invitation.
 #[derive(Debug, Deserialize)]
@@ -111,6 +122,7 @@ pub struct CreateBootstrapTokenRequest {
     pub max_uses: Option<u32>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 pub struct CreateBootstrapTokenResponse {
     pub token_id: String,
@@ -120,6 +132,7 @@ pub struct CreateBootstrapTokenResponse {
     pub max_uses: Option<u32>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 pub struct BootstrapTokenView {
     pub id: String,
@@ -130,6 +143,7 @@ pub struct BootstrapTokenView {
     pub revoked_at: Option<String>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 /// Device bootstrap registration request (`POST /device-registrations`, public
 /// endpoint).
 /// `deny_unknown_fields` like [EnrollRequest]: a client that tries to send a
@@ -143,6 +157,7 @@ pub struct RegisterDeviceRequest {
     pub platform: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 pub struct RegisterDeviceResponse {
     pub device_id: String,
@@ -157,6 +172,7 @@ pub struct RegisterDeviceResponse {
     pub requested_at: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 /// Registration-request view pending approval (shared by the console device
 /// page and the device list; `status = "pending"`).
 #[derive(Debug, Clone, Serialize)]
@@ -173,12 +189,14 @@ pub struct RegistrationView {
     pub dataplane_evidence: Option<DataplaneEvidence>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 pub struct ApproveRegistrationResponse {
     pub device_id: String,
     pub network_id: String,
     /// Overlay address assigned only at approval time (ADR-004 sequential
     /// allocation).
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub virtual_ipv4: Ipv4Addr,
     /// Device public-key fingerprint (SHA-256; the server stores no private-key
     /// material).
@@ -192,6 +210,7 @@ pub struct ApproveRegistrationResponse {
     pub approved_at: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 /// Enrollment request: **must not carry any private-key field**
 /// (`deny_unknown_fields` enforces it; a client that tries to send a private key
 /// gets a 400 rejection — private keys never leave the client, §11.2).
@@ -204,6 +223,7 @@ pub struct EnrollRequest {
     pub platform: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 /// MT-005 device label update (operator PATCH/POST semantics: replace in full).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -212,10 +232,12 @@ pub struct SetDeviceLabelsRequest {
     pub labels: BTreeMap<String, String>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 pub struct EnrollResponse {
     pub device_id: String,
     pub network_id: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub virtual_ipv4: Ipv4Addr,
     pub fingerprint: String,
     /// Agent API credential (Bearer): returned **only this once**; the server
@@ -228,6 +250,7 @@ pub struct EnrollResponse {
     pub apply_status: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Deserialize)]
 pub struct CreateRouteRequest {
     /// Gateway device (must be an Active device of this network, ADR-005).
@@ -239,6 +262,7 @@ pub struct CreateRouteRequest {
     pub return_path_mode: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 pub struct RouteView {
     pub id: String,
@@ -254,6 +278,7 @@ pub struct RouteView {
     pub apply_status: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 /// Revision reference (returned by operations such as device revocation;
 /// contract `RevisionRef`).
 #[derive(Debug, Clone, Serialize)]
@@ -262,6 +287,7 @@ pub struct RevisionRef {
     pub apply_status: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Deserialize)]
 pub struct CreateAliasRequest {
     /// The bound LAN Route (must exist and have `route_mode = "alias"`, ADR-006
@@ -272,6 +298,7 @@ pub struct CreateAliasRequest {
     pub translation_mode: Option<String>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Deserialize)]
 pub struct CreateHostForwardRequest {
     /// Active gateway device of this network: traffic enters the LAN of the
@@ -279,14 +306,17 @@ pub struct CreateHostForwardRequest {
     pub gateway_device_id: String,
     /// Real host address inside the LAN (not a CIDR; Host Forward converts it
     /// to a /32 on the server side).
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub target_ipv4: Ipv4Addr,
     /// Virtual host address (must be a /32 of the same length as the target,
     /// and must not fall inside the overlay).
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub alias_ipv4: Ipv4Addr,
     /// `dnat_snat` (default, for LANs without a return route) or `dnat_only`.
     pub translation_mode: Option<String>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 pub struct HostForwardView {
     pub id: String,
@@ -300,6 +330,7 @@ pub struct HostForwardView {
     pub apply_status: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 pub struct AliasView {
     pub id: String,
@@ -317,12 +348,14 @@ pub struct AliasView {
     pub apply_status: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Deserialize)]
 pub struct CreateSegmentRequest {
     pub name: String,
     pub cidr: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 pub struct SegmentView {
     pub id: String,
@@ -334,12 +367,14 @@ pub struct SegmentView {
     pub revision_id: u64,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Deserialize)]
 pub struct CreateSegmentGrantRequest {
     pub source_segment_id: String,
     pub destination_segment_id: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 pub struct SegmentGrantView {
     pub id: String,

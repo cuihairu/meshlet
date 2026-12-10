@@ -14,6 +14,7 @@
 /// is reported as `None` / an empty array (missing evidence stays visible);
 /// never guess a default value.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct NetworkDiagnostics {
     /// Collection time (agent-local ISO-8601); `None` = collection incomplete.
     pub collected_at: Option<String>,
@@ -38,6 +39,7 @@ pub struct NetworkDiagnostics {
 
 /// One interface diagnostic entry (R-DIAG "interface inventory: includes address/state/MTU").
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct InterfaceDiagnostic {
     pub name: String,
     /// IPv4 address (dotted notation); empty string when there is no IPv4 address.
@@ -72,6 +74,7 @@ pub struct InterfaceDiagnostic {
 
 /// One wg-mlt interface reading (R-DIAG "wg show: peer/handshake/traffic").
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WgPeerDiagnostic {
     pub public_key: String,
     /// Peer endpoint (`ip:port`); empty = not configured.

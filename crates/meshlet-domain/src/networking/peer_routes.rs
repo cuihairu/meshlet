@@ -130,9 +130,11 @@ pub fn client_hub_peer_allowed_ips(
 
 /// Device Peer entry in the VPS tunnel: one independent Peer per device (§7.2).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DevicePeer {
     pub device_id: DeviceId,
     pub public_key: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub allowed_ips: Vec<Ipv4Cidr>,
 }
 
