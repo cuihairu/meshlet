@@ -51,6 +51,11 @@ Hub 可为网络内每台在线设备下发 SSH 主机别名，运维即可用 `
   可选的 `manage_include = true` 会在 `~/.ssh/config` **首行**插入一行 `Include ~/.meshlet/ssh_config`（OpenSSH 按首次匹配生效，放在 `Host *` 之后的行不起作用），首次改动前把用户原文件备份一次。
   默认只动 agent 自身账户的 home；root 服务运行时用 `target_homes = ["/home/cui"]` 追加写入目标，每个 home 各自一份片段（`0600`、属主钉为该 home 属主）与各自的 Include 管理，单个 home 失败不阻塞其余。
 - 别名解析三档且如实标注：hub 显式覆盖（`hub-config`）> 设备上报主机名（`hostname`）> meshlet 对端名（`peer-name`）。
+- **地址选择优先同网段局域网地址。** 对端的 overlay VIP 总是可用，但它要经隧道——hub 中继，或需先建立的直连链路。当两端上报的 RFC1918 地址落在同一个 /24 时，别名改用对端的局域网地址，完全跳过隧道。每台主机都会记录选择原因（`address_source`：`lan` / `overlay`），否则「地址选错」和「地址正确但较慢」从外部无法区分。
+  - 判断依据是各设备心跳里上报的地址（`DirectEndpointReport::lan_addrs`），不是按名字猜。
+  - 设备**自身**的别名始终走 overlay：局域网地址在其他网段不可达，否则从别处执行 `ssh <本机别名>` 会静默失败。
+  - 同网段有多个候选时按序选取，避免 plan hash 在轮次之间来回翻转。
+  - 需重新生成对端的 plan 才生效；上报为空的对端（旧版 agent 或尚未心跳）继续使用 overlay。
 
 **片段为何放在 `~/.meshlet/ssh_config`**（而非 `~/.ssh/` 或 `~/.config/`）：
 

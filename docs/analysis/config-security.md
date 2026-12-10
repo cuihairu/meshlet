@@ -34,6 +34,11 @@ The hub can distribute SSH host aliases for every active device in a network, so
   The optional `manage_include = true` prepends a single `Include ~/.meshlet/ssh_config` line at the top of `~/.ssh/config` (OpenSSH applies first-match, so a trailing include after `Host *` would never take effect), backing up the user's file once before the first modification.
   By default the agent only touches the home of the account it runs as. On root-run agents, `target_homes = ["/home/cui"]` opts into additional home directories: each target home gets its own fragment (`0600`, owner pinned to that home's user) and its own include management, one home failing never blocks the others. The state file `ssh-sync.json` lists every home under `homes` while keeping the legacy single-home top-level fields for old readers.
 - Alias resolution is three-tier and honestly labeled: hub override (`hub-config`) > the device's reported hostname (`hostname`) > meshlet peer name (`peer-name`).
+- **Address selection prefers a same-subnet LAN address.** A peer's overlay VIP always works, but it goes through the tunnel — hub relay, or a direct link that must be established first. When both machines report RFC1918 addresses on a shared /24, the alias points at the peer's LAN address instead and skips the tunnel entirely. Each host records why (`address_source`: `lan` / `overlay`), because a wrong address is otherwise indistinguishable from a correct one that is merely slow.
+  - The comparison uses what each device reports in its heartbeat (`DirectEndpointReport::lan_addrs`), not a guess from its name.
+  - A device's **own** alias always stays on the overlay: a LAN address is unreachable from any other network, so `ssh <self-alias>` from elsewhere would fail silently.
+  - Multiple same-subnet candidates are sorted, so the plan hash does not flip between reconciles.
+  - The peer must be re-planned for the change to take effect; a peer whose LAN report is empty (older agent, or no heartbeat yet) keeps the overlay.
 - Absent plans (hub off or an older server) do not serialize the `ssh_config` field, so the existing `desired_config_hash` stays byte-identical and upgrades never trigger a full replay.
 
 ### Why the fragment lives at `~/.meshlet/ssh_config`

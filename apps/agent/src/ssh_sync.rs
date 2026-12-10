@@ -659,6 +659,7 @@ mod tests {
                     port: Some(2222),
                     user: Some("root".into()),
                     alias_source: Some("hub-config".into()),
+                    address_source: Some("overlay".into()),
                 },
                 SshHostConfig {
                     name: "dev-box".into(),
@@ -667,6 +668,7 @@ mod tests {
                     port: None,
                     user: None,
                     alias_source: Some("hostname".into()),
+                    address_source: None,
                 },
                 SshHostConfig {
                     name: "bare".into(),
@@ -675,6 +677,7 @@ mod tests {
                     port: None,
                     user: None,
                     alias_source: None, // legacy server default
+                    address_source: None,
                 },
             ],
         };

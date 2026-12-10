@@ -61,6 +61,14 @@ pub struct SshHostConfig {
     /// Where the alias came from (`hub-config` / `hostname` / `peer-name`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias_source: Option<String>,
+    /// Why this address was chosen (`lan` / `overlay`).
+    ///
+    /// Same-subnet peers get their LAN address so the connection skips the tunnel;
+    /// everything else gets the overlay VIP. Recording the reason keeps a wrong
+    /// address debuggable — without it, an unreachable alias looks exactly like a
+    /// correct one that is merely slow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address_source: Option<String>,
 }
 
 /// The SSH config distribution section (appears in the plan only when the hub turns it on

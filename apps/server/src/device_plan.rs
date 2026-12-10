@@ -28,6 +28,7 @@ use meshlet_network::nat::alias_nat_rules;
 use meshlet_network::{DevicePlan, PeerConfig, RouteConfig, SystemBackend, TunnelConfig};
 
 use crate::service::MeshState;
+use std::net::Ipv4Addr;
 
 pub(crate) fn segment_for<'a>(
     mesh: &'a MeshState,
@@ -263,7 +264,7 @@ pub fn build_device_plan(
         // has no publications); a plan-layer validation failure makes the whole
         // plan build visibly fail.
         publish: crate::publish::device_publish_plan(mesh, network_id, &device_id.to_string())?,
-        ssh_config: ssh_config_plan(mesh, network_id, ssh_distribute),
+        ssh_config: ssh_config_plan(mesh, network_id, device_id, ssh_distribute),
         desired_config_hash: String::new(),
     };
     // Hash the actual device plan, including MTU, hub key and revision.
@@ -274,6 +275,75 @@ pub fn build_device_plan(
         Sha256::digest(serde_json::to_vec(&plan).map_err(|e| e.to_string())?)
     );
     Ok(plan)
+}
+
+/// Address to put in a peer's SSH alias: a same-subnet LAN address when the
+/// client can reach one, else the overlay VIP.
+///
+/// The overlay address always works, so it is a safe fallback — but it routes
+/// through the tunnel (hub relay or a direct link that must first be established).
+/// When both machines sit on the same physical LAN, the peer's own RFC1918
+/// address is reachable directly and skips all of that. The addresses come from
+/// the peer's heartbeat (`DirectEndpointReport::lan_addrs`), so this uses what the
+/// peer actually reported rather than guessing from its name.
+///
+/// "Same subnet" is decided against the *client's* own reported LAN addresses:
+/// addresses on a shared prefix are reachable without routing. Candidates are
+/// sorted so the result is deterministic — two devices on the same host, or two
+/// addresses on one /24, must not make the plan hash flip between reconciles.
+fn ssh_peer_address(
+    mesh: &MeshState,
+    client: Option<&meshlet_domain::DeviceDirectState>,
+    device: &meshlet_domain::Device,
+) -> (Ipv4Addr, &'static str) {
+    let client_subnets = client.map(client_lan_subnets).unwrap_or_default();
+    if !client_subnets.is_empty() {
+        if let Some(peer) = mesh.direct_states.get(&device.id) {
+            if let Some(report) = peer.report.as_ref() {
+                let mut lan: Vec<Ipv4Addr> = report
+                    .lan_addrs
+                    .iter()
+                    .copied()
+                    // Skip addresses that would point a client at its own LAN
+                    // (same machine, or a stale address it happens to share).
+                    .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+                    .filter(|ip| client_subnets.iter().any(|net| net.contains(*ip)))
+                    .collect();
+                lan.sort_unstable();
+                lan.dedup();
+                if let Some(ip) = lan.first() {
+                    return (*ip, "lan");
+                }
+            }
+        }
+    }
+    (device.virtual_ipv4, "overlay")
+}
+
+/// The LAN prefixes a device reported, derived from its own RFC1918 addresses
+/// with a /24 assumption.
+///
+/// A /24 is the near-universal LAN mask and the only one that can be inferred
+/// from a bare address; the peer's report carries addresses without a mask. Using
+/// /24 keeps the rule predictable — a client on `192.168.1.5` treats
+/// `192.168.1.9` as reachable and `192.168.2.9` as not, which matches how these
+/// networks are actually addressed.
+fn client_lan_subnets(state: &meshlet_domain::DeviceDirectState) -> Vec<meshlet_domain::Ipv4Cidr> {
+    let mut subnets: Vec<meshlet_domain::Ipv4Cidr> = state
+        .report
+        .as_ref()
+        .map(|report| {
+            report
+                .lan_addrs
+                .iter()
+                .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+                .filter_map(|ip| meshlet_domain::Ipv4Cidr::from_host_address(*ip, 24).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    subnets.sort_by_key(|net| (net.network(), net.prefix_len()));
+    subnets.dedup();
+    subnets
 }
 
 /// SSH alias distribution segment (delivered only when the hub explicitly
@@ -287,9 +357,11 @@ pub fn build_device_plan(
 fn ssh_config_plan(
     mesh: &MeshState,
     network_id: &str,
+    client_device_id: &meshlet_domain::DeviceId,
     ssh_distribute: Option<&meshlet_config::SshDistributeConfig>,
 ) -> Option<meshlet_network::SshConfigPlan> {
     let ssh = ssh_distribute?;
+    let client = mesh.direct_states.get(client_device_id);
     let mut hosts = Vec::new();
     for device in mesh.registry.devices() {
         if device.network_id.0 != network_id || !device.is_active() {
@@ -302,13 +374,25 @@ fn ssh_config_plan(
             hostname,
             over.and_then(|o| o.alias.as_deref()),
         );
+        // A device's own alias has to point at its overlay address: the LAN address
+        // is only reachable from the same subnet, and `ssh <self-alias>` from
+        // elsewhere would fail. Same reasoning for a client with no LAN report —
+        // there is nothing to compare against.
+        let (address, address_source) = if device.id == *client_device_id {
+            (device.virtual_ipv4, "overlay")
+        } else {
+            ssh_peer_address(mesh, client, device)
+        };
         hosts.push(meshlet_network::SshHostConfig {
             name: device.name.clone(),
             alias,
-            address: device.virtual_ipv4,
+            address,
             port: over.and_then(|o| o.port),
             user: over.and_then(|o| o.user.clone()),
             alias_source: Some(source.to_string()),
+            // Recorded so a wrong address stays debuggable: without it an
+            // unreachable alias is indistinguishable from a correct one.
+            address_source: Some(address_source.to_string()),
         });
     }
     // Device-name order: fragment determinism (restoring the same network in any
@@ -692,6 +776,103 @@ mod tests {
         )
         .unwrap();
         assert_eq!(before, after);
+    }
+
+    /// Build a direct state that reports the given LAN addresses.
+    fn direct_state(lan: &[&str]) -> meshlet_domain::DeviceDirectState {
+        use std::net::Ipv4Addr;
+        meshlet_domain::DeviceDirectState {
+            observed_ip: None,
+            report: Some(meshlet_domain::DirectEndpointReport {
+                listen_port: 51820,
+                lan_addrs: lan
+                    .iter()
+                    .map(|ip| ip.parse::<Ipv4Addr>().unwrap())
+                    .collect(),
+                underlay_addrs: Vec::new(),
+                punch_suitability: None,
+            }),
+            links: Vec::new(),
+        }
+    }
+
+    fn ssh_plan_with_lan(
+        client_lan: &[&str],
+        peer_lan: &[&str],
+    ) -> Vec<meshlet_network::SshHostConfig> {
+        let mut mesh_state = mesh();
+        let mut client = device("self", "10.240.0.3", DeviceStatus::Active);
+        client.name = "self-node".into();
+        add(&mut mesh_state, client);
+        let mut peer = device("peer", "10.240.0.9", DeviceStatus::Active);
+        peer.name = "peer-node".into();
+        add(&mut mesh_state, peer);
+        mesh_state
+            .direct_states
+            .insert(DeviceId("self".into()), direct_state(client_lan));
+        mesh_state
+            .direct_states
+            .insert(DeviceId("peer".into()), direct_state(peer_lan));
+        let plan = build_device_plan(
+            &mesh_state,
+            "net-1",
+            &DeviceId("self".into()),
+            &dataplane(),
+            None,
+            "hub",
+            Some(&meshlet_config::SshDistributeConfig::default()),
+        )
+        .unwrap();
+        plan.ssh_config.expect("segment present").hosts
+    }
+
+    /// Same /24 -> use the peer's LAN address; the tunnel is not needed.
+    #[test]
+    fn ssh_alias_prefers_a_same_subnet_lan_address() {
+        let hosts = ssh_plan_with_lan(&["192.168.1.5"], &["192.168.1.9"]);
+        let peer = hosts.iter().find(|h| h.name == "peer-node").unwrap();
+        assert_eq!(peer.address.to_string(), "192.168.1.9");
+        assert_eq!(peer.address_source.as_deref(), Some("lan"));
+    }
+
+    /// Different subnet -> the LAN address is unreachable, so use the overlay.
+    #[test]
+    fn ssh_alias_falls_back_to_overlay_across_subnets() {
+        let hosts = ssh_plan_with_lan(&["192.168.1.5"], &["192.168.2.9"]);
+        let peer = hosts.iter().find(|h| h.name == "peer-node").unwrap();
+        assert_eq!(peer.address.to_string(), "10.240.0.9");
+        assert_eq!(peer.address_source.as_deref(), Some("overlay"));
+    }
+
+    /// No LAN report from the client -> nothing to compare against, use overlay.
+    #[test]
+    fn ssh_alias_uses_overlay_without_a_client_lan_report() {
+        let hosts = ssh_plan_with_lan(&[], &["192.168.1.9"]);
+        let peer = hosts.iter().find(|h| h.name == "peer-node").unwrap();
+        assert_eq!(peer.address.to_string(), "10.240.0.9");
+    }
+
+    /// The device's own alias must stay on the overlay: a LAN address cannot be
+    /// reached from another network, so `ssh <self-alias>` would silently fail
+    /// for every peer that is not on that LAN.
+    #[test]
+    fn ssh_alias_keeps_the_overlay_for_the_device_itself() {
+        let hosts = ssh_plan_with_lan(&["192.168.1.5"], &["192.168.1.5"]);
+        let me = hosts.iter().find(|h| h.name == "self-node").unwrap();
+        assert_eq!(me.address.to_string(), "10.240.0.3");
+        assert_eq!(me.address_source.as_deref(), Some("overlay"));
+    }
+
+    /// Determinism: two LAN addresses on the same subnet must resolve the same way
+    /// every reconcile, or the plan hash flips and the agent replays needlessly.
+    #[test]
+    fn ssh_alias_picks_a_stable_address_among_several() {
+        let a = ssh_plan_with_lan(&["192.168.1.5"], &["192.168.1.9", "192.168.1.7"]);
+        let b = ssh_plan_with_lan(&["192.168.1.5"], &["192.168.1.7", "192.168.1.9"]);
+        let first = a.iter().find(|h| h.name == "peer-node").unwrap();
+        let second = b.iter().find(|h| h.name == "peer-node").unwrap();
+        assert_eq!(first.address, second.address, "order-independent");
+        assert_eq!(first.address.to_string(), "192.168.1.7", "lowest wins");
     }
 
     #[test]

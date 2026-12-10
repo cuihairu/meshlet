@@ -1,0 +1,41 @@
+feat(ssh): point aliases at a same-subnet LAN address when there is one
+
+`ssh_config_plan` always wrote `device.virtual_ipv4` — the overlay VIP. That
+address always works, but every connection then goes through the tunnel (hub
+relay, or a direct link that has to be established first). When two machines sit
+on the same physical LAN, the peer's own RFC1918 address is reachable directly
+and skips all of it. On this network one host is reachable at three addresses at
+once (LAN, meshlet overlay, a third-party overlay), and the alias picked the
+slowest.
+
+The address is now chosen from what the peers actually report:
+`DirectEndpointReport::lan_addrs`, compared against the connecting device's own
+reported addresses on a /24. Same subnet → the peer's LAN address; otherwise the
+overlay VIP. Each host records which (`address_source`: `lan` / `overlay`) so a
+wrong address stays debuggable — without it an unreachable alias looks exactly
+like a correct one that is slow.
+
+Deliberate limits:
+
+- The device's **own** alias always uses the overlay. A LAN address is unreachable
+  from any other network, so `ssh <self-alias>` run from elsewhere would fail
+  silently — worse than a fast path that is merely not taken.
+- /24 is assumed because the report carries bare addresses without a mask; it is
+  the near-universal LAN mask and the only inference a bare address allows.
+- Candidates are sorted, so the plan hash does not flip between reconciles when a
+  peer reports several same-subnet addresses.
+- A peer with no LAN report (older agent, or no heartbeat yet) keeps the overlay.
+
+Two bugs of my own surfaced while building this, both caught by the tests and
+fixed before commit:
+
+- `Ipv4Cidr::new` rejects an address with host bits set, and a reported LAN
+  address is always an *interface* address (`192.168.1.5/24`). The subnet list
+  came out empty and every peer silently fell back to the overlay — the feature
+  would have shipped doing nothing. `from_host_address` is the API for this case;
+  reverting it fails two tests.
+- The address was assigned after `push`, so the struct literal was missing the new
+  field. Caught at compile time.
+
+The direct-connect path needed no change: `decide_direct_path_with_trust` already
+orders same-LAN > trusted underlay > hole punch > relay.
