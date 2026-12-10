@@ -42,6 +42,26 @@ pending → applying → applied
 
 ## 安全边界（§16）
 
+### SSH 别名分发与片段目录
+
+Hub 可为网络内每台在线设备下发 SSH 主机别名，运维即可用 `ssh <别名>` 直接经 overlay 访问对端。
+
+- Hub 侧：`[ssh_config]` TOML 段即显式开关，段缺失表示完全不下发；逐设备覆盖写在 `[ssh_config.overrides.<设备名>]` 下，键为可选的 `alias`、`user`、`port`。
+- Agent 侧：`[ssh_config_sync]` 默认关闭。开启后（`enabled = true`）只写入 meshlet 自有片段 `~/.meshlet/ssh_config`，原子写、权限 `0600`。
+  可选的 `manage_include = true` 会在 `~/.ssh/config` **首行**插入一行 `Include ~/.meshlet/ssh_config`（OpenSSH 按首次匹配生效，放在 `Host *` 之后的行不起作用），首次改动前把用户原文件备份一次。
+  默认只动 agent 自身账户的 home；root 服务运行时用 `target_homes = ["/home/cui"]` 追加写入目标，每个 home 各自一份片段（`0600`、属主钉为该 home 属主）与各自的 Include 管理，单个 home 失败不阻塞其余。
+- 别名解析三档且如实标注：hub 显式覆盖（`hub-config`）> 设备上报主机名（`hostname`）> meshlet 对端名（`peer-name`）。
+
+**片段为何放在 `~/.meshlet/ssh_config`**（而非 `~/.ssh/` 或 `~/.config/`）：
+
+1. **它是 agent 拥有的文件，不是用户配置。** 内容每轮由期望主机表整体重渲染，手改下一轮即被覆盖，文件头也写明不许手改。`~/.config/` 是 XDG 给**用户**配置的位置，把机器生成的文件放进去会暗示一种它并不具备的可编辑性。`~/.ssh/` 同理不合适：该目录里要么是用户自己的配置，要么是用户保管的密钥，检查 `~/.ssh` 的工具不应被迫判断哪些条目可以重写。
+2. **用户的 `~/.ssh/config` 永不被重写。** agent 只在首行加一行 `Include`。能做到这一点正是因为生成的块放在独立文件里——不需要解析再序列化用户拥有的文件，注释、顺序与无关指令都不可能被破坏。
+3. **三个平台同一种写法。** OpenSSH 在 Linux、macOS、Windows 上都会把 `~` 展开为当前用户 home，因此 `Include ~/.meshlet/ssh_config` 是一个无需引号、无需平台分支的字面量。若改成 Windows 的 `%LOCALAPPDATA%` 路径，home 含空格时（`C:\Users\First Last`）又会引入引号问题。
+
+代价是 `~/.meshlet/` 不是 XDG 规定的位置，这是**有意接受**的：该文件属于应用私有状态，XDG 对这类内容的定位是 `$XDG_STATE_HOME`（`~/.local/state`）而非 `~/.config`；且单个 `~/.meshlet/` 比一条依赖环境变量的路径更好说明、更好推理。**若将来该片段变为用户可编辑，正确做法是迁到 `~/.config/meshlet/ssh_config`**——那属于所有权变更，而不是便利性调整。
+
+Include 行与片段路径是同一份契约的两半，因此有测试（`fragment_path_and_include_line_agree`）把二者钉在一起：只改一边时 Include 会指向一个没人写入的文件，`ssh <别名>` 静默失效、任何地方都不报错。
+
 【待核】信任模型（[存档 §16.1](/zh/review/chatgpt-2026-10-13#_16-1-信任模型)）：默认不信任未加入设备、已撤销设备、未授权用户、任意 CIDR、未验证配置、
 公网管理请求、Agent 上报的任意路由/状态数据。
 

@@ -21,6 +21,7 @@ chrono = { workspace = true }
 semver = { workspace = true }
 sha2 = { workspace = true }
 hmac = { workspace = true }
+ssh2-config-rs = { workspace = true }
 data-encoding = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

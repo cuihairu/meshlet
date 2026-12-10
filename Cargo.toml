@@ -39,6 +39,10 @@ axum = "0.8"
 # being restated by hand (hand-written specs drift: the overlay spec was missing
 # 16 of the 54 shipped routes).
 utoipa = { version = "6", features = ["axum_extras", "macros"] }
+# SSH client-config parse + render. The agent renders the mesh host block it owns
+# and detects whether the user's config includes it, instead of hand-formatting
+# `Host`/`HostName` lines and hand-parsing the Include directive.
+ssh2-config-rs = "0.7"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
