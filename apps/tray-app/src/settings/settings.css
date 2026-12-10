@@ -54,6 +54,9 @@ tr.ver-outdated-row td:first-child { border-left: 3px solid #ef4444; }
 .ver-summary.warn { color: #ff8a8a; }
 .msg { margin-top: 10px; padding: 7px 10px; border-radius: 7px; background: #16382f; color: #8ee0c0; font-size: 12px; }
 .msg.err { background: #3d1f22; color: #f6a5a5; }
+/* Loading is not a failure: a pending read must not wear the error palette,
+   which read as "diagnostics failed" while it was merely collecting. */
+.msg.pending { background: #1b2735; color: #9fb0bf; }
 .peer-card { border: 1px solid #273446; border-radius: 8px; padding: 8px 10px; margin-bottom: 7px; background: #131c27; }
 .peer-header { display: flex; align-items: center; gap: 7px; font-family: Consolas, monospace; font-size: 12px; }
 .peer-dot { width: 7px; height: 7px; border-radius: 50%; }

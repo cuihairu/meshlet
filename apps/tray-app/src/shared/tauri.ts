@@ -26,6 +26,8 @@ export interface Commands {
   get_peers: { args: undefined; result: PeerSnapshot };
   get_direct_peers: { args: undefined; result: Record<string, unknown>[] };
   get_versions: { args: undefined; result: Record<string, unknown> };
+  get_channel: { args: undefined; result: string };
+  get_tunnel_backend: { args: undefined; result: string };
   get_commands: { args: undefined; result: { name: string; group: string; args?: string[]; summary: string }[] };
   get_diag: { args: undefined; result: Record<string, unknown> };
   get_autostart: { args: undefined; result: boolean };

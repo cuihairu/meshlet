@@ -203,6 +203,27 @@ fn read_versions_from_file() -> Value {
     read_versions_from(std::path::Path::new(&state_dir()))
 }
 
+/// Release channel this install belongs to (`agent.toml` `[upgrade] channel`).
+///
+/// Read from the file rather than over IPC: no current [`Request`] carries it,
+/// and the settings window must keep showing the channel even while the agent
+/// is stopped (the same reason `get_config` falls back to the file).
+#[tauri::command]
+pub(crate) fn get_channel() -> String {
+    let text = std::fs::read_to_string(meshlet_config_path()).unwrap_or_default();
+    crate::config_io::channel_from_toml(&text)
+}
+
+/// WireGuard dataplane backend in effect (`agent.toml` `dataplane.tunnel_backend`).
+///
+/// Same file-first rationale as [`get_channel`]: the value is authoritative on
+/// disk, and the panel must stay truthful while the agent is down.
+#[tauri::command]
+pub(crate) fn get_tunnel_backend() -> String {
+    let text = std::fs::read_to_string(meshlet_config_path()).unwrap_or_default();
+    crate::config_io::tunnel_backend_from_toml(&text)
+}
+
 /// The snapshot file, or an empty object when it is missing or unreadable.
 fn read_versions_from(state_dir: &std::path::Path) -> Value {
     std::fs::read_to_string(state_dir.join("versions.json"))

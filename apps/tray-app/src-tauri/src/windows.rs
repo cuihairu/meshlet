@@ -110,6 +110,16 @@ pub(crate) fn position_popup(app: &tauri::AppHandle, window: &tauri::WebviewWind
     let _ = window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
 }
 
+#[cfg(target_os = "windows")]
+fn make_borderless<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+    if let Ok(handle) = window.hwnd() {
+        borderless::install(handle.0 as _);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn make_borderless<R: tauri::Runtime>(_window: &tauri::WebviewWindow<R>) {}
+
 /// Programmatically create the popup window (hidden), then show and focus it. Auto-hide on focus
 /// loss is handled in the `run` event's `WindowEvent::Focused(false)`.
 pub(crate) fn toggle_popup_window(app: &tauri::AppHandle) {
@@ -118,6 +128,10 @@ pub(crate) fn toggle_popup_window(app: &tauri::AppHandle) {
             let _ = window.hide();
             return;
         }
+        // See the note in `borderless`: decorations(false) is a no-op here, so
+        // the non-client calculation is overridden instead. Re-installed on
+        // every reveal, because a hidden→shown cycle can recompute the frame.
+        make_borderless(&window);
         position_popup(app, &window);
         reveal_window(&window);
         mark_popup_revealed();
@@ -129,6 +143,14 @@ pub(crate) fn toggle_popup_window(app: &tauri::AppHandle) {
             .inner_size(320.0, 480.0)
             .resizable(false)
             .decorations(false)
+            // Dark even though the popup has no caption bar: WebView2 paints its
+            // default background from the *window* theme until the document's
+            // first paint commits. On a light-theme system that interim canvas is
+            // white, which showed through as the rim around the dark panel (and
+            // as a white flash on every open). The settings and exit-guard
+            // windows were pinned for the same reason; the popup was the one
+            // window that missed it.
+            .theme(Some(tauri::Theme::Dark))
             .background_color(DARK_BACKGROUND)
             .visible(false)
             .skip_taskbar(true)
@@ -140,6 +162,9 @@ pub(crate) fn toggle_popup_window(app: &tauri::AppHandle) {
         return;
     }
     if let Some(window) = app.get_webview_window("popup") {
+        // Before the first reveal: the non-client area is what shows as a light
+        // strip around the dark panel. See `borderless`.
+        make_borderless(&window);
         position_popup(app, &window);
         reveal_window(&window);
         mark_popup_revealed();
@@ -377,5 +402,65 @@ mod tests {
         assert!(app.get_webview_window("exit-guard").is_none());
         open_exit_guard_window(app.handle());
         assert!(app.get_webview_window("exit-guard").is_some());
+    }
+}
+#[cfg(target_os = "windows")]
+mod borderless {
+    //! Make a borderless window truly client-area-only.
+    //!
+    //! `decorations(false)` does not achieve this on this toolchain. Measured on
+    //! the live popup, the flag is a no-op there — `WS_CAPTION`, `WS_BORDER`,
+    //! `WS_DLGFRAME` and `WS_EX_WINDOWEDGE` all remain, and the window keeps a
+    //! 16x9 non-client area (`outer 336x489` vs `client 320x480`). Clearing
+    //! those style bits changes nothing either, because the non-client area is
+    //! computed by `WM_NCCALCSIZE`, not read from the style.
+    //!
+    //! So the calculation itself is overridden: answering `WM_NCCALCSIZE` with 0
+    //! (without touching the proposed rect) tells Windows the whole window is
+    //! client area. The 3px side/bottom frame and the caption strip disappear,
+    //! which is what removes the light strip DWM painted around the dark panel
+    //! on a light-theme system.
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER};
+
+    const WM_NCCALCSIZE: u32 = 0x0083;
+    const SUBCLASS_ID: usize = 0x4D53_484C; // "MSHL"
+
+    unsafe extern "system" fn subclass_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        _data: usize,
+    ) -> LRESULT {
+        if msg == WM_NCCALCSIZE && wparam == 1 {
+            // wparam == TRUE: `lparam` is an NCCALCSIZE_PARAMS whose first rect
+            // Windows proposes as the new client rect. Leaving it untouched and
+            // returning 0 keeps the whole window as client area.
+            return 0;
+        }
+        DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
+
+    /// Install the override and force a frame recalculation. Safe to call more
+    /// than once: `SetWindowSubclass` with the same id replaces the callback.
+    pub(super) fn install(hwnd: HWND) {
+        // SAFETY: `hwnd` is a live top-level window supplied by the caller;
+        // the subclass proc has the signature Windows expects for
+        // SUBCLASSPROC and only ever forwards to DefSubclassProc.
+        unsafe {
+            SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0);
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+            );
+        }
     }
 }

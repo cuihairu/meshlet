@@ -96,8 +96,18 @@ export function Popup() {
     }).catch(() => setPeerError(true))
       .finally(() => { peersInFlight.current = false; });
   }, []);
+  // `get_diag` takes 10-11s (six serialized shell-outs on Windows) and this
+  // popup re-runs the 30s poll plus a fresh call on every open. Without a
+  // guard the popup fires overlapping snapshots and re-renders the whole
+  // diagnostics block repeatedly. Same guard style as `peersInFlight`.
+  const diagInFlight = useRef(false);
   const refreshDiagnostics = useCallback(() => {
-    void invoke('get_diag').then(setDiagnostics).catch(() => setDiagnostics({}));
+    if (diagInFlight.current) return;
+    diagInFlight.current = true;
+    void invoke('get_diag')
+      .then(setDiagnostics)
+      .catch(() => setDiagnostics({}))
+      .finally(() => { diagInFlight.current = false; });
   }, []);
   const refreshStatus = useCallback((next: Status) => {
     setStatus(next);

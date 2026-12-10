@@ -23,6 +23,11 @@ meshlet-network = { workspace = true }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_System_Registry",
+    # SetWindowSubclass/DefSubclassProc live under UI::Shell: intercept
+    # WM_NCCALCSIZE so a borderless window really has no non-client area (the
+    # popup's white rim).
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]

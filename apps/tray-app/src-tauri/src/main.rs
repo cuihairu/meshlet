@@ -44,6 +44,8 @@ fn main() {
             commands::get_peers,
             commands::get_direct_peers,
             commands::get_versions,
+            commands::get_channel,
+            commands::get_tunnel_backend,
             commands::get_commands,
             commands::get_diag,
             commands::get_autostart,

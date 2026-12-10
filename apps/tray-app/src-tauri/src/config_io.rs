@@ -57,6 +57,99 @@ pub(crate) fn quote(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\\\""))
 }
 
+/// Release channel reported by `agent.toml` `[upgrade] channel`.
+///
+/// Defaults to `stable` when the section/key is absent, which is what the
+/// agent itself does ([`meshlet_config::UpgradeConfig`] defaults to Stable):
+/// an unconfigured machine must not be labelled `dev` just because its build
+/// string carries a commit hash.
+pub(crate) const DEFAULT_CHANNEL: &str = "stable";
+
+/// Pure: read `[upgrade] channel` out of an agent TOML document.
+///
+/// [`parse_agent_toml`] drops section headers, so a key named `channel`
+/// anywhere in the file would be picked up even if it lived under some other
+/// section. This walks the document keeping track of the current section and
+/// only returns a value for `channel` inside `[upgrade]`. Unknown values are
+/// returned verbatim so the UI can show what the file actually says instead of
+/// silently pretending it is `stable` (the agent rejects them at load time).
+pub(crate) fn parse_upgrade_channel(text: &str) -> Option<String> {
+    let mut section = String::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(header) = line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+            section = header.trim().to_string();
+            continue;
+        }
+        if section != "upgrade" {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            if key.trim() == "channel" {
+                let value = value.trim().trim_matches('"').trim();
+                if !value.is_empty() {
+                    return Some(value.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Channel to display: the configured value, or [`DEFAULT_CHANNEL`].
+pub(crate) fn channel_from_toml(text: &str) -> String {
+    parse_upgrade_channel(text).unwrap_or_else(|| DEFAULT_CHANNEL.to_string())
+}
+
+/// WireGuard dataplane backend in effect (`agent.toml` `dataplane.tunnel_backend`).
+///
+/// `service` (the default) means the external `wireguard.exe` tunnel service
+/// owns the adapter and meshlet only configures it; `nt` means meshlet embeds
+/// WireGuardNT and drives the adapter in-process; `mac-boringtun` is the macOS
+/// userspace backend. Mirrors [`meshlet_config::TunnelBackend`].
+pub(crate) const DEFAULT_TUNNEL_BACKEND: &str = "service";
+
+/// Pure: read `dataplane.tunnel_backend`, falling back to `service`.
+///
+/// Only `[dataplane]`'s own key counts — [`parse_agent_toml`] flattens all
+/// sections together, so a same-named key under another section would be a
+/// false positive. Unknown values are returned verbatim (the agent fails
+/// closed on them at load time; the UI should show the raw value rather than
+/// claim a backend that is not actually running).
+pub(crate) fn parse_tunnel_backend(text: &str) -> Option<String> {
+    let mut section = String::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(header) = line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+            section = header.trim().to_string();
+            continue;
+        }
+        if section != "dataplane" {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            if key.trim() == "tunnel_backend" {
+                let value = value.trim().trim_matches('"').trim();
+                if !value.is_empty() {
+                    return Some(value.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Backend to display: the configured value, or [`DEFAULT_TUNNEL_BACKEND`].
+pub(crate) fn tunnel_backend_from_toml(text: &str) -> String {
+    parse_tunnel_backend(text).unwrap_or_else(|| DEFAULT_TUNNEL_BACKEND.to_string())
+}
+
 /// Pure config rebuild (testable): replaces only the settings-page-managed keys
 /// (server_url/device_name/hub_endpoint/interface/enabled) and **keeps** the
 /// agent-managed ones (state_dir/bootstrap_token/private_key_file/poll_interval_secs
@@ -153,5 +246,87 @@ mod tests {
         assert!(rebuilt.contains("server_url = \"https://x\""));
         assert!(rebuilt.contains("interface = \"wg-meshlet\""));
         assert!(!rebuilt.contains("state_dir"));
+    }
+
+    #[test]
+    fn channel_defaults_to_stable_when_unconfigured() {
+        // A machine with no [upgrade] section must read as stable: the agent's
+        // own default. A dev-looking build string is not evidence of a channel.
+        assert_eq!(channel_from_toml("server_url = \"http://hub:8080\"\n"), "stable");
+        assert_eq!(channel_from_toml(""), "stable");
+        assert_eq!(channel_from_toml("[upgrade]\nindex_url = \"https://x\"\n"), "stable");
+    }
+
+    #[test]
+    fn channel_reads_the_upgrade_section() {
+        assert_eq!(channel_from_toml("[upgrade]\nchannel = \"dev\"\n"), "dev");
+        assert_eq!(channel_from_toml("[upgrade]\nchannel=\"stable\"\n"), "stable");
+        // Comments and blank lines around the key are tolerated (TOML reality).
+        assert_eq!(
+            channel_from_toml("[upgrade]\n  # release channel\n  channel = \"dev\"  \n"),
+            "dev"
+        );
+    }
+
+    /// `parse_agent_toml` flattens every section, so a `channel` key elsewhere
+    /// must not leak into the release channel: only `[upgrade]` counts.
+    #[test]
+    fn channel_ignores_the_same_key_in_another_section() {
+        let toml = "[server]\nchannel = \"dev\"\n\n[upgrade]\nindex_url = \"https://x\"\n";
+        assert_eq!(channel_from_toml(toml), "stable");
+        let toml = "[server]\nchannel = \"dev\"\n\n[upgrade]\nchannel = \"stable\"\n";
+        assert_eq!(channel_from_toml(toml), "stable");
+    }
+
+    /// An unknown value is surfaced verbatim: the agent fails closed on it, so
+    /// the UI must not pretend it is `stable`.
+    #[test]
+    fn channel_surfaces_an_unknown_value_verbatim() {
+        assert_eq!(channel_from_toml("[upgrade]\nchannel = \"nightly\"\n"), "nightly");
+    }
+
+    #[test]
+    fn tunnel_backend_defaults_to_service_when_unconfigured() {
+        assert_eq!(tunnel_backend_from_toml(""), "service");
+        assert_eq!(
+            tunnel_backend_from_toml("[dataplane]\nenabled = true\ninterface = \"wg-meshlet\"\n"),
+            "service"
+        );
+    }
+
+    #[test]
+    fn tunnel_backend_reads_the_dataplane_section() {
+        assert_eq!(
+            tunnel_backend_from_toml("[dataplane]\ntunnel_backend = \"nt\"\n"),
+            "nt"
+        );
+        assert_eq!(
+            tunnel_backend_from_toml("[dataplane]\ntunnel_backend=\"service\"\n"),
+            "service"
+        );
+    }
+
+    #[test]
+    fn tunnel_backend_ignores_the_same_key_in_another_section() {
+        let toml = "[other]\ntunnel_backend = \"nt\"\n\n[dataplane]\nenabled = true\n";
+        assert_eq!(tunnel_backend_from_toml(toml), "service");
+    }
+
+    /// The deployed config for this machine: external tunnel service, no
+    /// [upgrade] section. Pins what the panel is expected to show today.
+    #[test]
+    fn the_shipped_config_reads_as_service_and_stable() {
+        let toml = "server_url = \"http://106.14.216.177:8080\"\n\
+                    device_name = \"cuihaitao\"\n\
+                    \n\
+                    [dataplane]\n\
+                    enabled = true\n\
+                    interface = \"wg-meshlet\"\n\
+                    poll_interval_secs = 30\n\
+                    \n\
+                    [dataplane.egress]\n\
+                    active_backup = [\"WLAN 7\"]\n";
+        assert_eq!(channel_from_toml(toml), "stable");
+        assert_eq!(tunnel_backend_from_toml(toml), "service");
     }
 }

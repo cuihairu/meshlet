@@ -1,9 +1,22 @@
 :root { --page-bg: #101821; }
 body {
   font-family: "Segoe UI", "PingFang SC", system-ui, sans-serif;
-  color: #e6edf3; font-size: 13px; border: 1px solid #273446;
-  border-radius: 12px; overflow: hidden;
+  color: #e6edf3; font-size: 13px;
+  /* No border / border-radius: the window is a plain rectangle, so a radius
+     would only crop the painted panel and leave the corners uncovered. */
+  overflow: hidden;
+  /* Fill the viewport and paint it, so the footer sits on the bottom edge
+     instead of leaving a bare strip under the content. Note this does NOT
+     address the stray border around the window: that was the native
+     non-client area, removed in Rust by the `WM_NCCALCSIZE` override
+     (`windows::borderless`) — CSS cannot reach it. */
+  height: 100vh; margin: 0; background: var(--page-bg);
+  display: flex; flex-direction: column; box-sizing: border-box;
 }
+/* The content column owns the leftover height, so the footer sits on the bottom
+   edge instead of leaving an unpainted band beneath it. */
+#root { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.bd { flex: 1; overflow-y: auto; }
 .brandline { display: flex; align-items: center; gap: 8px; padding: 12px 14px 8px; background: #16212e; }
 .brandline strong { font-size: 14px; font-weight: 600; letter-spacing: .01em; }
 .source { margin-left: auto; font-size: 11px; color: #9fb0bf; border: 1px solid #33445a; border-radius: 10px; padding: 2px 8px; }
