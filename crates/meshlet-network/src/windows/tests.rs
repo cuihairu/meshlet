@@ -1,8 +1,8 @@
 use super::backend::WindowsNetworkBackend;
 use super::parsing::{
     is_windows_lan_interface, mask_to_prefix, parse_ip_enable_router, parse_lan_ip_json,
-    parse_netsh_interface_ipv4_address, parse_ping_rtt_ms_windows, parse_route_print_default_routes,
-    parse_wg_dump_diag_line_windows,
+    parse_netsh_interface_ipv4_address, parse_ping_rtt_ms_windows,
+    parse_route_print_default_routes, parse_wg_dump_diag_line_windows,
 };
 use std::net::Ipv4Addr;
 

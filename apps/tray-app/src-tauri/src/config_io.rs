@@ -80,7 +80,10 @@ pub(crate) fn parse_upgrade_channel(text: &str) -> Option<String> {
         if line.is_empty() {
             continue;
         }
-        if let Some(header) = line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+        if let Some(header) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
             section = header.trim().to_string();
             continue;
         }
@@ -126,7 +129,10 @@ pub(crate) fn parse_tunnel_backend(text: &str) -> Option<String> {
         if line.is_empty() {
             continue;
         }
-        if let Some(header) = line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+        if let Some(header) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
             section = header.trim().to_string();
             continue;
         }
@@ -252,15 +258,24 @@ mod tests {
     fn channel_defaults_to_stable_when_unconfigured() {
         // A machine with no [upgrade] section must read as stable: the agent's
         // own default. A dev-looking build string is not evidence of a channel.
-        assert_eq!(channel_from_toml("server_url = \"http://hub:8080\"\n"), "stable");
+        assert_eq!(
+            channel_from_toml("server_url = \"http://hub:8080\"\n"),
+            "stable"
+        );
         assert_eq!(channel_from_toml(""), "stable");
-        assert_eq!(channel_from_toml("[upgrade]\nindex_url = \"https://x\"\n"), "stable");
+        assert_eq!(
+            channel_from_toml("[upgrade]\nindex_url = \"https://x\"\n"),
+            "stable"
+        );
     }
 
     #[test]
     fn channel_reads_the_upgrade_section() {
         assert_eq!(channel_from_toml("[upgrade]\nchannel = \"dev\"\n"), "dev");
-        assert_eq!(channel_from_toml("[upgrade]\nchannel=\"stable\"\n"), "stable");
+        assert_eq!(
+            channel_from_toml("[upgrade]\nchannel=\"stable\"\n"),
+            "stable"
+        );
         // Comments and blank lines around the key are tolerated (TOML reality).
         assert_eq!(
             channel_from_toml("[upgrade]\n  # release channel\n  channel = \"dev\"  \n"),
@@ -282,7 +297,10 @@ mod tests {
     /// the UI must not pretend it is `stable`.
     #[test]
     fn channel_surfaces_an_unknown_value_verbatim() {
-        assert_eq!(channel_from_toml("[upgrade]\nchannel = \"nightly\"\n"), "nightly");
+        assert_eq!(
+            channel_from_toml("[upgrade]\nchannel = \"nightly\"\n"),
+            "nightly"
+        );
     }
 
     #[test]

@@ -23,10 +23,7 @@ mod tests {
         // (Rust struct, every field it serializes)
         let contract: &[(&str, &[&str])] = &[
             ("StatusReport", &["state", "tooltip", "tier", "source"]),
-            (
-                "ConfigView",
-                &["server_url", "device_name", "hub_endpoint"],
-            ),
+            ("ConfigView", &["server_url", "device_name", "hub_endpoint"]),
             (
                 "PeerRow",
                 &[
@@ -67,7 +64,10 @@ mod tests {
                     "peers",
                 ],
             ),
-            ("NodeVersion", &["device_id", "name", "agent_version", "outdated"]),
+            (
+                "NodeVersion",
+                &["device_id", "name", "agent_version", "outdated"],
+            ),
             ("CommandEntry", &["name", "group", "summary", "args"]),
             (
                 "InterfaceDiagnostic",
@@ -94,7 +94,14 @@ mod tests {
             ),
             (
                 "NetworkDiagnostics",
-                &["collected_at", "route_table", "interfaces", "wg", "link", "netcheck"],
+                &[
+                    "collected_at",
+                    "route_table",
+                    "interfaces",
+                    "wg",
+                    "link",
+                    "netcheck",
+                ],
             ),
             (
                 "LinkDiagnostics",

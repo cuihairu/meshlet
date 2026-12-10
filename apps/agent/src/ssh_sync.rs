@@ -67,7 +67,7 @@ pub enum IncludeState {
     Present,
     /// This agent appended the Include line (original file backed up).
     Managed,
-/// Include management off / append failed: the Include line must be added manually.
+    /// Include management off / append failed: the Include line must be added manually.
     ManualRequired,
 }
 
@@ -708,7 +708,10 @@ mod tests {
             "unexpected block:\n{text}"
         );
         // A host without a dispatched user must not inherit the previous block's.
-        assert!(!text.contains("Port 2222\n    User root"), "user leaked:\n{text}");
+        assert!(
+            !text.contains("Port 2222\n    User root"),
+            "user leaked:\n{text}"
+        );
     }
 
     /// The fragment path and the Include line must agree.
@@ -1029,7 +1032,11 @@ mod tests {
         let home = tempdir("detect");
         std::fs::create_dir_all(home.join(".ssh")).unwrap();
         let config = ssh_config_path(&home);
-        std::fs::write(&config, "Include other.conf\nInclude ~/.meshlet/ssh_config\n").unwrap();
+        std::fs::write(
+            &config,
+            "Include other.conf\nInclude ~/.meshlet/ssh_config\n",
+        )
+        .unwrap();
         assert!(config_includes_fragment(&config));
         std::fs::write(
             &config,

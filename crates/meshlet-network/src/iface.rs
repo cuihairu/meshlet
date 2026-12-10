@@ -61,10 +61,7 @@ fn map_interfaces(interfaces: Vec<netdev::Interface>) -> Vec<InterfaceDiagnostic
                 mtu_source: Some("netdev (native OS API)".into()),
                 // The hardware model — the only way to tell `WLAN` (USB
                 // 802.11AX) from `WLAN 7` (Intel BE200 PCIe) apart.
-                description: iface
-                    .description
-                    .clone()
-                    .filter(|d| !d.trim().is_empty()),
+                description: iface.description.clone().filter(|d| !d.trim().is_empty()),
             }
         })
         .collect()

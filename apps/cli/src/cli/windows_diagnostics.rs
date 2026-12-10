@@ -46,7 +46,10 @@ pub(crate) fn cmd_agent_diag(show_peers: bool) {
     if network.interfaces.is_empty() {
         println!("(not collected)");
     } else {
-        println!("{:<16} {:<6} {:>5}  {:<18} HARDWARE", "NAME", "STATE", "MTU", "IPV4");
+        println!(
+            "{:<16} {:<6} {:>5}  {:<18} HARDWARE",
+            "NAME", "STATE", "MTU", "IPV4"
+        );
         for interface_info in &network.interfaces {
             let ipv4 = match (&interface_info.ipv4, interface_info.prefix) {
                 (ip, Some(prefix)) if !ip.is_empty() => format!("{ip}/{prefix}"),
