@@ -33,6 +33,12 @@ serde_json = "1"
 semver = "1"
 toml = "0.8"
 axum = "0.8"
+# OpenAPI generation from the Rust types themselves. `axum_extras` makes
+# #[utoipa::path] understand axum's Path/Query/Json extractors, so the documented
+# request body and parameters are derived from the handler signature instead of
+# being restated by hand (hand-written specs drift: the overlay spec was missing
+# 16 of the 54 shipped routes).
+utoipa = { version = "6", features = ["axum_extras", "macros"] }
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }

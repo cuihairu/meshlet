@@ -23,6 +23,7 @@ pub mod device_plan;
 pub mod diagnostics;
 pub use meshlet_operations::instance_lock;
 pub mod metrics;
+pub mod openapi;
 pub mod persist;
 pub mod presence_watch;
 pub mod publish;
@@ -45,7 +46,7 @@ use axum::Router;
 use serde::Serialize;
 
 /// Response of `GET /api/v1/system/status` (contract: docs/architecture/api-contract.md).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct SystemStatus {
     pub status: String,
     pub version: String,
@@ -53,7 +54,7 @@ pub struct SystemStatus {
 
 /// Public update descriptor. Artifact URL and digest are release-provided;
 /// no device credential is required to read this descriptor.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct UpdateManifest {
     pub version: String,
     pub url: String,
@@ -97,6 +98,9 @@ pub fn router(state: SharedAppState) -> Router {
         .route("/api/v1/system/status", get(status_handler))
         .route("/api/v1/update-manifest", get(update_manifest_handler))
         .route("/api/v1/release-index", get(release_index_handler))
+        // The spec is generated from the annotated types, so it cannot describe
+        // an endpoint that does not exist nor omit one that does.
+        .route("/api/v1/openapi.json", get(openapi_handler))
         .route("/api/v1/enroll", post(enroll_handler))
         .route(
             "/api/v1/device-registrations",

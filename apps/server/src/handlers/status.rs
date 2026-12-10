@@ -5,10 +5,47 @@ use crate::{system_status, update_manifest, SystemStatus, UpdateManifest};
 use axum::extract::State;
 use axum::Json;
 
+/// `GET /api/v1/openapi.json` — the specification generated from the annotated
+/// handlers and types.
+///
+/// Served rather than only committed so a client can fetch the contract the
+/// running build actually implements; the committed copy
+/// (`docs/public/api/openapi.json`) is regenerated from this and compared in CI.
+#[utoipa::path(
+    get,
+    path = "/api/v1/openapi.json",
+    tag = "system",
+    responses(
+        (status = 200, description = "OpenAPI 3.1 specification (JSON)")
+    )
+)]
+pub(crate) async fn openapi_handler() -> Json<serde_json::Value> {
+    Json(
+        serde_json::to_value(crate::openapi::document())
+            .expect("the generated OpenAPI document is always serializable"),
+    )
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/system/status",
+    tag = "system",
+    responses(
+        (status = 200, description = "Control-plane build and health", body = SystemStatus)
+    )
+)]
 pub(crate) async fn status_handler() -> Json<SystemStatus> {
     Json(system_status())
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/update-manifest",
+    tag = "system",
+    responses(
+        (status = 200, description = "Public update descriptor", body = UpdateManifest)
+    )
+)]
 pub(crate) async fn update_manifest_handler() -> Json<UpdateManifest> {
     Json(update_manifest(
         "https://releases.meshlet.dev/meshlet-agent",
@@ -22,6 +59,14 @@ pub(crate) async fn update_manifest_handler() -> Json<UpdateManifest> {
 /// one document legitimately carries both channels). Built through
 /// `ChannelRelease`/`ReleaseChannel` rather than a hand-rolled struct so the wire
 /// contract cannot drift from the checker.
+#[utoipa::path(
+    get,
+    path = "/api/v1/release-index",
+    tag = "system",
+    responses(
+        (status = 200, description = "Channel release index served by the hub", body = meshlet_updater::ReleaseIndex)
+    )
+)]
 pub(crate) async fn release_index_handler(
     State(state): State<crate::auth::SharedAppState>,
 ) -> Json<meshlet_updater::ReleaseIndex> {

@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 /// The channel a node subscribes to. `Stable` is the default: mesh nodes are
 /// infrastructure and must not roll dev builds without an explicit opt-in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ReleaseChannel {
     Stable,
@@ -43,7 +43,7 @@ impl ReleaseChannel {
 }
 
 /// One entry of the remote release index, tagged with its channel.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ChannelRelease {
     pub channel: ReleaseChannel,
     /// semver string ("1.2.3", prereleases allowed); unparseable entries are
@@ -55,7 +55,7 @@ pub struct ChannelRelease {
 
 /// The remote release index document (`{"releases": [...]}`). One document
 /// carries both channels; isolation happens at decision time.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, utoipa::ToSchema)]
 pub struct ReleaseIndex {
     #[serde(default)]
     pub releases: Vec<ChannelRelease>,

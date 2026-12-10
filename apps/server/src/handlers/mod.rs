@@ -10,7 +10,7 @@ mod invites;
 mod networks;
 mod registrations;
 mod routes;
-mod status;
+pub(crate) mod status;
 
 pub(crate) use bootstrap_tokens::*;
 pub(crate) use devices::*;

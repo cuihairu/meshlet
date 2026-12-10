@@ -11,3 +11,8 @@ semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+# The release index is served over the public API, so its schema is part of the
+# contract other services read. It is defined here (one definition, shared by the
+# server that serves it and the agent that parses it), so the schema annotation
+# belongs here too.
+utoipa = { workspace = true }
