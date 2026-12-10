@@ -270,6 +270,7 @@ mod forwarding_tests {
                 state: "up".into(),
                 mtu: Some(1420),
                 mtu_source: None,
+                description: Some("Hyper-V Virtual Ethernet Adapter".into()),
             }],
             wg: vec![meshlet_network::WgPeerDiagnostic {
                 public_key: "pk-hub".into(),

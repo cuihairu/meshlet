@@ -1,0 +1,30 @@
+fix(network): give InterfaceDiagnostic its description at both construction sites
+
+CI's `cargo clippy --workspace --all-targets` failed on `meshlet-operations`:
+
+    error[E0063]: missing field `description` in initializer of
+                  `meshlet_network::InterfaceDiagnostic`
+
+`description` was added when the interface table gained a hardware column (the
+field that distinguishes the USB adapter from the PCIe radio — the alias alone
+reports `WLAN` / `WLAN 7` and says nothing about which is which). Two literal
+constructions were missed:
+
+- `meshlet-operations/src/tests.rs` — a test fixture. Caught on Windows because
+  it compiles everywhere.
+- `meshlet-netdriver/src/linux/operations.rs` — the Linux collector. This one
+  cannot be caught on a Windows host at all: it is behind `cfg(target_os =
+  "linux")`, so Windows clippy never parses it while the Linux CI leg does.
+  Linux does not expose a driver description through the sources that collector
+  reads, so it stays `None` rather than repeating the interface name.
+
+Windows clippy is clean again. I could not compile the Linux leg locally (only
+`x86_64-pc-windows-gnu` is installed), so I audited the whole workspace for
+literal constructions of every struct added in this series and confirmed no
+other site is missing a required field; the Linux leg's own compile is left to
+CI.
+
+Note: `cargo test --workspace` also fails locally on
+`meshlet-network --test windows_cleanup_e2e`, which shells out to `netsh` and
+requires an elevated shell. That is an environment limit, not a regression —
+GitHub's windows-latest runner is elevated, and the test carries no `#[ignore]`.

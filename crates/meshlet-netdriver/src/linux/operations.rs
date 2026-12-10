@@ -251,6 +251,10 @@ impl LinuxNetworkBackend {
                     state,
                     mtu,
                     mtu_source: Some("ip link".into()),
+                    // Linux does not expose a driver description through the
+                    // sources this collector reads; the field stays `None`
+                    // rather than being filled with the interface name.
+                    description: None,
                 });
             }
         }
