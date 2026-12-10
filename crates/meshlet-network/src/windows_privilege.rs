@@ -30,8 +30,20 @@ impl Drop for EnabledPrivilege {
 /// the ordinary outcome for an unelevated process, and the caller must report it
 /// rather than proceed as though the repair worked.
 pub fn enable(name: &OsStr) -> Result<EnabledPrivilege, String> {
-    use std::os::windows::ffi::OsStrExt;
-    let wide: Vec<u16> = name.encode_wide().chain(std::iter::once(0)).collect();
+    #[cfg(windows)]
+    let wide = {
+        use std::os::windows::ffi::OsStrExt;
+        name.encode_wide()
+            .chain(std::iter::once(0))
+            .collect::<Vec<u16>>()
+    };
+    // Nothing is enabled off Windows; skip the NUL-terminated copy the Win32
+    // call would need and let the shared error report the refusal.
+    #[cfg(not(windows))]
+    let wide: Vec<u16> = {
+        let _ = name;
+        Vec::new()
+    };
     set_enabled(&wide, true)?;
     Ok(EnabledPrivilege { name: wide })
 }

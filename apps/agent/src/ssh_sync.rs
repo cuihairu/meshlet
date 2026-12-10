@@ -286,6 +286,23 @@ fn ensure_include(config: &Path, home: &Path) -> (IncludeState, Option<String>) 
         None => format!("{INCLUDE_LINE}\n"),
     };
     let Some(text) = existing.as_deref() else {
+        // New file: a fresh home need not have `.ssh` yet (the agent also serves target homes it never logged
+        // into), so create it 0700 and pin its owner exactly like the fragment directory.
+        if let Some(dir) = config.parent() {
+            let created = !dir.exists();
+            if let Err(e) = std::fs::create_dir_all(dir) {
+                return (
+                    IncludeState::ManualRequired,
+                    Some(format!("create {}: {e}", dir.display())),
+                );
+            }
+            if created {
+                let _ = set_mode(dir, 0o700);
+                if let Err(e) = pin_owner_to_home(dir, home) {
+                    return (IncludeState::ManualRequired, Some(e));
+                }
+            }
+        }
         // New file: write it first (nothing written yet at this point — pin 0600 before writing content, avoiding a bare-permission window).
         if let Err(e) = std::fs::write(config, &new_text) {
             return (
@@ -1141,6 +1158,10 @@ mod tests {
             let config_meta = std::fs::metadata(ssh_config_path(h)).unwrap();
             assert_eq!(config_meta.mode() & 0o777, 0o600);
             assert_eq!(config_meta.uid(), std::fs::metadata(h).unwrap().uid());
+            // A fresh home has no `.ssh`: it is created 0700 and owned by the home's owner too.
+            let ssh_dir = std::fs::metadata(h.join(".ssh")).unwrap();
+            assert_eq!(ssh_dir.mode() & 0o777, 0o700);
+            assert_eq!(ssh_dir.uid(), std::fs::metadata(h).unwrap().uid());
         }
         // The status file lists the full set per home; the top level mirrors the first home.
         assert_eq!(status.homes.len(), 2);
