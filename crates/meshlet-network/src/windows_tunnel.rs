@@ -150,9 +150,10 @@ pub fn program_data_root() -> std::path::PathBuf {
 /// machine: an agent running as SYSTEM only happened to work when it wrote
 /// to SystemTemp). ProgramData is machine-wide and the service can always
 /// read it; the read surface for the private key is tightened by
-/// [`restrict_acl_args`] (strip inheritance, keeping only
+/// [`restrict_file_acl_args`] (strip inheritance, keeping only
 /// SYSTEM/Administrators/CREATOR OWNER), so there is no longer a reliance on
-/// the incidental ACL of a temp directory.
+/// the incidental ACL of a temp directory. The directory itself stays readable
+/// ([`restrict_dir_acl_args`]) so a broken ACL remains diagnosable and repairable.
 pub fn tunnel_conf_dir() -> std::path::PathBuf {
     program_data_root().join("meshlet")
 }
@@ -169,31 +170,119 @@ pub fn tunnel_conf_path(tunnel_name: &str) -> std::path::PathBuf {
     tunnel_conf_path_under(&program_data_root(), tunnel_name)
 }
 
-/// `icacls` arguments that tighten the ACL of the conf path (plan layer,
-/// unit-tested across platforms; execution in [exec]).
+/// `icacls` arguments that lock a *file* down to SYSTEM, Administrators and its
+/// creator (plan layer, unit-tested across platforms; execution in [exec]).
 ///
-/// The conf holds the private key (ADR-010), while ProgramData's default
-/// inherited ACL is readable by local Users — **never widen the read
-/// surface silently**. Argument semantics: `/inheritance:r` strips
-/// inheritance, and `/grant:r` leaves full control for exactly three SIDs —
-/// SYSTEM (`S-1-5-18`, the tunnel service itself), Administrators
-/// (`S-1-5-32-544`, the read surface for running `wireguard.exe` elevated),
-/// and CREATOR OWNER (`S-1-3-0`, whoever creates the file can rewrite it —
-/// so the agent can idempotently re-apply even when it runs as a different
-/// user). SIDs are passed as `*S-1-…` to avoid localized name resolution.
+/// The conf holds the private key (ADR-010), and ProgramData's default inherited
+/// ACL is readable by local Users, so the file itself is what has to be
+/// restricted:
 ///
-/// Regular users (non-SYSTEM/non-admin) are now **unable to read it** —
-/// diagnostics can run an explicit `icacls <path>` or go through the R-DIAG
-/// channel instead of trading away a read grant for troubleshooting
-/// convenience.
-pub fn restrict_acl_args(path: &std::path::Path, inheritable: bool) -> Vec<String> {
-    let inherit = if inheritable { "(OI)(CI)" } else { "" };
+/// - `S-1-5-18` SYSTEM — the tunnel service that reads it;
+/// - `S-1-5-32-544` Administrators — running `wireguard.exe` elevated;
+/// - `S-1-3-0` CREATOR OWNER — lets the agent rewrite a conf it created, even if
+///   the service account changes.
+///
+/// SIDs are passed as `*S-1-…` so a localized Windows cannot fail to resolve the
+/// names. Regular users cannot read this file.
+pub fn restrict_file_acl_args(path: &std::path::Path) -> Vec<String> {
     let mut args = vec![path.display().to_string(), "/inheritance:r".into()];
     args.push("/grant:r".into());
     for sid in ["*S-1-5-18", "*S-1-5-32-544", "*S-1-3-0"] {
-        args.push(format!("{sid}:{inherit}F"));
+        args.push(format!("{sid}:F"));
     }
     args
+}
+
+/// `icacls` arguments for the conf *directory*: readable and listable by local
+/// users, writable only by SYSTEM and Administrators.
+///
+/// Deliberately **not** locked down the way the conf file is. ZeroTier's
+/// `C:\ProgramData\ZeroTier\One` shows why: its directory keeps the ordinary
+/// inherited `Everyone:(RX)` and only `identity.secret` is restricted. A locked
+/// directory buys almost nothing — the conf filename is fixed and public — while
+/// costing a great deal: `icacls` itself needs `WRITE_DAC` to change an ACL, so a
+/// directory whose DACL denies everyone cannot be inspected *or* repaired, and
+/// every reconcile round then fails with `exit 5` forever. That is exactly what
+/// happened in the field.
+///
+/// So: local users may enumerate the directory (safe — the private key file inside
+/// is unreadable), and only SYSTEM/Administrators may create or delete entries.
+/// `Everyone` is granted `RX`, never `W`.
+pub fn restrict_dir_acl_args(path: &std::path::Path) -> Vec<String> {
+    // `/grant:r` replaces any ACE for the same SID, which makes re-running this
+    // idempotent. Inheritance from ProgramData is left in place on purpose.
+    let mut args = vec![path.display().to_string(), "/grant:r".into()];
+    args.push("*S-1-5-18:(OI)(CI)F".into());
+    args.push("*S-1-5-32-544:(OI)(CI)F".into());
+    // S-1-1-0 Everyone: read + execute only, never write.
+    args.push("*S-1-1-0:(OI)(CI)RX".into());
+    args
+}
+
+/// Whether an `icacls` failure means the DACL itself is unreadable.
+///
+/// This is the one failure that cannot be fixed by retrying: tightening an ACL
+/// requires `WRITE_DAC`, and a DACL that grants nobody denies `READ_CONTROL` too —
+/// so every later attempt, `icacls` included, fails the same way. The wording is
+/// matched because the underlying code is a localized Win32 message
+/// (`exit 5` = `ERROR_ACCESS_DENIED`); the exit code alone is checked first
+/// because that is language-independent.
+pub fn is_dacl_locked(exit_code: Option<i32>, text: &str) -> bool {
+    if exit_code == Some(5) {
+        return true;
+    }
+    let lowered = text.to_lowercase();
+    lowered.contains("access is denied") || lowered.contains("拒绝访问")
+}
+
+/// Make a locked directory reachable again by taking ownership of it.
+///
+/// `icacls` cannot fix a DACL that denies everyone: it opens the object for
+/// `WRITE_DAC`, which that same DACL denies. Ownership is the way in — a caller
+/// holding `SeRestorePrivilege` may claim an object regardless of its DACL, and
+/// deliberately so: an administrator must always be able to recover data. Once
+/// this process owns the directory it may write the DACL, so the caller re-runs
+/// `icacls` with [`restrict_dir_acl_args`] and the result is identical to a
+/// directory that was never broken.
+///
+/// A hand-built DACL is deliberately not used here: it would be a second
+/// description of the same policy, free to drift from `restrict_dir_acl_args`.
+///
+/// Returns `Ok(true)` when ownership was taken, `Ok(false)` when the directory was
+/// already readable, and `Err` when it could not be recovered (an unelevated
+/// caller, for example) — the caller then reports the original failure rather than
+/// pretending it succeeded.
+#[cfg(windows)]
+pub fn repair_locked_dacl(path: &std::path::Path) -> Result<bool, NetworkError> {
+    // A readable DACL needs no repair; this also keeps the happy path free of
+    // privilege juggling.
+    if std::fs::read_dir(path).is_ok() {
+        return Ok(false);
+    }
+    let restore = crate::windows_privilege::enable(std::ffi::OsStr::new("SeRestorePrivilege"))
+        .map_err(|error| {
+            NetworkError::ApplyRejected(format!(
+                "cannot repair the ACL of {}: {error}",
+                path.display()
+            ))
+        })?;
+    let _restore = restore;
+    let take_owner =
+        crate::windows_privilege::enable(std::ffi::OsStr::new("SeTakeOwnershipPrivilege"))
+            .map_err(|error| {
+                NetworkError::ApplyRejected(format!(
+                    "cannot take ownership of {}: {error}",
+                    path.display()
+                ))
+            })?;
+    let _take_owner = take_owner;
+    crate::windows_acl::take_ownership(path).map_err(|error| {
+        NetworkError::ApplyRejected(format!(
+            "cannot take ownership of {}: {error}",
+            path.display()
+        ))
+    })?;
+    Ok(true)
 }
 
 /// Install policy (BUG fix: an existing tunnel must be reconfigured; a
@@ -556,15 +645,49 @@ pub mod exec {
         )))
     }
 
-    /// Create (or reuse) the conf directory and tighten its ACL
-    /// ([`super::restrict_acl_args`], inheritable by children). Call this
-    /// before writing the conf: a new conf file inherits the tightened ACL
-    /// from the moment of creation.
+    /// Exit code recorded in an `icacls` failure produced by [`run_icacls`].
+    ///
+    /// The code is read back out of the message because `NetworkError` is a plain
+    /// string-carrying enum shared across platforms. Matching the `(exit N)` marker
+    /// that `run_icacls` writes keeps this in one place instead of scattering the
+    /// parse across call sites.
+    pub(super) fn icacls_exit_code(error: &NetworkError) -> Option<i32> {
+        let text = error.to_string();
+        let start = text.rfind("(exit ")? + "(exit ".len();
+        let rest = &text[start..];
+        let end = rest.find(')')?;
+        rest[..end].trim().parse().ok()
+    }
+
+    /// Create (or reuse) the conf directory and give it its ACL
+    /// ([`super::restrict_dir_acl_args`]): SYSTEM/Administrators may write, local
+    /// users may list and inspect.
+    ///
+    /// The directory is intentionally **not** locked down — see
+    /// [`super::restrict_dir_acl_args`] for why. What must be closed is the conf
+    /// file, and [`Self::ensure_conf_file_acl`] does that immediately after the
+    /// write; a file created here inherits the directory's read grant for a moment,
+    /// which is why the file is tightened before anything else touches it.
     pub fn ensure_conf_dir_acl(dir: &Path) -> Result<(), NetworkError> {
         std::fs::create_dir_all(dir).map_err(|error| {
             NetworkError::Io(format!("create conf dir {}: {error}", dir.display()))
         })?;
-        run_icacls(&super::restrict_acl_args(dir, true))
+        match run_icacls(&super::restrict_dir_acl_args(dir)) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                // A DACL that denies everyone cannot be tightened by `icacls` — it
+                // needs WRITE_DAC, which the broken DACL also denies. Without this
+                // recovery the directory stays locked and every reconcile round
+                // fails with the same `exit 5`, which is what happened in the field.
+                if !super::is_dacl_locked(icacls_exit_code(&error), &error.to_string()) {
+                    return Err(error);
+                }
+                super::repair_locked_dacl(dir)?;
+                // Re-apply the canonical shape so a repaired directory is
+                // indistinguishable from one that was tightened normally.
+                run_icacls(&super::restrict_dir_acl_args(dir))
+            }
+        }
     }
 
     /// Tighten the ACL of an already-written conf file (a safety net for
@@ -573,7 +696,7 @@ pub mod exec {
     /// tightening guarantees this conf in the field cannot be read
     /// inadvertently).
     pub fn ensure_conf_file_acl(path: &Path) -> Result<(), NetworkError> {
-        run_icacls(&super::restrict_acl_args(path, false))
+        run_icacls(&super::restrict_file_acl_args(path))
     }
 
     /// Execute one controlled `wireguard.exe` command: success / idempotent
@@ -883,34 +1006,70 @@ mod tests {
     }
 
     /// ACL tightening arguments: strip inheritance plus full control for
-    /// three SIDs (SYSTEM / Administrators / CREATOR OWNER, passed as SIDs to
-    /// avoid localized resolution); directories carry the (OI)(CI)
-    /// inheritance flags, files do not. A wide ACL (ProgramData is
-    /// readable by Users by default) must be explicitly closed off.
+    /// The conf file is the secret: inheritance stripped, exactly three SIDs, no
+    /// (OI)(CI) flags because a file has no children.
     #[test]
-    fn restrict_acl_args_strip_inheritance_and_grant_three_sids() {
-        let dir = restrict_acl_args(Path::new(r"C:\ProgramData\meshlet"), true);
-        assert_eq!(
-            dir,
-            vec![
-                r"C:\ProgramData\meshlet".to_string(),
-                "/inheritance:r".to_string(),
-                "/grant:r".to_string(),
-                "*S-1-5-18:(OI)(CI)F".to_string(),
-                "*S-1-5-32-544:(OI)(CI)F".to_string(),
-                "*S-1-3-0:(OI)(CI)F".to_string(),
-            ]
-        );
-        let file = restrict_acl_args(Path::new(r"C:\ProgramData\meshlet\meshlet.conf"), false);
-        assert_eq!(file[1], "/inheritance:r");
+    fn the_conf_file_is_restricted_to_three_sids() {
+        let file = restrict_file_acl_args(Path::new(r"C:\ProgramData\meshlet\meshlet.conf"));
+        assert_eq!(file[0], r"C:\ProgramData\meshlet\meshlet.conf");
+        assert_eq!(file[1], "/inheritance:r", "inherited ACEs must go");
+        assert_eq!(file[2], "/grant:r");
         assert_eq!(
             &file[3..],
             &[
                 "*S-1-5-18:F".to_string(),
                 "*S-1-5-32-544:F".to_string(),
                 "*S-1-3-0:F".to_string(),
-            ]
+            ],
+            "SYSTEM, Administrators and the creator get full control"
         );
+        assert!(
+            !file.iter().any(|arg| arg.contains("S-1-1-0")),
+            "Everyone must never be granted access to the private key: {file:?}"
+        );
+    }
+
+    /// The directory stays readable and listable, and keeps its inheritance.
+    ///
+    /// This is the deliberate difference from the file: a fully locked directory
+    /// blocks `icacls` itself, so a damaged ACL can neither be inspected nor
+    /// repaired and every reconcile round fails forever (observed in the field).
+    /// The secret is the file, not the listing.
+    #[test]
+    fn the_conf_directory_stays_readable_but_not_writable() {
+        let dir = restrict_dir_acl_args(Path::new(r"C:\ProgramData\meshlet"));
+        assert_eq!(dir[0], r"C:\ProgramData\meshlet");
+        assert_eq!(dir[1], "/grant:r");
+        assert!(
+            !dir.iter().any(|arg| arg == "/inheritance:r"),
+            "inheritance must be kept so the machine's normal read surface remains"
+        );
+        assert!(
+            dir.contains(&"*S-1-1-0:(OI)(CI)RX".to_string()),
+            "local users may list and traverse the directory: {dir:?}"
+        );
+        assert!(
+            !dir.iter()
+                .any(|arg| arg.contains("S-1-1-0") && arg.ends_with('W')),
+            "local users must not be able to write: {dir:?}"
+        );
+        assert!(dir.contains(&"*S-1-5-18:(OI)(CI)F".to_string()));
+        assert!(dir.contains(&"*S-1-5-32-544:(OI)(CI)F".to_string()));
+    }
+
+    /// Only the access-denied failure is treated as a locked DACL; a different
+    /// failure must be reported as-is instead of triggering a privilege-raising
+    /// repair path.
+    #[test]
+    fn only_access_denied_counts_as_a_locked_dacl() {
+        assert!(is_dacl_locked(Some(5), ""));
+        assert!(is_dacl_locked(None, "Access is denied."));
+        assert!(is_dacl_locked(None, "拒绝访问。"));
+        assert!(!is_dacl_locked(
+            Some(2),
+            "The system cannot find the file specified."
+        ));
+        assert!(!is_dacl_locked(Some(87), "Invalid parameter"));
     }
 
     /// wireguard.exe resolution chain: explicit override > environment

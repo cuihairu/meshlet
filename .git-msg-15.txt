@@ -1,0 +1,50 @@
+fix(network): keep the conf directory inspectable, and recover a DACL that denies everyone
+
+The agent was failing every reconcile round on this host:
+
+    ERROR reconcile: kernel apply FAILED error=apply rejected:
+      icacls C:\ProgramData\meshlet failed (exit 5): 拒绝访问
+
+and it never recovered. Two design mistakes produced that, and the fix for each is
+the same distinction ZeroTier draws — which I checked on this machine rather than
+assuming:
+
+    C:\ProgramData\ZeroTier\One                SYSTEM:F Administrators:M Everyone:RX
+    C:\ProgramData\ZeroTier\One\identity.secret  everyone denied
+
+Its directory keeps the ordinary inherited read surface and only the secret file is
+restricted. Ours locked the directory itself, which bought almost nothing — the
+conf filename is fixed and public — at a cost that turned out to be fatal.
+
+**1. A locked directory cannot be repaired.** Changing a DACL needs `WRITE_DAC`,
+and a DACL that denies everyone denies that too. So `icacls` could not inspect the
+directory or fix it, and there was no path back. The directory now keeps inheritance
+and grants local users `(OI)(CI)RX` — list and traverse, never write. The secret is
+the file, and `restrict_file_acl_args` still strips inheritance and leaves exactly
+SYSTEM, Administrators and CREATOR OWNER. Security strength is unchanged: the
+private key remains unreadable to local users, exactly as ZeroTier's
+`identity.secret` is.
+
+**2. There was no recovery path at all.** `ensure_conf_dir_acl` reported the failure
+and stopped. It now recognises `ERROR_ACCESS_DENIED` specifically (exit code first,
+because the message is localized) and recovers by **taking ownership** —
+`SetNamedSecurityInfoW` with `OWNER_SECURITY_INFORMATION` succeeds for a caller
+holding `SeRestorePrivilege` regardless of the DACL, and needs no DACL argument.
+Once the process owns the object, the ordinary `icacls` path runs again and the
+result is identical to a directory that was never broken. `windows_privilege`
+enables `SeRestorePrivilege`/`SeTakeOwnershipPrivilege` for exactly that call and
+restores the previous state on drop, so the rest of the agent does not inherit a
+raised privilege.
+
+A hand-built DACL was deliberately avoided: it would be a second description of the
+same policy, free to drift from `restrict_dir_acl_args`.
+
+Tests pin the distinction — the file grants three SIDs and never Everyone; the
+directory grants Everyone `RX` and never write, and keeps inheritance. Both were
+negative-verified: granting Everyone write fails one test, and stripping directory
+inheritance fails another.
+
+Verified by reasoning from the ACL model, not yet on a repaired host: this
+directory still denies access here and needs `SeRestorePrivilege`, which only the
+LocalSystem service holds. The next agent reconcile should take ownership and
+recover it; if it does not, the recovery path needs another look.
