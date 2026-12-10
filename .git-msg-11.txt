@@ -1,0 +1,39 @@
+fix(tray): resolve the per-user data directory from the OS, not an env var
+
+The version board showed em dashes for "Server version" / "Highest version"
+while `versions.json` sat intact under the real profile. Instrumenting
+`get_versions` produced the answer:
+
+    state_dir=C:/Users/Public\meshlet\state  socket=none  file=none  returned=NONE
+
+Two faults compounded:
+
+1. `meshlet_state_dir()` read `%LOCALAPPDATA%` and fell back to a literal
+   `C:/Users/Public` when it was absent. The tray process had no such variable,
+   so it resolved a shared, world-readable directory. It then *created*
+   `C:\Users\Public\meshlet\state` (a look-alike tree, created 12:06 today) and
+   read from there. Reading a directory nobody writes is indistinguishable from
+   "no data", so the UI rendered em dashes and nothing reported an error.
+
+2. Reading the variable at all makes the path depend on whoever spawned the
+   process. The correct source is the OS's own answer:
+   `SHGetKnownFolderPath(FOLDERID_LocalAppData)` on Windows. `dirs` wraps exactly
+   that, and it is what Tauri itself uses for `data_local_dir` — so the tray now
+   agrees with the framework it runs on.
+
+Verified: with `%LOCALAPPDATA%` explicitly cleared, `dirs::data_local_dir()`
+still returns `C:\Users\admin\AppData\Local`, and the tray no longer creates
+`C:\Users\Public\meshlet`. The stale directory was removed (it held no files).
+
+The shared-path fallback is deleted rather than replaced: resolving per-user state
+into `C:/Users/Public` or `ProgramData` can only ever read the wrong files. When
+the OS cannot name the directory the path is empty, which every reader already
+treats as "no data" — an honest outcome, unlike inventing a shared one. A test
+(`per_user_directory_is_never_a_shared_location`) pins that.
+
+The CLI had the same thoughtless fallback (`C:/Users/Public/AppData/Local`) and is
+fixed the same way, so `meshlet status` cannot read a look-alike tree either.
+
+`readError` is also only rendered in the Commands and Peers sections, so a failed
+read on the Connection tab shows nothing at all. That gap is why this took so long
+to see; it is left for a follow-up rather than widening this fix.

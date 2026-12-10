@@ -43,6 +43,10 @@ utoipa = { version = "6", features = ["axum_extras", "macros"] }
 # and detects whether the user's config includes it, instead of hand-formatting
 # `Host`/`HostName` lines and hand-parsing the Include directive.
 ssh2-config-rs = "0.7"
+# Known-folder resolution. On Windows this is SHGetKnownFolderPath, so a missing
+# %LOCALAPPDATA% in the calling process cannot redirect the per-user data
+# directory somewhere shared.
+dirs = "7"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }

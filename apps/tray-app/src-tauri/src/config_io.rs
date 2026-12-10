@@ -1,18 +1,51 @@
 //! Local state/config paths and agent TOML read/write.
 
-/// Local Meshlet state dir: `%LOCALAPPDATA%/meshlet/state` (matches the
-/// `state_dir = %LOCALAPPDATA%\meshlet\state` written by `scripts/install.ps1`).
-pub(crate) fn meshlet_state_dir() -> String {
-    let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| "C:/Users/Public".into());
-    state_dir_from_local(&local)
+/// Resolve the per-user local app-data directory.
+///
+/// Uses `dirs::data_local_dir()`, which on Windows calls
+/// `SHGetKnownFolderPath(FOLDERID_LocalAppData)`. That is the OS's own answer to
+/// "where does this user's local data live", so it stays correct in launch
+/// contexts where `%LOCALAPPDATA%` is missing — a shell without it, a service, a
+/// stripped-down launcher. Reading the variable directly makes the path depend on
+/// whoever spawned the process; Tauri resolves its own `data_local_dir` the same
+/// way for the same reason.
+///
+/// It deliberately does **not** fall back to a shared path such as
+/// `C:/Users/Public`. That is machine-wide and world-readable, so a per-user state
+/// directory resolved there finds nothing the agent wrote and quietly creates an
+/// empty look-alike that every account shares. That fallback is exactly how the
+/// version board showed em dashes while the real `versions.json` sat under the
+/// real profile: the tray resolved `C:/Users/Public/meshlet/state`, created it,
+/// and read from there.
+///
+/// Returns `None` when the OS cannot name the directory; callers then treat the
+/// path as unavailable instead of inventing one.
+pub(crate) fn local_app_data() -> Option<String> {
+    dirs::data_local_dir().map(|path| path.to_string_lossy().into_owned())
 }
 
-/// Local agent config path: `%LOCALAPPDATA%/meshlet/agent.toml` (the installer
+/// Local Meshlet state dir: `<local app data>/meshlet/state`.
+///
+/// `scripts/install.ps1` writes the agent's `state_dir` to the same place (it
+/// composes the path from `%LOCALAPPDATA%`), so the two agree on a normal install.
+/// This side goes through the OS known folder instead of the variable, which keeps
+/// them agreeing even when the variable is missing from the tray's environment.
+///
+/// Empty when the per-user directory cannot be resolved: every reader already
+/// treats an unreadable path as "no data", which is the honest answer.
+pub(crate) fn meshlet_state_dir() -> String {
+    local_app_data()
+        .map(|local| state_dir_from_local(&local))
+        .unwrap_or_default()
+}
+
+/// Local agent config path: `<local app data>/meshlet/agent.toml` (the installer
 /// `scripts/install.ps1` writes the config there; the frontend must read and write
 /// the same path, or tray settings would diverge from the agent's actual config).
 pub(crate) fn meshlet_config_path() -> String {
-    let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| "C:/Users/Public".into());
-    config_path_from_local(&local)
+    local_app_data()
+        .map(|local| config_path_from_local(&local))
+        .unwrap_or_default()
 }
 
 /// Pure path construction (testable): `<local>/meshlet/state`.
@@ -213,6 +246,29 @@ mod tests {
         assert!(got.contains("meshlet"));
         assert!(got.contains("agent.toml"));
         assert!(got.starts_with(r"C:\Users\bob\AppData\Local"));
+    }
+
+    /// The per-user directory must never resolve into a shared location.
+    ///
+    /// `local_app_data()` used to fall back to `C:/Users/Public` when
+    /// `%LOCALAPPDATA%` was absent. A tray started that way resolved
+    /// `C:/Users/Public/meshlet/state`, created it, and read an empty look-alike
+    /// tree while the agent's real `versions.json` sat under the actual profile —
+    /// the version board showed em dashes with no error anywhere. Two things keep
+    /// that from returning: the path comes from the OS known folder (not the
+    /// variable), and this assertion pins the result to the user's own profile.
+    #[test]
+    fn per_user_directory_is_never_a_shared_location() {
+        let resolved = local_app_data().expect("the OS must name the local app-data folder");
+        let probe = resolved.to_lowercase().replace('/', "\\");
+        assert!(
+            !probe.contains("\\users\\public"),
+            "per-user data resolved into a shared directory: {resolved}"
+        );
+        assert!(
+            !probe.contains("programdata"),
+            "per-user data resolved into a machine-wide directory: {resolved}"
+        );
     }
 
     #[test]

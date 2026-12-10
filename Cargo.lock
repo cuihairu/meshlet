@@ -3611,6 +3611,7 @@ dependencies = [
 name = "meshlet-cli"
 version = "0.1.0"
 dependencies = [
+ "dirs 7.0.0",
  "libc",
  "meshlet-commands",
  "meshlet-config",
@@ -3808,6 +3809,7 @@ dependencies = [
 name = "meshlet-tray"
 version = "0.1.0"
 dependencies = [
+ "dirs 7.0.0",
  "meshlet-api-types",
  "meshlet-commands",
  "meshlet-local-ipc",

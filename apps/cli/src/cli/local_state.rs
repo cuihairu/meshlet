@@ -114,15 +114,19 @@ pub(crate) fn config_path() -> std::path::PathBuf {
     config_path_from_local(&local_appdata().to_string_lossy())
 }
 
-/// `%LOCALAPPDATA%` (falling back to `%USERPROFILE%\AppData\Local`, then to Public).
+/// The per-user local app-data directory, as the OS reports it.
+///
+/// `dirs::data_local_dir()` calls `SHGetKnownFolderPath(FOLDERID_LocalAppData)` on
+/// Windows, so the answer does not depend on whether `%LOCALAPPDATA%` happens to be
+/// present in the calling process's environment.
+///
+/// When the OS cannot name it, the returned path is empty and the callers below
+/// find no files — that is the honest outcome. Earlier this fell back to
+/// `C:/Users/Public/AppData/Local`, a shared, world-readable directory: the CLI
+/// then read an empty look-alike tree instead of the agent's real state, which is
+/// indistinguishable from "the agent has written nothing".
 fn local_appdata() -> std::path::PathBuf {
-    std::env::var("LOCALAPPDATA")
-        .map(std::path::PathBuf::from)
-        .or_else(|_| {
-            std::env::var("USERPROFILE")
-                .map(|home| std::path::PathBuf::from(home).join("AppData").join("Local"))
-        })
-        .unwrap_or_else(|_| std::path::PathBuf::from("C:/Users/Public/AppData/Local"))
+    dirs::data_local_dir().unwrap_or_default()
 }
 
 /// Pure path construction (testable): `<local>/meshlet/state` — the same

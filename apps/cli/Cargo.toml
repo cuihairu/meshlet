@@ -9,6 +9,8 @@ license.workspace = true
 serde_json = { workspace = true }
 ureq = { workspace = true }
 semver = { workspace = true }
+# Per-user data directory via the OS known folder, matching the agent and tray.
+dirs = { workspace = true }
 meshlet-config = { workspace = true }
 meshlet-network = { workspace = true }
 meshlet-netjournal = { workspace = true }
