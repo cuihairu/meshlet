@@ -8,3 +8,13 @@ license.workspace = true
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[features]
+# Schema derives for the shared error envelope and its codes, so the HTTP
+# contract can describe failures without a hand-written copy. Off by default to
+# keep this crate free of documentation concerns.
+openapi = ["dep:utoipa"]
+
+[dependencies.utoipa]
+workspace = true
+optional = true

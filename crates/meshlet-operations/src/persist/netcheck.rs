@@ -14,6 +14,7 @@ use sqlx::SqlitePool;
 
 /// One finding's aggregation projection (the shape persisted per row).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct NetCheckFindingRow {
     pub id: String,
     pub severity: String,
@@ -23,6 +24,7 @@ pub struct NetCheckFindingRow {
 /// Aggregate projection: one finding id and how often it co-occurred with
 /// unhealthy (degraded/down) vs healthy verdicts, plus its last severity.
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct NetCheckFindingStat {
     pub id: String,
     pub title: String,
@@ -37,9 +39,13 @@ pub struct NetCheckFindingStat {
 
 /// The full aggregation returned by the console endpoint.
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct NetCheckAggregate {
     pub total_runs: i64,
     /// overall → run count (healthy / degraded / down / unknown).
+    // A free-form object: the keys are the runtime's overall verdicts, which vary
+    // with the checks that ran.
+    #[cfg_attr(feature = "openapi", schema(value_type = Object))]
     pub overall_counts: serde_json::Value,
     /// Findings ranked by (unhealthy_runs desc, total desc).
     pub findings: Vec<NetCheckFindingStat>,
@@ -50,6 +56,7 @@ pub struct NetCheckAggregate {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct NetCheckDeviceStat {
     pub device_id: String,
     pub name: String,
@@ -62,6 +69,7 @@ pub struct NetCheckDeviceStat {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct NetCheckTimelineBucket {
     pub day: String,
     pub avg_score: f64,

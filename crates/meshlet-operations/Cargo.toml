@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 meshlet-domain = { workspace = true }
-meshlet-api-types = { workspace = true }
+meshlet-api-types = { workspace = true, features = ["openapi"] }
 meshlet-network = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -27,7 +27,7 @@ axum = ["dep:axum"]
 # `axum`: the business layer should not depend on how it is exposed. The server
 # shell enables it, and the `ToSchema` derives are what make the published
 # OpenAPI document describe these shapes instead of a hand-copied approximation.
-openapi = ["dep:utoipa", "meshlet-domain/openapi", "meshlet-network/openapi"]
+openapi = ["dep:utoipa", "meshlet-domain/openapi", "meshlet-network/openapi", "meshlet-api-types/openapi"]
 
 [dependencies.axum]
 workspace = true

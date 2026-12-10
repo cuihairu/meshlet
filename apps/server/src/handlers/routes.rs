@@ -8,7 +8,17 @@ use crate::service::{create_route, delete_route, get_route, list_routes};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
-
+#[utoipa::path(
+    post,
+    path = "/api/v1/networks/{network_id}/routes",
+    tag = "routes",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+    ),
+    responses(
+        (status = 200, description = "Publish a LAN route", body = service::RouteView)
+    )
+)]
 pub(crate) async fn create_route_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
@@ -90,7 +100,18 @@ pub(crate) async fn list_routes_handler(
     let guard = state.mesh.lock().unwrap();
     Ok(Json(list_routes(&guard, &network_id)?))
 }
-
+#[utoipa::path(
+    get,
+    path = "/api/v1/networks/{network_id}/routes/{route_id}",
+    tag = "routes",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+        ("route_id" = String, Path, description = "route_id"),
+    ),
+    responses(
+        (status = 200, description = "Read one route", body = service::RouteView)
+    )
+)]
 pub(crate) async fn get_route_handler(
     State(state): State<SharedAppState>,
     AuthenticatedUser(_user): AuthenticatedUser,

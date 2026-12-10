@@ -10,6 +10,7 @@ use meshlet_publish::ForwardProtocol;
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PublishForwardView {
     pub id: String,
     pub network_id: String,
@@ -26,6 +27,7 @@ pub struct PublishForwardView {
 
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CreatePublishForwardRequest {
     pub device_id: String,
     pub protocol: String,
@@ -40,6 +42,7 @@ pub struct CreatePublishForwardRequest {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PublishHttpRouteView {
     pub id: String,
     pub network_id: String,
@@ -57,6 +60,7 @@ pub struct PublishHttpRouteView {
 
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CreatePublishHttpRouteRequest {
     pub device_id: String,
     pub hostname: String,
@@ -74,6 +78,7 @@ pub struct CreatePublishHttpRouteRequest {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PublishProbeView {
     pub id: String,
     pub network_id: String,
@@ -96,6 +101,7 @@ pub struct PublishProbeView {
 /// http probes must carry `path` + `expected_status`.
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CreatePublishProbeRequest {
     pub device_id: String,
     pub target_kind: String,
@@ -107,6 +113,7 @@ pub struct CreatePublishProbeRequest {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PublishDnsRecordView {
     pub id: String,
     pub network_id: String,
@@ -123,6 +130,7 @@ pub struct PublishDnsRecordView {
 
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CreatePublishDnsRecordRequest {
     pub device_id: String,
     pub name: String,

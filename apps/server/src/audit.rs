@@ -23,19 +23,28 @@ use crate::service;
 pub use meshlet_operations::audit::{AuditEvent, AuditStore};
 
 #[derive(Debug, Deserialize)]
-struct AuditQuery {
+pub(crate) struct AuditQuery {
     limit: Option<u32>,
     offset: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
-struct AuditPage {
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub(crate) struct AuditPage {
     total: i64,
     events: Vec<AuditEvent>,
 }
 
 /// `GET /api/v1/audit?limit=&offset=`: the audit event list (newest first, paginated).
-async fn list_audit_handler(
+#[utoipa::path(
+    get,
+    path = "/api/v1/audit",
+    tag = "system",
+    responses(
+        (status = 200, description = "Paginated audit log", body = AuditPage)
+    )
+)]
+pub(crate) async fn list_audit_handler(
     State(state): State<SharedAppState>,
     AuthenticatedUser(_user): AuthenticatedUser,
     Query(query): Query<AuditQuery>,

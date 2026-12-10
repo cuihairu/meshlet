@@ -14,6 +14,14 @@ use axum::Json;
 /// Device bootstrap registration (public endpoint; the device arrives with a
 /// bootstrap token, no user session). Records a Pending request and issues the
 /// agent credentials — the credentials are returned **exactly once** (§11.3).
+#[utoipa::path(
+    post,
+    path = "/api/v1/device-registrations",
+    tag = "registrations",
+    responses(
+        (status = 200, description = "Register a device", body = service::RegisterDeviceResponse)
+    )
+)]
 pub(crate) async fn register_device_handler(
     State(state): State<SharedAppState>,
     Json(req): Json<service::RegisterDeviceRequest>,
@@ -85,7 +93,17 @@ pub(crate) async fn register_device_handler(
     );
     Ok((StatusCode::CREATED, Json(resp)))
 }
-
+#[utoipa::path(
+    get,
+    path = "/api/v1/networks/{network_id}/registrations",
+    tag = "registrations",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+    ),
+    responses(
+        (status = 200, description = "List pending registrations", body = service::RegistrationView)
+    )
+)]
 pub(crate) async fn list_registrations_handler(
     State(state): State<SharedAppState>,
     AuthenticatedUser(_user): AuthenticatedUser,
@@ -99,6 +117,18 @@ pub(crate) async fn list_registrations_handler(
 /// when the overlay address gets allocated), and a new revision is pushed along
 /// with the desired config; the Pending credential is voided and replaced with
 /// a fresh one (returned exactly once).
+#[utoipa::path(
+    post,
+    path = "/api/v1/networks/{network_id}/devices/{device_id}/approve",
+    tag = "registrations",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+        ("device_id" = String, Path, description = "device_id"),
+    ),
+    responses(
+        (status = 200, description = "Approve a registration", body = service::ApproveRegistrationResponse)
+    )
+)]
 pub(crate) async fn approve_registration_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
@@ -174,6 +204,18 @@ pub(crate) async fn approve_registration_handler(
 /// Deny a registration: the request is removed and the Pending credential is
 /// voided. No revision is recorded (the desired config has never included a
 /// Pending request).
+#[utoipa::path(
+    post,
+    path = "/api/v1/networks/{network_id}/devices/{device_id}/deny",
+    tag = "registrations",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+        ("device_id" = String, Path, description = "device_id"),
+    ),
+    responses(
+        (status = 204, description = "Deny a registration")
+    )
+)]
 pub(crate) async fn deny_registration_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,

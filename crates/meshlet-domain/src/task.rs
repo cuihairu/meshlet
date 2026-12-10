@@ -22,6 +22,11 @@ use crate::entities::DeviceId;
 #[derive(
     Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::ToSchema),
+    schema(value_type = String)
+)]
 pub struct TaskId(pub String);
 
 impl std::fmt::Display for TaskId {
@@ -32,6 +37,7 @@ impl std::fmt::Display for TaskId {
 
 /// Task payload: a single command to run on the target node.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TaskPayload {
     /// The command to execute.
     pub cmd: String,
@@ -51,6 +57,7 @@ pub struct TaskPayload {
 /// serde uses lowercase variant names, matching the dispatch contract of [TaskState::as_str].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum TaskState {
     /// Assigned: dispatched by the server, not yet confirmed by the agent.
     Assigned,
@@ -154,6 +161,7 @@ pub enum TaskError {
 
 /// A task (MT-001 entity).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Task {
     /// Idempotency key; redelivery after a disconnect resends the same value.
     pub id: TaskId,

@@ -21,15 +21,15 @@
 // Split by responsibility: storage (store) / errors (error) / cookies · request
 // headers · extractors · audit (extract) / DTOs · sessions · endpoints
 // (endpoints); this file keeps the rate-limit constants and AppState.
-mod endpoints;
+pub(crate) mod endpoints;
 mod error;
 mod extract;
 mod store;
 
-pub use endpoints::{
+pub(crate) use endpoints::{
     bootstrap_handler, login_handler, logout_handler, me_handler, two_factor_activate_handler,
     two_factor_disable_handler, two_factor_enroll_handler, two_factor_status_handler,
-    CredentialsRequest, SessionResponse, TotpCodeRequest, TotpEnrollResponse, TotpStatusResponse,
+    SessionResponse, TotpEnrollResponse, TotpStatusResponse,
 };
 pub use error::AuthApiError;
 pub use extract::{AuthenticatedUser, CsrfHeader, WriteUser};

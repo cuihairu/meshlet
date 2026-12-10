@@ -15,6 +15,7 @@ pub use tray::{
 /// Unified error codes (§13.7, openapi.yaml `Error.error.code`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum ErrorCode {
     Unauthorized,
     Forbidden,
@@ -30,15 +31,20 @@ pub enum ErrorCode {
 
 /// Unified error response: `{"error": {"code": "...", "message": "...", "details": {}}}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ErrorResponse {
     pub error: ErrorBody,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ErrorBody {
     pub code: ErrorCode,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    // A free-form object: the field carries endpoint-specific detail whose shape
+    // varies, so claiming anything narrower would be untrue.
+    #[cfg_attr(feature = "openapi", schema(value_type = Object))]
     pub details: Option<serde_json::Value>,
 }
 

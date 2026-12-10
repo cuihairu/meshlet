@@ -2,14 +2,14 @@
 //! Each handler carries its own `State`/`WriteUser`/`CsrfHeader` extractors and the `crate::persist` mutual-exclusion discipline (mutate + persist
 //! inside one critical section: no persist, no proceed).
 
-mod bootstrap_tokens;
-mod devices;
-mod enroll;
-mod host_forwards;
-mod invites;
-mod networks;
-mod registrations;
-mod routes;
+pub(crate) mod bootstrap_tokens;
+pub(crate) mod devices;
+pub(crate) mod enroll;
+pub(crate) mod host_forwards;
+pub(crate) mod invites;
+pub(crate) mod networks;
+pub(crate) mod registrations;
+pub(crate) mod routes;
 pub(crate) mod status;
 
 pub(crate) use bootstrap_tokens::*;

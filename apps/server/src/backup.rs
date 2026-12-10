@@ -24,6 +24,7 @@ use crate::service;
 
 /// Response of `POST /api/v1/system/backup`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct BackupResponse {
     pub path: String,
     pub created_at: String,
@@ -92,7 +93,15 @@ impl From<BackupError> for BackupApiError {
     }
 }
 
-async fn backup_handler(
+#[utoipa::path(
+    post,
+    path = "/api/v1/system/backup",
+    tag = "system",
+    responses(
+        (status = 200, description = "Write a control-plane backup", body = BackupResponse)
+    )
+)]
+pub(crate) async fn backup_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
     CsrfHeader: CsrfHeader,

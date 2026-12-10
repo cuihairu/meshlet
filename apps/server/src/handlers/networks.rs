@@ -6,7 +6,14 @@ use crate::service::{create_network, list_networks};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
-
+#[utoipa::path(
+    post,
+    path = "/api/v1/networks",
+    tag = "networks",
+    responses(
+        (status = 200, description = "Create a network", body = service::NetworkView)
+    )
+)]
 pub(crate) async fn create_network_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
@@ -59,6 +66,14 @@ pub(crate) async fn create_network_handler(
     Ok((StatusCode::CREATED, Json(view)))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/networks",
+    tag = "networks",
+    responses(
+        (status = 200, description = "List networks", body = service::NetworkView)
+    )
+)]
 pub(crate) async fn list_networks_handler(
     State(state): State<SharedAppState>,
     AuthenticatedUser(_user): AuthenticatedUser,

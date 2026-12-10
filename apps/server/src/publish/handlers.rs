@@ -16,7 +16,18 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
 
-pub(super) async fn create_forward_handler(
+#[utoipa::path(
+    post,
+    path = "/api/v1/networks/{network_id}/publish/forwards",
+    tag = "publish",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+    ),
+    responses(
+        (status = 200, description = "Create a published forward", body = crate::publish::views::PublishForwardView)
+    )
+)]
+pub(crate) async fn create_forward_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
     CsrfHeader: CsrfHeader,
@@ -91,7 +102,19 @@ pub(super) async fn list_forwards_handler(
     Ok(Json(list_forwards(&guard, &network_id)?))
 }
 
-pub(super) async fn get_forward_handler(
+#[utoipa::path(
+    get,
+    path = "/api/v1/networks/{network_id}/publish/forwards/{forward_id}",
+    tag = "publish",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+        ("forward_id" = String, Path, description = "forward_id"),
+    ),
+    responses(
+        (status = 200, description = "Read a published forward", body = crate::publish::views::PublishForwardView)
+    )
+)]
+pub(crate) async fn get_forward_handler(
     State(state): State<SharedAppState>,
     AuthenticatedUser(_user): AuthenticatedUser,
     Path((network_id, forward_id)): Path<(String, String)>,
@@ -150,7 +173,18 @@ pub(super) async fn delete_forward_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(super) async fn create_http_route_handler(
+#[utoipa::path(
+    post,
+    path = "/api/v1/networks/{network_id}/publish/http-routes",
+    tag = "publish",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+    ),
+    responses(
+        (status = 200, description = "Create an HTTP route", body = crate::publish::views::PublishHttpRouteView)
+    )
+)]
+pub(crate) async fn create_http_route_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
     CsrfHeader: CsrfHeader,
@@ -225,7 +259,19 @@ pub(super) async fn list_http_routes_handler(
     Ok(Json(list_http_routes(&guard, &network_id)?))
 }
 
-pub(super) async fn get_http_route_handler(
+#[utoipa::path(
+    get,
+    path = "/api/v1/networks/{network_id}/publish/http-routes/{route_id}",
+    tag = "publish",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+        ("route_id" = String, Path, description = "route_id"),
+    ),
+    responses(
+        (status = 200, description = "Read an HTTP route", body = crate::publish::views::PublishHttpRouteView)
+    )
+)]
+pub(crate) async fn get_http_route_handler(
     State(state): State<SharedAppState>,
     AuthenticatedUser(_user): AuthenticatedUser,
     Path((network_id, route_id)): Path<(String, String)>,
@@ -284,7 +330,18 @@ pub(super) async fn delete_http_route_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(super) async fn create_probe_handler(
+#[utoipa::path(
+    post,
+    path = "/api/v1/networks/{network_id}/publish/probes",
+    tag = "publish",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+    ),
+    responses(
+        (status = 200, description = "Create a health probe", body = crate::publish::views::PublishProbeView)
+    )
+)]
+pub(crate) async fn create_probe_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
     CsrfHeader: CsrfHeader,
@@ -359,7 +416,19 @@ pub(super) async fn list_probes_handler(
     Ok(Json(list_probes(&guard, &network_id)?))
 }
 
-pub(super) async fn get_probe_handler(
+#[utoipa::path(
+    get,
+    path = "/api/v1/networks/{network_id}/publish/probes/{probe_id}",
+    tag = "publish",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+        ("probe_id" = String, Path, description = "probe_id"),
+    ),
+    responses(
+        (status = 200, description = "Read a health probe", body = crate::publish::views::PublishProbeView)
+    )
+)]
+pub(crate) async fn get_probe_handler(
     State(state): State<SharedAppState>,
     AuthenticatedUser(_user): AuthenticatedUser,
     Path((network_id, probe_id)): Path<(String, String)>,
@@ -418,7 +487,18 @@ pub(super) async fn delete_probe_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(super) async fn create_dns_record_handler(
+#[utoipa::path(
+    post,
+    path = "/api/v1/networks/{network_id}/publish/dns-records",
+    tag = "publish",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+    ),
+    responses(
+        (status = 200, description = "Create a DNS record", body = crate::publish::views::PublishDnsRecordView)
+    )
+)]
+pub(crate) async fn create_dns_record_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
     CsrfHeader: CsrfHeader,
@@ -493,7 +573,19 @@ pub(super) async fn list_dns_records_handler(
     Ok(Json(list_dns_records(&guard, &network_id)?))
 }
 
-pub(super) async fn get_dns_record_handler(
+#[utoipa::path(
+    get,
+    path = "/api/v1/networks/{network_id}/publish/dns-records/{record_id}",
+    tag = "publish",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+        ("record_id" = String, Path, description = "record_id"),
+    ),
+    responses(
+        (status = 200, description = "Read a DNS record", body = crate::publish::views::PublishDnsRecordView)
+    )
+)]
+pub(crate) async fn get_dns_record_handler(
     State(state): State<SharedAppState>,
     AuthenticatedUser(_user): AuthenticatedUser,
     Path((network_id, record_id)): Path<(String, String)>,

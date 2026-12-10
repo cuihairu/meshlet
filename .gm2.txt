@@ -1,0 +1,50 @@
+feat(api): document all 67 routes and pin the published specification
+
+The served OpenAPI document covered 4 of 54 routes. It now describes all 67: 67
+paths, 119 schemas, 12 tags, no empty entries.
+
+Three faults had to be fixed before a single annotation could work:
+
+**The server crate had no `openapi` feature.** Every `#[cfg_attr(feature = "openapi",
+...)]` in the handler files evaluated to false, so the derives were silently dropped
+and the annotations failed to compile with "cannot find `__path_...`". `cargo` warns
+about an unknown feature condition, which is how it was found. The feature now exists
+on the server, defaults on (this crate *is* the HTTP surface, so a build that dropped
+every schema would publish an empty contract), and forwards to the API-type crates.
+
+**utoipa 6 has no schema for the standard network types** — `Ipv4Addr`,
+`SocketAddr`, `Duration`, `SocketAddrV4` — and the orphan rule forbids implementing
+`ToSchema` for a std type here. Those fields declare their wire form instead
+(`value_type = String` / `u64`), which is also the only description that cannot drift
+from the serializer.
+
+**Visibility.** `utoipa` generates a `__path_<fn>` companion with the handler's own
+visibility, so a private handler is unreachable from `openapi.rs`. The annotated
+handlers are now `pub(crate)`, and the submodules holding them (`revision::handlers`,
+`publish::handlers`, `publish::health`, `publish::views`, `auth::endpoints`) likewise.
+Nothing becomes public outside the crate.
+
+Choices worth naming:
+
+- Error types (`RegistryError`, `PeerRouteError`, `SegmentError`) are documented only
+  through the shared `ErrorResponse` envelope; the internal enums never appear in a
+  response, so deriving a schema for them would describe something the API does not
+  send.
+- `Ipv4Cidr` derives with `as = String`, matching its custom `Serialize`. Letting
+  utoipa describe the private `network`/`prefix` fields would have published an object
+  shape that is never on the wire.
+- The `string_id!` macro derives once, so every future id is documented automatically.
+- Login/bootstrap/logout return a `Set-Cookie` header rather than a JSON body; their
+  responses are documented as text, not as a JSON schema that would be a fiction.
+
+`apps/server/tests/openapi.rs` compares the router's `.route(...)` calls against the
+document in both directions: an undocumented route fails, and so does a documented
+path the router does not serve. Reading the expected set from the source rather than a
+hand-maintained list means the test fails for the person who forgot the annotation.
+`apps/server/tests/openapi_spec.rs` compares the committed
+`docs/public/api/openapi.json` against the generated one, so CI catches a stale
+artifact (`MESHLET_WRITE_OPENAPI=1` regenerates it).
+
+`publish_models` deliberately stays without a schema: those are in-memory records with
+no serde impl. The handlers return `*View` types, and those are what the document
+names.

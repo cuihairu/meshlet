@@ -12,7 +12,18 @@ fn network_id_of(id: &str) -> meshlet_domain::NetworkId {
 }
 
 /// `GET /api/v1/networks/{network_id}/config-revisions`: all revisions (ascending).
-pub async fn list_revisions_handler(
+#[utoipa::path(
+    get,
+    path = "/api/v1/networks/{network_id}/config-revisions",
+    tag = "revisions",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+    ),
+    responses(
+        (status = 200, description = "List config revisions", body = RevisionView)
+    )
+)]
+pub(crate) async fn list_revisions_handler(
     State(state): State<SharedAppState>,
     AuthenticatedUser(_user): AuthenticatedUser,
     Path(network_id): Path<String>,
@@ -41,7 +52,19 @@ pub async fn list_revisions_handler(
 }
 
 /// `GET /api/v1/networks/{network_id}/config-revisions/{revision}`: revision detail.
-pub async fn get_revision_handler(
+#[utoipa::path(
+    get,
+    path = "/api/v1/networks/{network_id}/config-revisions/{revision}",
+    tag = "revisions",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+        ("revision" = String, Path, description = "revision"),
+    ),
+    responses(
+        (status = 200, description = "Read one config revision", body = RevisionView)
+    )
+)]
+pub(crate) async fn get_revision_handler(
     State(state): State<SharedAppState>,
     AuthenticatedUser(_user): AuthenticatedUser,
     Path((network_id, revision)): Path<(String, u64)>,
@@ -75,7 +98,19 @@ pub async fn get_revision_handler(
 /// Returns the current view of the revision — `apply_status` is the verdict; a backend
 /// failure likewise returns 200, but with the state `failed` and an `error_summary`
 /// explaining why (failures stay visible, never disguised as success).
-pub fn apply_revision_handler(
+#[utoipa::path(
+    post,
+    path = "/api/v1/networks/{network_id}/config-revisions/{revision}/apply",
+    tag = "revisions",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+        ("revision" = String, Path, description = "revision"),
+    ),
+    responses(
+        (status = 200, description = "Apply a config revision", body = RevisionView)
+    )
+)]
+pub(crate) fn apply_revision_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
     CsrfHeader: CsrfHeader,
@@ -268,7 +303,19 @@ async fn apply_revision_impl(
 
 /// `POST .../config-revisions/{revision}/rollback`: roll back a `Failed` revision.
 /// Rollback may only touch Meshlet-owned objects (ADR-007) and must not clear system routes (§10.3).
-pub fn rollback_revision_handler(
+#[utoipa::path(
+    post,
+    path = "/api/v1/networks/{network_id}/config-revisions/{revision}/rollback",
+    tag = "revisions",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+        ("revision" = String, Path, description = "revision"),
+    ),
+    responses(
+        (status = 200, description = "Roll back to a config revision", body = RevisionView)
+    )
+)]
+pub(crate) fn rollback_revision_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
     CsrfHeader: CsrfHeader,

@@ -14,6 +14,7 @@ pub struct AuditStore {
 
 /// Audit event view (a list-response entry; no raw credential material).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AuditEvent {
     pub id: i64,
     pub created_at: String,

@@ -242,7 +242,15 @@ fn escape_label(value: &str) -> String {
 /// `GET /api/v1/system/metrics`: Prometheus text format (management-plane auth: session
 /// or a read-scope API Token — external monitoring scrapes with a read token, see
 /// `docs/guide/external-caller.md`).
-pub async fn metrics_handler(
+#[utoipa::path(
+    get,
+    path = "/api/v1/system/metrics",
+    tag = "system",
+    responses(
+        (status = 200, description = "Prometheus metrics", content_type = "text/plain", body = String)
+    )
+)]
+pub(crate) async fn metrics_handler(
     State(state): State<SharedAppState>,
     AuthenticatedUser(_user): AuthenticatedUser,
 ) -> Response {

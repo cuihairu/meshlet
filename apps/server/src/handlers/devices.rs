@@ -7,7 +7,17 @@ use crate::service::{list_devices, revoke_device};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
-
+#[utoipa::path(
+    get,
+    path = "/api/v1/networks/{network_id}/devices",
+    tag = "devices",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+    ),
+    responses(
+        (status = 200, description = "List the devices of a network", body = service::DeviceView)
+    )
+)]
 pub(crate) async fn list_devices_handler(
     State(state): State<SharedAppState>,
     AuthenticatedUser(_user): AuthenticatedUser,
@@ -16,7 +26,18 @@ pub(crate) async fn list_devices_handler(
     let guard = state.mesh.lock().unwrap();
     Ok(Json(list_devices(&guard, &network_id)?))
 }
-
+#[utoipa::path(
+    post,
+    path = "/api/v1/networks/{network_id}/devices/{device_id}/revoke",
+    tag = "devices",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+        ("device_id" = String, Path, description = "device_id"),
+    ),
+    responses(
+        (status = 200, description = "Revoke a device", body = service::RevisionRef)
+    )
+)]
 pub(crate) async fn revoke_device_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
@@ -75,6 +96,18 @@ pub(crate) async fn revoke_device_handler(
 /// apply is triggered; the in-memory change and persistence happen in one
 /// critical section, and the audit entry commits in the same transaction as the
 /// labels ("no audit trail, no pass-through").
+#[utoipa::path(
+    post,
+    path = "/api/v1/networks/{network_id}/devices/{device_id}/labels",
+    tag = "devices",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+        ("device_id" = String, Path, description = "device_id"),
+    ),
+    responses(
+        (status = 200, description = "Replace a device's labels", body = service::DeviceView)
+    )
+)]
 pub(crate) async fn set_device_labels_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,

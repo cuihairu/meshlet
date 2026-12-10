@@ -30,7 +30,18 @@ pub fn routes() -> Router<SharedAppState> {
         )
 }
 
-async fn create_segment_handler(
+#[utoipa::path(
+    post,
+    path = "/api/v1/networks/{network_id}/segments",
+    tag = "segments",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+    ),
+    responses(
+        (status = 200, description = "Create a segment", body = crate::service::SegmentView)
+    )
+)]
+pub(crate) async fn create_segment_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
     CsrfHeader: CsrfHeader,
@@ -73,7 +84,18 @@ async fn create_segment_handler(
     Ok((StatusCode::CREATED, Json(view)))
 }
 
-async fn list_segments_handler(
+#[utoipa::path(
+    get,
+    path = "/api/v1/networks/{network_id}/segments",
+    tag = "segments",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+    ),
+    responses(
+        (status = 200, description = "List the segments of a network", body = crate::service::SegmentView)
+    )
+)]
+pub(crate) async fn list_segments_handler(
     State(state): State<SharedAppState>,
     AuthenticatedUser(_user): AuthenticatedUser,
     axum::extract::Path(network_id): axum::extract::Path<String>,
@@ -82,7 +104,18 @@ async fn list_segments_handler(
     Ok(Json(crate::service::list_segments(&guard, &network_id)?))
 }
 
-async fn create_segment_grant_handler(
+#[utoipa::path(
+    post,
+    path = "/api/v1/networks/{network_id}/segment-grants",
+    tag = "segments",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+    ),
+    responses(
+        (status = 200, description = "Grant a segment to a device", body = crate::service::SegmentGrantView)
+    )
+)]
+pub(crate) async fn create_segment_grant_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
     CsrfHeader: CsrfHeader,
@@ -129,7 +162,18 @@ async fn create_segment_grant_handler(
     Ok((StatusCode::CREATED, Json(view)))
 }
 
-async fn list_segment_grants_handler(
+#[utoipa::path(
+    get,
+    path = "/api/v1/networks/{network_id}/segment-grants",
+    tag = "segments",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+    ),
+    responses(
+        (status = 200, description = "List segment grants", body = crate::service::SegmentGrantView)
+    )
+)]
+pub(crate) async fn list_segment_grants_handler(
     State(state): State<SharedAppState>,
     AuthenticatedUser(_user): AuthenticatedUser,
     axum::extract::Path(network_id): axum::extract::Path<String>,
@@ -141,7 +185,19 @@ async fn list_segment_grants_handler(
     )?))
 }
 
-async fn apply_segment_grant_handler(
+#[utoipa::path(
+    post,
+    path = "/api/v1/networks/{network_id}/segment-grants/{grant_id}/apply",
+    tag = "segments",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+        ("grant_id" = String, Path, description = "grant_id"),
+    ),
+    responses(
+        (status = 200, description = "Apply a segment grant", body = crate::service::SegmentGrantView)
+    )
+)]
+pub(crate) async fn apply_segment_grant_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
     CsrfHeader: CsrfHeader,
@@ -182,7 +238,19 @@ async fn apply_segment_grant_handler(
     Ok(Json(view))
 }
 
-async fn revoke_segment_grant_handler(
+#[utoipa::path(
+    delete,
+    path = "/api/v1/networks/{network_id}/segment-grants/{grant_id}",
+    tag = "segments",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+        ("grant_id" = String, Path, description = "grant_id"),
+    ),
+    responses(
+        (status = 204, description = "Revoke a segment grant")
+    )
+)]
+pub(crate) async fn revoke_segment_grant_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
     CsrfHeader: CsrfHeader,

@@ -6,6 +6,7 @@ use meshlet_domain::{NetworkId, Task};
 
 /// The outcome of one task execution (exit code + tail of the log).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TaskResult {
     /// Process exit code (0 = success, non-zero = failure).
     pub exit_code: i32,
@@ -48,6 +49,7 @@ impl TaskRecord {
 
 /// Console dispatch request (`POST /api/v1/networks/{network_id}/tasks`).
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AssignTaskRequest {
     /// Idempotency key; when omitted the server generates `task-{seq}`. Passing an
     /// existing id idempotently returns the existing task.
@@ -73,6 +75,7 @@ pub struct AssignTaskRequest {
 
 /// Console/result view (with state and execution result).
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TaskView {
     pub id: String,
     pub network_id: String,
@@ -117,6 +120,7 @@ impl From<&TaskRecord> for TaskView {
 
 /// Agent result report (`POST /api/v1/agent/tasks/{id}/result`).
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TaskResultReport {
     /// Process exit code.
     pub exit_code: i32,

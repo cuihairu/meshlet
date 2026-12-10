@@ -7,7 +7,14 @@ use crate::service::enroll;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
-
+#[utoipa::path(
+    post,
+    path = "/api/v1/enroll",
+    tag = "registrations",
+    responses(
+        (status = 200, description = "Enroll an agent", body = service::EnrollResponse)
+    )
+)]
 pub(crate) async fn enroll_handler(
     State(state): State<SharedAppState>,
     Json(req): Json<service::EnrollRequest>,

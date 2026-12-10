@@ -6,7 +6,17 @@ use crate::service::{create_invite, revoke_invite};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
-
+#[utoipa::path(
+    post,
+    path = "/api/v1/networks/{network_id}/invites",
+    tag = "invites",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+    ),
+    responses(
+        (status = 200, description = "Create an invitation", body = service::CreateInviteResponse)
+    )
+)]
 pub(crate) async fn create_invite_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
@@ -52,7 +62,18 @@ pub(crate) async fn create_invite_handler(
     );
     Ok((StatusCode::CREATED, Json(resp)))
 }
-
+#[utoipa::path(
+    delete,
+    path = "/api/v1/networks/{network_id}/invites/{invite_id}",
+    tag = "invites",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+        ("invite_id" = String, Path, description = "invite_id"),
+    ),
+    responses(
+        (status = 204, description = "Revoke an invitation")
+    )
+)]
 pub(crate) async fn revoke_invite_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,

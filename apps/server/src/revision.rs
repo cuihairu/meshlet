@@ -33,13 +33,13 @@
 // the API endpoints and their implementation (handlers); this file keeps the view
 // conversion, the placeholder backend, the factory type and the route assembly.
 mod backend;
-mod handlers;
+pub(crate) mod handlers;
 
 pub(crate) use backend::{deployment, recover_deployment};
 pub use backend::{
     hub_backend_factory, hub_backend_factory_with, network_dataplane, HubDataPlaneBackend,
 };
-pub use handlers::{
+pub(crate) use handlers::{
     apply_revision_handler, get_revision_handler, list_revisions_handler, rollback_revision_handler,
 };
 pub(crate) use meshlet_operations::enforce_authorization;
@@ -55,6 +55,7 @@ use crate::service::MeshState;
 
 /// Config revision view (`GET /config-revisions`, revision detail, apply/rollback responses).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct RevisionView {
     pub network_id: String,
     pub revision: u64,

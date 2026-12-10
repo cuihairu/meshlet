@@ -22,6 +22,7 @@ use crate::service;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CredentialsRequest {
     pub email: String,
     pub password: String,
@@ -31,6 +32,7 @@ pub struct CredentialsRequest {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SessionResponse {
     pub user_id: String,
     pub email: String,
@@ -43,12 +45,14 @@ pub struct SessionResponse {
 /// Request body for TOTP enrollment/activation/disabling.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TotpCodeRequest {
     pub code: String,
 }
 
 /// Response for `GET /api/v1/auth/2fa/status`.
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TotpStatusResponse {
     /// Activated (login requires the second factor).
     pub enabled: bool,
@@ -58,6 +62,7 @@ pub struct TotpStatusResponse {
 
 /// Response for `POST /api/v1/auth/2fa/enroll`.
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TotpEnrollResponse {
     /// The otpauth:// URI the authenticator scans to import. This URI is the only
     /// carrier of the base32 secret — it is the standard material for authenticator
@@ -77,7 +82,15 @@ async fn open_session(state: &AppState, user_id: &UserId) -> Result<HeaderMap, A
 }
 
 /// `POST /api/v1/auth/bootstrap`: only usable on an empty database; creates the first admin and logs in immediately.
-pub async fn bootstrap_handler(
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/bootstrap",
+    tag = "auth",
+    responses(
+        (status = 201, description = "Bootstrap the first administrator", content_type = "text/plain", body = String)
+    )
+)]
+pub(crate) async fn bootstrap_handler(
     State(state): State<SharedAppState>,
     Json(req): Json<CredentialsRequest>,
 ) -> Result<Response, AuthApiError> {
@@ -148,7 +161,15 @@ pub async fn bootstrap_handler(
 
 /// `POST /api/v1/auth/login`: verifies the password and issues a session cookie on success.
 /// Does not distinguish "unknown user" from "wrong password" (uniform 401 + constant-time check).
-pub async fn login_handler(
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/login",
+    tag = "auth",
+    responses(
+        (status = 200, description = "Log in", content_type = "text/plain", body = String)
+    )
+)]
+pub(crate) async fn login_handler(
     State(state): State<SharedAppState>,
     Json(req): Json<CredentialsRequest>,
 ) -> Result<Response, AuthApiError> {
@@ -305,6 +326,14 @@ pub async fn login_handler(
 }
 
 /// `GET /api/v1/auth/2fa/status`: the current user's TOTP enrollment state.
+#[utoipa::path(
+    get,
+    path = "/api/v1/auth/2fa/status",
+    tag = "auth",
+    responses(
+        (status = 200, description = "Two-factor status", body = crate::auth::TotpStatusResponse)
+    )
+)]
 pub async fn two_factor_status_handler(
     State(state): State<SharedAppState>,
     AuthenticatedUser(user_id): AuthenticatedUser,
@@ -324,6 +353,14 @@ pub async fn two_factor_status_handler(
 /// `POST /api/v1/auth/2fa/enroll`: generates a new TOTP secret (held by the server,
 /// awaiting activation) and returns the URI to scan for import. If already activated,
 /// the old binding is disabled first and then rebuilt (re-enrollment).
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/2fa/enroll",
+    tag = "auth",
+    responses(
+        (status = 200, description = "Begin two-factor enrollment", body = crate::auth::TotpEnrollResponse)
+    )
+)]
 pub async fn two_factor_enroll_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
@@ -359,6 +396,14 @@ pub async fn two_factor_enroll_handler(
 }
 
 /// `POST /api/v1/auth/2fa/activate`: confirms with the code and activates TOTP (concludes the enrollment flow).
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/2fa/activate",
+    tag = "auth",
+    responses(
+        (status = 200, description = "Activate two-factor", body = crate::auth::TotpStatusResponse)
+    )
+)]
 pub async fn two_factor_activate_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
@@ -399,6 +444,14 @@ pub async fn two_factor_activate_handler(
 }
 
 /// `POST /api/v1/auth/2fa/disable`: after confirming with the code, disables and clears the TOTP binding.
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/2fa/disable",
+    tag = "auth",
+    responses(
+        (status = 200, description = "Disable two-factor", body = crate::auth::TotpStatusResponse)
+    )
+)]
 pub async fn two_factor_disable_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
@@ -444,7 +497,15 @@ pub async fn two_factor_disable_handler(
 }
 
 /// `POST /api/v1/auth/logout`: revokes the session and clears the cookie.
-pub async fn logout_handler(
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/logout",
+    tag = "auth",
+    responses(
+        (status = 204, description = "Log out", content_type = "text/plain", body = String)
+    )
+)]
+pub(crate) async fn logout_handler(
     State(state): State<SharedAppState>,
     req: axum::extract::Request,
 ) -> Response {
@@ -490,6 +551,14 @@ pub async fn logout_handler(
 }
 
 /// `GET /api/v1/auth/me`: returns the current session user.
+#[utoipa::path(
+    get,
+    path = "/api/v1/auth/me",
+    tag = "auth",
+    responses(
+        (status = 200, description = "The authenticated session", body = crate::auth::SessionResponse)
+    )
+)]
 pub async fn me_handler(
     State(state): State<SharedAppState>,
     AuthenticatedUser(user_id): AuthenticatedUser,

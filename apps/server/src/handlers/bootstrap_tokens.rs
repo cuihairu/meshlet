@@ -8,7 +8,17 @@ use crate::service::{create_bootstrap_token, list_bootstrap_tokens, revoke_boots
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
-
+#[utoipa::path(
+    post,
+    path = "/api/v1/networks/{network_id}/bootstrap-tokens",
+    tag = "bootstrap-tokens",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+    ),
+    responses(
+        (status = 200, description = "Create a bootstrap token", body = service::CreateBootstrapTokenResponse)
+    )
+)]
 pub(crate) async fn create_bootstrap_token_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
@@ -65,7 +75,18 @@ pub(crate) async fn list_bootstrap_tokens_handler(
     let guard = state.mesh.lock().unwrap();
     Ok(Json(list_bootstrap_tokens(&guard, &network_id)?))
 }
-
+#[utoipa::path(
+    delete,
+    path = "/api/v1/networks/{network_id}/bootstrap-tokens/{token_id}",
+    tag = "bootstrap-tokens",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+        ("token_id" = String, Path, description = "token_id"),
+    ),
+    responses(
+        (status = 204, description = "Revoke a bootstrap token")
+    )
+)]
 pub(crate) async fn revoke_bootstrap_token_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,

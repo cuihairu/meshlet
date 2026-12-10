@@ -7,7 +7,17 @@ use crate::service::{create_host_forward, delete_host_forward, list_host_forward
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
-
+#[utoipa::path(
+    post,
+    path = "/api/v1/networks/{network_id}/host-forwards",
+    tag = "host-forwards",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+    ),
+    responses(
+        (status = 200, description = "Create a host forward", body = service::HostForwardView)
+    )
+)]
 pub(crate) async fn create_host_forward_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
@@ -92,7 +102,18 @@ pub(crate) async fn create_host_forward_handler(
     );
     Ok((StatusCode::CREATED, Json(view)))
 }
-
+#[utoipa::path(
+    delete,
+    path = "/api/v1/networks/{network_id}/host-forwards/{alias_id}",
+    tag = "host-forwards",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+        ("alias_id" = String, Path, description = "alias_id"),
+    ),
+    responses(
+        (status = 204, description = "Delete a host forward")
+    )
+)]
 pub(crate) async fn delete_host_forward_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,

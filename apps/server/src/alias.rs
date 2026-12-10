@@ -29,7 +29,18 @@ pub fn routes() -> Router<SharedAppState> {
         )
 }
 
-async fn create_alias_handler(
+#[utoipa::path(
+    post,
+    path = "/api/v1/networks/{network_id}/aliases",
+    tag = "aliases",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+    ),
+    responses(
+        (status = 200, description = "Create an alias", body = crate::service::AliasView)
+    )
+)]
+pub(crate) async fn create_alias_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
     CsrfHeader: CsrfHeader,
@@ -105,7 +116,18 @@ async fn create_alias_handler(
     Ok((StatusCode::CREATED, Json(view)))
 }
 
-async fn list_aliases_handler(
+#[utoipa::path(
+    get,
+    path = "/api/v1/networks/{network_id}/aliases",
+    tag = "aliases",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+    ),
+    responses(
+        (status = 200, description = "List aliases", body = crate::service::AliasView)
+    )
+)]
+pub(crate) async fn list_aliases_handler(
     State(state): State<SharedAppState>,
     AuthenticatedUser(_user): AuthenticatedUser,
     axum::extract::Path(network_id): axum::extract::Path<String>,
@@ -114,7 +136,19 @@ async fn list_aliases_handler(
     Ok(Json(crate::service::list_aliases(&guard, &network_id)?))
 }
 
-async fn get_alias_handler(
+#[utoipa::path(
+    get,
+    path = "/api/v1/networks/{network_id}/aliases/{alias_id}",
+    tag = "aliases",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+        ("alias_id" = String, Path, description = "alias_id"),
+    ),
+    responses(
+        (status = 200, description = "Read one alias", body = crate::service::AliasView)
+    )
+)]
+pub(crate) async fn get_alias_handler(
     State(state): State<SharedAppState>,
     AuthenticatedUser(_user): AuthenticatedUser,
     axum::extract::Path((network_id, alias_id)): axum::extract::Path<(String, String)>,
@@ -127,7 +161,19 @@ async fn get_alias_handler(
     )?))
 }
 
-async fn delete_alias_handler(
+#[utoipa::path(
+    delete,
+    path = "/api/v1/networks/{network_id}/aliases/{alias_id}",
+    tag = "aliases",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+        ("alias_id" = String, Path, description = "alias_id"),
+    ),
+    responses(
+        (status = 204, description = "Delete an alias")
+    )
+)]
+pub(crate) async fn delete_alias_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
     CsrfHeader: CsrfHeader,

@@ -1,0 +1,6368 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Meshlet control-plane API",
+    "description": "Network control plane: networks, devices, routing, telemetry.",
+    "license": {
+      "name": "Apache-2.0",
+      "identifier": "Apache-2.0"
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/v1/agent/device/applied": {
+      "post": {
+        "tags": [
+          "agent"
+        ],
+        "operationId": "receipt_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyReceipt"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Report the applied plan",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/device/desired": {
+      "get": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "`GET /api/v1/agent/device/desired`: this device's desired dataplane plan.",
+        "description": "Returns a [`meshlet_network::DevicePlan`] — a **structured configuration\nobject** (§16.4): the typed tunnel/routing/NAT plan + `desired_config_hash`.\nThe server **never** hands out Shell commands; the agent consumes typed\nobjects only and replays its local backend as needed. `private_key` in the\nplan is always `null` (ADR-010: the private key never leaves the device;\nthe agent injects it locally).\n\nWhen the server has `[dataplane] enabled = false` this returns 503 (the\nplan becomes available once the admin enables it, and the agent may retry);\nit never returns an empty plan — so the agent does not mistake \"not\nconfigured\" for \"already in effect\".",
+        "operationId": "desired_device_plan_handler",
+        "responses": {
+          "200": {
+            "description": "The desired device plan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DevicePlan"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/device/peers/endpoints": {
+      "get": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "`GET /api/v1/agent/device/peers/endpoints`: the list of peer candidate\nendpoints this device can connect to directly (§12 P2P, agent view).",
+        "description": "The same aggregation as [`peers_endpoints_handler`], but without a network\nID path parameter — the agent credential itself is the identity, and the\nnetwork is resolved from the device record (the same rule as\n`desired_device_plan_handler`). The agent can therefore fetch candidates\nwithout knowing the network ID.",
+        "operationId": "agent_peers_endpoints_handler",
+        "responses": {
+          "200": {
+            "description": "Peer endpoints for this agent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeerEndpoints"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/heartbeat": {
+      "post": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "`POST /api/v1/agent/heartbeat`: records one agent report (+ optional\nhandshake time + §12 P2P direct-connect candidate endpoints) and returns\nthe current online determination (state + data source + last evidence time).",
+        "description": "The observed source address (public candidate) comes from the connection\nsocket ([ConnectInfo], wired up on the serve side; tests inject it via\n`request.extensions_mut().insert(ConnectInfo(..))`); the LAN addresses\nreported in the request are enumerated by the agent itself. Candidates are\ntransient advisory data, kept in memory only.",
+        "operationId": "heartbeat_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HeartbeatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Agent heartbeat",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeartbeatResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/publish-health": {
+      "post": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "`POST /api/v1/agent/publish-health`: the agent reports probe results in bulk. The in-memory state and the DB\nmirror are updated in the same transaction; `publish_probe_reports` upserts by probe primary key (one\nlatest evidence row per probe) and only accepts probes belonging to this device.",
+        "operationId": "publish_health_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishHealthRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Report publish health",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishHealthRequest"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/tasks/pending": {
+      "get": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Agent pulls its pending work (`GET /api/v1/agent/tasks/pending`).",
+        "operationId": "pending_handler",
+        "responses": {
+          "200": {
+            "description": "Pending tasks for this agent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/tasks/{id}/ack": {
+      "post": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Agent acknowledges receipt (`POST /api/v1/agent/tasks/{id}/ack`).",
+        "operationId": "ack_handler",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Acknowledge a task",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/tasks/{id}/result": {
+      "post": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Agent returns the result (`POST /api/v1/agent/tasks/{id}/result`).",
+        "operationId": "result_handler",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskResultReport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Report a task result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/audit": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "`GET /api/v1/audit?limit=&offset=`: the audit event list (newest first, paginated).",
+        "operationId": "list_audit_handler",
+        "responses": {
+          "200": {
+            "description": "Paginated audit log",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditPage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/2fa/activate": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "`POST /api/v1/auth/2fa/activate`: confirms with the code and activates TOTP (concludes the enrollment flow).",
+        "operationId": "two_factor_activate_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TotpCodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Activate two-factor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TotpStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/2fa/disable": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "`POST /api/v1/auth/2fa/disable`: after confirming with the code, disables and clears the TOTP binding.",
+        "operationId": "two_factor_disable_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TotpCodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Disable two-factor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TotpStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/2fa/enroll": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "`POST /api/v1/auth/2fa/enroll`: generates a new TOTP secret (held by the server,\nawaiting activation) and returns the URI to scan for import. If already activated,\nthe old binding is disabled first and then rebuilt (re-enrollment).",
+        "operationId": "two_factor_enroll_handler",
+        "responses": {
+          "200": {
+            "description": "Begin two-factor enrollment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TotpEnrollResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/2fa/status": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "`GET /api/v1/auth/2fa/status`: the current user's TOTP enrollment state.",
+        "operationId": "two_factor_status_handler",
+        "responses": {
+          "200": {
+            "description": "Two-factor status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TotpStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/bootstrap": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "`POST /api/v1/auth/bootstrap`: only usable on an empty database; creates the first admin and logs in immediately.",
+        "operationId": "bootstrap_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Bootstrap the first administrator",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/login": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "`POST /api/v1/auth/login`: verifies the password and issues a session cookie on success.\nDoes not distinguish \"unknown user\" from \"wrong password\" (uniform 401 + constant-time check).",
+        "operationId": "login_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Log in",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "`POST /api/v1/auth/logout`: revokes the session and clears the cookie.",
+        "operationId": "logout_handler",
+        "responses": {
+          "204": {
+            "description": "Log out",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/me": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "`GET /api/v1/auth/me`: returns the current session user.",
+        "operationId": "me_handler",
+        "responses": {
+          "200": {
+            "description": "The authenticated session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/tokens": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "`GET /api/v1/auth/tokens`: the current user's token list (no token\nmaterial at all).",
+        "operationId": "list_tokens_handler",
+        "responses": {
+          "200": {
+            "description": "List API tokens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiTokenView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "`POST /api/v1/auth/tokens`: issue a machine credential (the raw token is\nreturned this once only).",
+        "operationId": "create_token_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create an API token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiTokenCreated"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/tokens/{token_id}": {
+      "delete": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "`DELETE /api/v1/auth/tokens/{token_id}`: revoke (takes effect at once;\nonly the owner can revoke).",
+        "operationId": "revoke_token_handler",
+        "parameters": [
+          {
+            "name": "token_id",
+            "in": "path",
+            "description": "token_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoke an API token"
+          }
+        }
+      }
+    },
+    "/api/v1/device-registrations": {
+      "post": {
+        "tags": [
+          "registrations"
+        ],
+        "summary": "Device bootstrap registration (public endpoint; the device arrives with a\nbootstrap token, no user session). Records a Pending request and issues the\nagent credentials — the credentials are returned **exactly once** (§11.3).",
+        "operationId": "register_device_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterDeviceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Register a device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisterDeviceResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/enroll": {
+      "post": {
+        "tags": [
+          "registrations"
+        ],
+        "operationId": "enroll_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrollRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Enroll an agent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrollResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks": {
+      "get": {
+        "tags": [
+          "networks"
+        ],
+        "operationId": "list_networks_handler",
+        "responses": {
+          "200": {
+            "description": "List networks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "networks"
+        ],
+        "operationId": "create_network_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateNetworkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create a network",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/aliases": {
+      "get": {
+        "tags": [
+          "aliases"
+        ],
+        "operationId": "list_aliases_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List aliases",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AliasView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "aliases"
+        ],
+        "operationId": "create_alias_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAliasRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create an alias",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AliasView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/aliases/{alias_id}": {
+      "get": {
+        "tags": [
+          "aliases"
+        ],
+        "operationId": "get_alias_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "alias_id",
+            "in": "path",
+            "description": "alias_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read one alias",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AliasView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "aliases"
+        ],
+        "operationId": "delete_alias_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "alias_id",
+            "in": "path",
+            "description": "alias_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete an alias"
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/bootstrap-tokens": {
+      "post": {
+        "tags": [
+          "bootstrap-tokens"
+        ],
+        "operationId": "create_bootstrap_token_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateBootstrapTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create a bootstrap token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateBootstrapTokenResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/bootstrap-tokens/{token_id}": {
+      "delete": {
+        "tags": [
+          "bootstrap-tokens"
+        ],
+        "operationId": "revoke_bootstrap_token_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "token_id",
+            "in": "path",
+            "description": "token_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoke a bootstrap token"
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/config-revisions": {
+      "get": {
+        "tags": [
+          "revisions"
+        ],
+        "summary": "`GET /api/v1/networks/{network_id}/config-revisions`: all revisions (ascending).",
+        "operationId": "list_revisions_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List config revisions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevisionView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/config-revisions/{revision}": {
+      "get": {
+        "tags": [
+          "revisions"
+        ],
+        "summary": "`GET /api/v1/networks/{network_id}/config-revisions/{revision}`: revision detail.",
+        "operationId": "get_revision_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "path",
+            "description": "revision",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read one config revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevisionView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/config-revisions/{revision}/apply": {
+      "post": {
+        "tags": [
+          "revisions"
+        ],
+        "summary": "`POST .../config-revisions/{revision}/apply`: apply that revision to the real environment.",
+        "description": "Returns the current view of the revision — `apply_status` is the verdict; a backend\nfailure likewise returns 200, but with the state `failed` and an `error_summary`\nexplaining why (failures stay visible, never disguised as success).",
+        "operationId": "apply_revision_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "path",
+            "description": "revision",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Apply a config revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevisionView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/config-revisions/{revision}/rollback": {
+      "post": {
+        "tags": [
+          "revisions"
+        ],
+        "summary": "`POST .../config-revisions/{revision}/rollback`: roll back a `Failed` revision.\nRollback may only touch Meshlet-owned objects (ADR-007) and must not clear system routes (§10.3).",
+        "operationId": "rollback_revision_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "path",
+            "description": "revision",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Roll back to a config revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevisionView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/devices": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "operationId": "list_devices_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List the devices of a network",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/devices/{device_id}/approve": {
+      "post": {
+        "tags": [
+          "registrations"
+        ],
+        "summary": "Approve a registration: the Pending request is promoted to a device (this is\nwhen the overlay address gets allocated), and a new revision is pushed along\nwith the desired config; the Pending credential is voided and replaced with\na fresh one (returned exactly once).",
+        "operationId": "approve_registration_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "device_id",
+            "in": "path",
+            "description": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Approve a registration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApproveRegistrationResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/devices/{device_id}/deny": {
+      "post": {
+        "tags": [
+          "registrations"
+        ],
+        "summary": "Deny a registration: the request is removed and the Pending credential is\nvoided. No revision is recorded (the desired config has never included a\nPending request).",
+        "operationId": "deny_registration_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "device_id",
+            "in": "path",
+            "description": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deny a registration"
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/devices/{device_id}/labels": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "MT-005 device label update (`POST /api/v1/networks/{network_id}/devices/{device_id}/labels`).\nLabels are routing metadata: no revision is recorded and no desired-config\napply is triggered; the in-memory change and persistence happen in one\ncritical section, and the audit entry commits in the same transaction as the\nlabels (\"no audit trail, no pass-through\").",
+        "operationId": "set_device_labels_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "device_id",
+            "in": "path",
+            "description": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetDeviceLabelsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Replace a device's labels",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/devices/{device_id}/revoke": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "operationId": "revoke_device_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "device_id",
+            "in": "path",
+            "description": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Revoke a device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevisionRef"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/diagnostics": {
+      "get": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "`GET /api/v1/networks/{network_id}/diagnostics`: the latest diagnostics\nrun. Never run → 404 (the message names POST as the way to trigger one).",
+        "operationId": "get_diagnostics_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Diagnostics for a network",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiagnosticsReport"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/host-forwards": {
+      "post": {
+        "tags": [
+          "host-forwards"
+        ],
+        "operationId": "create_host_forward_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateHostForwardRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create a host forward",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostForwardView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/host-forwards/{alias_id}": {
+      "delete": {
+        "tags": [
+          "host-forwards"
+        ],
+        "operationId": "delete_host_forward_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "alias_id",
+            "in": "path",
+            "description": "alias_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete a host forward"
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/invites": {
+      "post": {
+        "tags": [
+          "invites"
+        ],
+        "operationId": "create_invite_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateInviteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create an invitation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateInviteResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/invites/{invite_id}": {
+      "delete": {
+        "tags": [
+          "invites"
+        ],
+        "operationId": "revoke_invite_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "invite_id",
+            "in": "path",
+            "description": "invite_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoke an invitation"
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/netcheck": {
+      "get": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "`GET /api/v1/networks/{network_id}/netcheck`: layered fault statistics\naggregated across every device that reported a netcheck verdict — overall\ndistribution, finding co-occurrence (ranked by unhealthy runs), per-device\nscore trend and a day-bucketed timeline. An empty ledger returns an empty\naggregate (200), never an error: \"no data yet\" is a real answer, not a fault.",
+        "operationId": "get_netcheck_aggregate_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Aggregated netcheck results",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetCheckAggregate"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/peers/endpoints": {
+      "get": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "`GET /api/v1/networks/{network_id}/peers/endpoints`: the list of peer\ncandidate endpoints this device can connect to directly (§12 P2P).",
+        "description": "- Credential: agent device Bearer (the same authentication boundary as\n  heartbeat/plan);\n- Returns the [`meshlet_domain::peer_endpoints_for`] result: excludes self,\n  non-Active peers, peers that have not reported candidates, and peers\n  outside this device's routable segment; deterministic ordering by\n  device_id;\n- The same segment rule as peer AllowedIPs: a segmented network takes its\n  own segment prefix, a single-segment network takes the whole overlay\n  (`device_plan::segment_for` is reused).",
+        "operationId": "peers_endpoints_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Peer endpoints for a network",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeerEndpoints"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/publish/dns-records": {
+      "post": {
+        "tags": [
+          "publish"
+        ],
+        "operationId": "create_dns_record_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePublishDnsRecordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create a DNS record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishDnsRecordView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/publish/dns-records/{record_id}": {
+      "get": {
+        "tags": [
+          "publish"
+        ],
+        "operationId": "get_dns_record_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "record_id",
+            "in": "path",
+            "description": "record_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read a DNS record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishDnsRecordView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/publish/forwards": {
+      "post": {
+        "tags": [
+          "publish"
+        ],
+        "operationId": "create_forward_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePublishForwardRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create a published forward",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishForwardView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/publish/forwards/{forward_id}": {
+      "get": {
+        "tags": [
+          "publish"
+        ],
+        "operationId": "get_forward_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "forward_id",
+            "in": "path",
+            "description": "forward_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read a published forward",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishForwardView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/publish/http-routes": {
+      "post": {
+        "tags": [
+          "publish"
+        ],
+        "operationId": "create_http_route_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePublishHttpRouteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create an HTTP route",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishHttpRouteView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/publish/http-routes/{route_id}": {
+      "get": {
+        "tags": [
+          "publish"
+        ],
+        "operationId": "get_http_route_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "route_id",
+            "in": "path",
+            "description": "route_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read an HTTP route",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishHttpRouteView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/publish/probes": {
+      "post": {
+        "tags": [
+          "publish"
+        ],
+        "operationId": "create_probe_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePublishProbeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create a health probe",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishProbeView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/publish/probes/{probe_id}": {
+      "get": {
+        "tags": [
+          "publish"
+        ],
+        "operationId": "get_probe_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "probe_id",
+            "in": "path",
+            "description": "probe_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read a health probe",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishProbeView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/registrations": {
+      "get": {
+        "tags": [
+          "registrations"
+        ],
+        "operationId": "list_registrations_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List pending registrations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrationView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/routes": {
+      "post": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "create_route_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRouteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Publish a LAN route",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/routes/{route_id}": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "get_route_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "route_id",
+            "in": "path",
+            "description": "route_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read one route",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/segment-grants": {
+      "get": {
+        "tags": [
+          "segments"
+        ],
+        "operationId": "list_segment_grants_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List segment grants",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SegmentGrantView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "segments"
+        ],
+        "operationId": "create_segment_grant_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSegmentGrantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Grant a segment to a device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SegmentGrantView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/segment-grants/{grant_id}": {
+      "delete": {
+        "tags": [
+          "segments"
+        ],
+        "operationId": "revoke_segment_grant_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "grant_id",
+            "in": "path",
+            "description": "grant_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoke a segment grant"
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/segment-grants/{grant_id}/apply": {
+      "post": {
+        "tags": [
+          "segments"
+        ],
+        "operationId": "apply_segment_grant_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "grant_id",
+            "in": "path",
+            "description": "grant_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Apply a segment grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SegmentGrantView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/segments": {
+      "get": {
+        "tags": [
+          "segments"
+        ],
+        "operationId": "list_segments_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List the segments of a network",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SegmentView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "segments"
+        ],
+        "operationId": "create_segment_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSegmentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create a segment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SegmentView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/tasks": {
+      "get": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Console listing of a network's tasks (`GET /api/v1/networks/{network_id}/tasks`).",
+        "operationId": "list_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List tasks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/tasks/{task_id}/confirm": {
+      "post": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Console confirmation of completion (`POST /api/v1/networks/{network_id}/tasks/{task_id}/confirm`).\nOnly a done task can be confirmed; confirming again is an idempotent 200. A non-terminal task cannot be\nconfirmed -> 409.",
+        "operationId": "confirm_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "task_id",
+            "in": "path",
+            "description": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Confirm a task",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/networks/{network_id}/tasks/{task_id}/retry": {
+      "post": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Console rejection with re-run (`POST /api/v1/networks/{network_id}/tasks/{task_id}/retry`).\nThe original task gets rejected_at and a new generation is dispatched (201 returns the new task).\nNon-terminal -> 409.",
+        "operationId": "retry_handler",
+        "parameters": [
+          {
+            "name": "network_id",
+            "in": "path",
+            "description": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "task_id",
+            "in": "path",
+            "description": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Retry a task",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/openapi.json": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "`GET /api/v1/openapi.json` — the specification generated from the annotated\nhandlers and types.",
+        "description": "Served rather than only committed so a client can fetch the contract the\nrunning build actually implements; the committed copy\n(`docs/public/api/openapi.json`) is regenerated from this and compared in CI.",
+        "operationId": "openapi_handler",
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3.1 specification (JSON)"
+          }
+        }
+      }
+    },
+    "/api/v1/publish/routes/check": {
+      "post": {
+        "tags": [
+          "publish"
+        ],
+        "operationId": "publish_check_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishCheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Validate a candidate publish route",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishCheckResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/release-index": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "`GET /api/v1/release-index` — serve the hub-hosted channel release index in the\nexact `meshlet_updater::ReleaseIndex` document shape the client side parses\n(`decide_update` consumes this; channel isolation happens at decision time, so\none document legitimately carries both channels). Built through\n`ChannelRelease`/`ReleaseChannel` rather than a hand-rolled struct so the wire\ncontract cannot drift from the checker.",
+        "operationId": "release_index_handler",
+        "responses": {
+          "200": {
+            "description": "Channel release index served by the hub",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseIndex"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/system/backup": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "operationId": "backup_handler",
+        "responses": {
+          "200": {
+            "description": "Write a control-plane backup",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/system/metrics": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "`GET /api/v1/system/metrics`: Prometheus text format (management-plane auth: session\nor a read-scope API Token — external monitoring scrapes with a read token, see\n`docs/guide/external-caller.md`).",
+        "operationId": "metrics_handler",
+        "responses": {
+          "200": {
+            "description": "Prometheus metrics",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/system/status": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "operationId": "status_handler",
+        "responses": {
+          "200": {
+            "description": "Control-plane build and health",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/update-manifest": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "operationId": "update_manifest_handler",
+        "responses": {
+          "200": {
+            "description": "Public update descriptor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateManifest"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AliasView": {
+        "type": "object",
+        "required": [
+          "id",
+          "network_id",
+          "lan_route_id",
+          "alias_cidr",
+          "target_cidr",
+          "translation_mode",
+          "status",
+          "revision_id",
+          "apply_status"
+        ],
+        "properties": {
+          "alias_cidr": {
+            "type": "string"
+          },
+          "apply_status": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "lan_route_id": {
+            "type": "string"
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "revision_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Desired-config revision id produced by this change (ADR-009).",
+            "minimum": 0
+          },
+          "status": {
+            "type": "string",
+            "description": "`pending` / `applied` / `failed` (the mapping's own desired state)."
+          },
+          "target_cidr": {
+            "type": "string",
+            "description": "Real target CIDR = the destination CIDR of the bound route (derived on the\nserver; the client cannot specify it)."
+          },
+          "translation_mode": {
+            "type": "string"
+          }
+        }
+      },
+      "ApiTokenCreated": {
+        "type": "object",
+        "required": [
+          "id",
+          "token",
+          "name",
+          "scopes",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string",
+            "description": "The raw token, returned **this once only** (`mlt_` + 64 hex)."
+          }
+        }
+      },
+      "ApiTokenView": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "scopes",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "revoked_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scopes": {
+            "type": "string"
+          }
+        }
+      },
+      "ApplyReceipt": {
+        "type": "object",
+        "required": [
+          "desired_revision",
+          "plan_hash"
+        ],
+        "properties": {
+          "desired_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plan_hash": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ApproveRegistrationResponse": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "network_id",
+          "virtual_ipv4",
+          "fingerprint",
+          "revision_id",
+          "apply_status",
+          "approved_at"
+        ],
+        "properties": {
+          "apply_status": {
+            "type": "string"
+          },
+          "approved_at": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string",
+            "description": "Device public-key fingerprint (SHA-256; the server stores no private-key\nmaterial)."
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "revision_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "**No agent credential included**: the credential issued at registration is\nbound to the device id (approval keeps the same id), and the device keeps\npulling plans with its original credential; rotation would only orphan a\ncredential nobody can deliver.",
+            "minimum": 0
+          },
+          "virtual_ipv4": {
+            "type": "string",
+            "description": "Overlay address assigned only at approval time (ADR-004 sequential\nallocation)."
+          }
+        }
+      },
+      "AuditEvent": {
+        "type": "object",
+        "description": "Audit event view (a list-response entry; no raw credential material).",
+        "required": [
+          "id",
+          "created_at",
+          "action",
+          "target_type"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actor_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "target_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_type": {
+            "type": "string"
+          }
+        }
+      },
+      "AuditPage": {
+        "type": "object",
+        "required": [
+          "total",
+          "events"
+        ],
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditEvent"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "AuthorizationPolicy": {
+        "type": "object",
+        "description": "Authorization is checked before a service connection is opened. Empty\nsource networks do not grant access and a required bearer token cannot be\nsatisfied by IP allowlisting alone.",
+        "properties": {
+          "allowed_bearer_tokens": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowed_source_cidrs": {
+            "type": "string"
+          }
+        }
+      },
+      "BackupResponse": {
+        "type": "object",
+        "description": "Response of `POST /api/v1/system/backup`.",
+        "required": [
+          "path",
+          "created_at",
+          "bytes",
+          "networks",
+          "devices",
+          "routes",
+          "invites",
+          "revisions"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "devices": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "invites": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "networks": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "path": {
+            "type": "string"
+          },
+          "revisions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "routes": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "BootstrapTokenView": {
+        "type": "object",
+        "required": [
+          "id",
+          "network_id",
+          "used_count",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "max_uses": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "revoked_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "used_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "ChannelRelease": {
+        "type": "object",
+        "description": "One entry of the remote release index, tagged with its channel.",
+        "required": [
+          "channel",
+          "version",
+          "url",
+          "sha256"
+        ],
+        "properties": {
+          "channel": {
+            "$ref": "#/components/schemas/ReleaseChannel"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string",
+            "description": "semver string (\"1.2.3\", prereleases allowed); unparseable entries are\nskipped by the decision rather than aborting the whole check."
+          }
+        }
+      },
+      "CreateAliasRequest": {
+        "type": "object",
+        "required": [
+          "lan_route_id",
+          "alias_cidr"
+        ],
+        "properties": {
+          "alias_cidr": {
+            "type": "string"
+          },
+          "lan_route_id": {
+            "type": "string",
+            "description": "The bound LAN Route (must exist and have `route_mode = \"alias\"`, ADR-006\nunit semantics)."
+          },
+          "translation_mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`dnat_snat` (default) or `dnat_only`."
+          }
+        }
+      },
+      "CreateBootstrapTokenRequest": {
+        "type": "object",
+        "description": "Bootstrap token: a long-lived, reusable registration-entry credential,\ndistinct from a one-time invitation.",
+        "properties": {
+          "max_uses": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Use-count cap; default unlimited (a bootstrap token is a long-lived entry,\nnot a single-use invitation).",
+            "minimum": 0
+          }
+        }
+      },
+      "CreateBootstrapTokenResponse": {
+        "type": "object",
+        "required": [
+          "token_id",
+          "token"
+        ],
+        "properties": {
+          "max_uses": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "token": {
+            "type": "string",
+            "description": "The raw bootstrap token is returned **only this once**; the server stores\nonly the SHA-256 digest (§11.3)."
+          },
+          "token_id": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateHostForwardRequest": {
+        "type": "object",
+        "required": [
+          "gateway_device_id",
+          "target_ipv4",
+          "alias_ipv4"
+        ],
+        "properties": {
+          "alias_ipv4": {
+            "type": "string",
+            "description": "Virtual host address (must be a /32 of the same length as the target,\nand must not fall inside the overlay)."
+          },
+          "gateway_device_id": {
+            "type": "string",
+            "description": "Active gateway device of this network: traffic enters the LAN of the\ntarget host through it."
+          },
+          "target_ipv4": {
+            "type": "string",
+            "description": "Real host address inside the LAN (not a CIDR; Host Forward converts it\nto a /32 on the server side)."
+          },
+          "translation_mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`dnat_snat` (default, for LANs without a return route) or `dnat_only`."
+          }
+        }
+      },
+      "CreateInviteRequest": {
+        "type": "object",
+        "properties": {
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ISO-8601 expiry time; omitted means never expires."
+          },
+          "max_uses": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Use-count cap; default 1 (one-time invitation, ADR-010).",
+            "minimum": 0
+          }
+        }
+      },
+      "CreateInviteResponse": {
+        "type": "object",
+        "required": [
+          "invite_id",
+          "token"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "invite_id": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string",
+            "description": "The raw Token is returned **only this once**; the server stores only the\nSHA-256 digest (§11.3)."
+          }
+        }
+      },
+      "CreateNetworkRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "overlay_cidr"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "overlay_cidr": {
+            "type": "string"
+          }
+        }
+      },
+      "CreatePublishDnsRecordRequest": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "name",
+          "address",
+          "ttl",
+          "bind_address",
+          "internal_suffix"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "bind_address": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "internal_suffix": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "ttl": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreatePublishForwardRequest": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "protocol",
+          "listener_address",
+          "backend_address"
+        ],
+        "properties": {
+          "allowed_bearer_tokens": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowed_source_cidrs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "backend_address": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "listener_address": {
+            "type": "string"
+          },
+          "protocol": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreatePublishHttpRouteRequest": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "hostname",
+          "path_prefix",
+          "backend_address",
+          "listener_address"
+        ],
+        "properties": {
+          "allowed_bearer_tokens": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowed_source_cidrs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "backend_address": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "listener_address": {
+            "type": "string"
+          },
+          "path_prefix": {
+            "type": "string"
+          },
+          "tls_passthrough": {
+            "type": "boolean",
+            "description": "The old name `tls_termination` is still accepted (callers predating the M1 rename must not break): it always\ndescribed passthrough rather than termination. Responses always emit the new name."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreatePublishProbeRequest": {
+        "type": "object",
+        "description": "Flat request body (no serde externally tagged enum): `target_kind` is `tcp` or `http`;\nhttp probes must carry `path` + `expected_status`.",
+        "required": [
+          "device_id",
+          "target_kind",
+          "address",
+          "timeout_secs",
+          "interval_secs"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "expected_status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "interval_secs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_kind": {
+            "type": "string"
+          },
+          "timeout_secs": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateRouteRequest": {
+        "type": "object",
+        "required": [
+          "gateway_device_id",
+          "destination_cidr",
+          "return_path_mode"
+        ],
+        "properties": {
+          "destination_cidr": {
+            "type": "string"
+          },
+          "gateway_device_id": {
+            "type": "string",
+            "description": "Gateway device (must be an Active device of this network, ADR-005)."
+          },
+          "return_path_mode": {
+            "type": "string",
+            "description": "`dual_route` or `controlled_snat` (required, ADR-005)."
+          },
+          "route_mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`direct` (default) or `alias`."
+          }
+        }
+      },
+      "CreateSegmentGrantRequest": {
+        "type": "object",
+        "required": [
+          "source_segment_id",
+          "destination_segment_id"
+        ],
+        "properties": {
+          "destination_segment_id": {
+            "type": "string"
+          },
+          "source_segment_id": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateSegmentRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "cidr"
+        ],
+        "properties": {
+          "cidr": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateTokenRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "scopes"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "A label that makes the token recognizable to humans (e.g. `cockpit`,\n`ci-pipeline`)."
+          },
+          "scopes": {
+            "type": "string",
+            "description": "`read` or `write` (write implies read)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CredentialsRequest": {
+        "type": "object",
+        "required": [
+          "email",
+          "password"
+        ],
+        "properties": {
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "TOTP verification code (second factor). Provide it when this user has 2FA enabled; ignored otherwise."
+          },
+          "email": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DataplaneEvidence": {
+        "type": "object",
+        "description": "Dataplane evidence measured on the device side (echoed back by the agent heartbeat, §7.5/§12.4):\nkernel readings + large-packet probe. Each field being `None` means \"not obtainable locally\"\n(missing tool / probe unreachable); the server treats it as \"evidence missing\" and never invents defaults.",
+        "properties": {
+          "mtu_probe_payload": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Large-packet probe: `ping -M do` reached an overlay peer successfully with this payload size\n(`None` = not probed or the probe failed — the planned MTU is unavailable on the path or the peer is unreachable).",
+            "minimum": 0
+          },
+          "nat_rules_present": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Meshlet NAT rules exist in the local kernel (scanned by ownership comment; gateway-device related)."
+          },
+          "nat_snat_rules_present": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Meshlet-managed SNAT rules exist in the local kernel (POSTROUTING chain); combined with\n`nat_rules_present` to distinguish `dnat_snat` from `dnat_only` — the latter keeps the\noriginal source address, ADR-005 (kernel-measured reading; `None` = not reported or unobservable)."
+          },
+          "tunnel_mtu": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Actual MTU of the tunnel interface (local reading from `ip link show`).",
+            "minimum": 0
+          }
+        }
+      },
+      "DefaultRoute": {
+        "type": "object",
+        "description": "One IPv4 default route (`0.0.0.0/0`). More than one of these means the host\nmay flip its egress path — the drift mechanism behind task #84.",
+        "required": [
+          "via",
+          "interface",
+          "metric"
+        ],
+        "properties": {
+          "interface": {
+            "type": "string",
+            "description": "Interface alias (`WLAN 7`, `ZeroTier One [...]`, …); empty = not obtained."
+          },
+          "metric": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Effective metric (route + interface metric); 0 = unknown.",
+            "minimum": 0
+          },
+          "via": {
+            "type": "string"
+          }
+        }
+      },
+      "DeviceId": {
+        "type": "string",
+        "description": "设备标识。"
+      },
+      "DevicePlan": {
+        "type": "object",
+        "description": "The device dataplane plan: the **structured configuration object** the server pushes to the agent\n(§16.4: the agent only executes typed objects and never runs arbitrary shell commands handed down\nby the server).\n\n- `tunnel`: this device's tunnel (the private key is injected locally by the agent and never\n  carried by the server — the private key never leaves the client, ADR-010);\n- `routes`: the destination subnets this device forwards over the tunnel (the overlay + LANs/Aliases\n  published by others; its own local subnet is not fed back);\n- `nat_rules`: the NAT rules this device should push when acting as a gateway (planning-layer\n  rendering, ownership comment `meshlet alias {id}`); empty = not a gateway or the mapping was deleted;\n- `hub_address`: the hub's overlay address (allocated by the server IPAM) — used only for agent-local\n  diagnostics (the target of the planned-MTU large-packet probe), not part of the kernel configuration;\n- `publish`: the service publishing plan (R-06, [`meshlet_publish::PublishPlan`]): the L4 forwarding /\n  HTTP routes / DNS sockets and probe schedule this device should bind; absent (`None`, old servers)\n  means this device has no publishing configuration;\n- `desired_config_hash`: the desired configuration hash this plan corresponds to — the agent uses it\n  to decide \"replay only when something changed\" (§10.1).",
+        "required": [
+          "tunnel",
+          "routes",
+          "nat_rules",
+          "desired_config_hash"
+        ],
+        "properties": {
+          "desired_config_hash": {
+            "type": "string"
+          },
+          "desired_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "hub_address": {
+            "type": "string",
+            "description": "The hub overlay address; absent (old servers) means unknown — probing is skipped accordingly."
+          },
+          "hub_port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "nat_rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NatRule"
+            }
+          },
+          "publish": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PublishPlan",
+                "description": "The service publishing plan; absent (old servers / this device has nothing to publish) means `None`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "routes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RouteConfig"
+            }
+          },
+          "ssh_config": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SshConfigPlan",
+                "description": "The SSH alias distribution section (`ssh_config`): carried only when the hub turns it on\nexplicitly. Omitted from serialization when absent (`skip_serializing_if`) — so the hash of\nplans from old servers is unchanged and an upgrade triggers no needless network-wide replay."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tunnel": {
+            "$ref": "#/components/schemas/TunnelConfig"
+          }
+        }
+      },
+      "DeviceView": {
+        "type": "object",
+        "required": [
+          "id",
+          "network_id",
+          "name",
+          "virtual_ipv4",
+          "public_key",
+          "fingerprint",
+          "status",
+          "created_at",
+          "online_state",
+          "presence_source",
+          "direct_links",
+          "labels"
+        ],
+        "properties": {
+          "approved_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Approval time: bootstrap-registration path = the moment of approval\n(created_at is the request time); the invitation path is `None` (the two\nmoments hold the same value, no need to show it twice). The console uses\nthis to tell \"just approved\" apart from \"running for a while\"."
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "dataplane_evidence": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DataplaneEvidence",
+                "description": "Dataplane measurement evidence from the latest heartbeat (§7.5); `None` =\nnothing reported yet."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "diagnostics": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NetworkDiagnostics",
+                "description": "R-DIAG network diagnostics three snapshots (route table / interfaces / wg\nreadings); `None` = nothing reported yet or collection failed. The console\ndiagnostics page renders from this."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "direct_links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DirectLinkStatus"
+            },
+            "description": "§12.3 P2P link status report: this device's direct links to each peer\n(direct / direct_pending). Empty = all-relay or nothing reported; the\nconsole renders P2P vs relay from this."
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "labels": {
+            "type": "object",
+            "description": "MT-005 node labels (assigned by the operator; the matching key for\nlabel-based task routing). Empty = unlabeled.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "last_seen_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Time of the last evidence (join / heartbeat / report arrival) — the\nconsole's \"last seen\" value."
+          },
+          "name": {
+            "type": "string"
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "observed_endpoint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "P2P-⑤: source endpoint observed by the hub, format\n`observed_ip:listen_port` (heartbeat source address joined with the wg\nlisten port reported by the agent). `None` = no heartbeat observed or the\nagent reported no port. No private-range filtering — this is the raw\nobservation."
+          },
+          "online_state": {
+            "type": "string",
+            "description": "Online-state verdict: `online` / `tunnel_only` / `offline` (data sources\nbelow)."
+          },
+          "presence_source": {
+            "type": "string",
+            "description": "Data source of the state: `agent_report` / `handshake` / `enrollment` /\n`none` (§12.2)."
+          },
+          "public_endpoint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Public candidate endpoint (only present when the observed address is not\nprivate; same source as the agent's dial candidates, reused by the\ntopology graph / node drilldown). `None` = no observation / not reported,\nor hub and agent share a LAN (the observed address is not public;\nlabeling it public would mislead hole punching)."
+          },
+          "public_key": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "virtual_ipv4": {
+            "type": "string",
+            "example": "10.240.0.8"
+          }
+        }
+      },
+      "DiagnosticCheck": {
+        "type": "object",
+        "description": "One check's result (id/name/layer/status form closed vocabularies, stored as\n`String` for convenient snapshot deserialization; the vocabularies are pinned\nby the constructors below and the `layer` constants).",
+        "required": [
+          "id",
+          "name",
+          "layer",
+          "status",
+          "detail",
+          "suggestion"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string",
+            "description": "Observed facts (including \"why it could not be read\" — the reason for\nunavailable)."
+          },
+          "id": {
+            "type": "string",
+            "description": "Stable identifier (contract field; the console sorts/aligns the §12.7\nchecks by it)."
+          },
+          "layer": {
+            "type": "string",
+            "description": "`control_plane` / `tunnel` / `routing` / `forwarding` / `alias`."
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "`pass` / `fail` / `warning` / `unavailable` / `not_applicable`."
+          },
+          "suggestion": {
+            "type": "string",
+            "description": "Actionable suggestion; an empty string when `pass`."
+          }
+        }
+      },
+      "DiagnosticsReport": {
+        "type": "object",
+        "description": "Full report of one diagnostics run (computed and stored by `POST`,\nreturned deserialized by `GET`).",
+        "required": [
+          "network_id",
+          "checked_at",
+          "checks"
+        ],
+        "properties": {
+          "checked_at": {
+            "type": "string"
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiagnosticCheck"
+            }
+          },
+          "network_id": {
+            "type": "string"
+          }
+        }
+      },
+      "DirectCandidateStatus": {
+        "type": "object",
+        "description": "SEL-004 details of a single direct candidate endpoint (shown in the console peer details).\n\nThe agent aggregates these from the probe window (SEL-001) and reports them via [DirectLinkStatus::candidates]:\nendpoint / RTT / loss / whether it is currently selected / the selection reason. A pure data carrier, no IO.",
+        "required": [
+          "endpoint",
+          "kind",
+          "loss_rate",
+          "selected",
+          "reason"
+        ],
+        "properties": {
+          "endpoint": {
+            "type": "string",
+            "description": "Candidate endpoint (`ip:port`)."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Candidate classification (`lan` / `public`, [crate::p2p::EndpointKind::as_str])."
+          },
+          "loss_rate": {
+            "type": "number",
+            "format": "double",
+            "description": "Loss rate inside the window (0.0..=1.0)."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Selection reason (`current` = the live path; `backup` = not selected; degradation / switching reasons are recorded separately)."
+          },
+          "rtt_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Median RTT inside the window (milliseconds); `None` = no RTT samples (all lost / not measured).",
+            "minimum": 0
+          },
+          "selected": {
+            "type": "boolean",
+            "description": "Whether this is the currently selected direct endpoint."
+          }
+        }
+      },
+      "DirectEndpointReport": {
+        "type": "object",
+        "description": "Local direct-connect entry points reported in the agent heartbeat: this host's wg UDP\nlisten port plus a list of RFC1918 LAN addresses. The public address comes from the\nhub observing the HTTP source address; the agent never self-reports it (self-reports behind NAT are untrustworthy).",
+        "required": [
+          "listen_port",
+          "lan_addrs"
+        ],
+        "properties": {
+          "lan_addrs": {
+            "type": "string",
+            "description": "RFC1918 addresses of this host's interfaces (no port; the port is always `listen_port`)."
+          },
+          "listen_port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "UDP listen port of this host's wg interface (direct peers send packets to it).",
+            "minimum": 0
+          },
+          "punch_suitability": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PunchSuitability",
+                "description": "NET-STAB-11: this host's own STUN punch-suitability verdict, shared with\npeers over the presence channel so the punch budget can weigh both ends'\nNAT behavior ([punch_worth_attempting]). `#[serde(default)]` = older\nagents never sent it (`None` = no evidence, never suppresses a punch).\nAdvisory only: it carries no candidate and never mints or withdraws one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "underlay_addrs": {
+            "type": "string",
+            "description": "Addresses of third-party overlay interfaces (ZeroTier/Tailscale) that this host\nhas explicitly marked trusted in its config. `#[serde(default)]` keeps older\nagents (which never send this field) compatible with newer hubs."
+          }
+        }
+      },
+      "DirectLinkStatus": {
+        "type": "object",
+        "required": [
+          "public_key",
+          "virtual_ipv4",
+          "link_state"
+        ],
+        "properties": {
+          "candidates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DirectCandidateStatus"
+            },
+            "description": "SEL-004 details for every candidate endpoint (endpoint / RTT / loss / current selection and reason).\nEmpty = not reported or probing disabled; the console peer details render from this."
+          },
+          "connection_mode": {
+            "type": "string",
+            "description": "Connection mode (`p2p_direct` / `direct_pending` / `hub_relay`; semantically the same as\n[link_state], but \"relay\" is no longer implied by the default)."
+          },
+          "endpoint": {
+            "type": "string",
+            "description": "Direct endpoint (`ip:port`; empty when relaying / when it could not be obtained)."
+          },
+          "last_handshake_age_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Direct handshake age (seconds) read by the latest probe; `None` = no reading yet (pending /\nread failure). A link freshness signal, not an exact RTT - WireGuard does not expose a per-peer\nRTT, so handshake age is the activity proxy adopted by design (same rule as [classify_probe]).",
+            "minimum": 0
+          },
+          "last_handshake_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix timestamp (seconds) of the last handshake; 0 / `None` = no handshake yet.",
+            "minimum": 0
+          },
+          "link_state": {
+            "type": "string",
+            "description": "`relay` / `direct_pending` / `direct` ([PeerLinkState::as_str])."
+          },
+          "peer_name": {
+            "type": "string",
+            "description": "Peer name (read by the agent from the planned candidates; empty on older agents or when\nunavailable). Shown directly by the UI/CLI; the server still indexes by device identity, with the public key as the key."
+          },
+          "public_key": {
+            "type": "string",
+            "description": "Peer wg public key (the device's unique identity)."
+          },
+          "rtt_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Measured RTT of the direct path on the latest probe (milliseconds); `None` = not measured / probe failed.",
+            "minimum": 0
+          },
+          "rtt_source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RTT reading source, labelled honestly (four states): `probe_ok` = the direct path was measured\nsuccessfully (overlay or the fallback endpoint); `handshake_fresh` = unmeasurable but the last\nhandshake is fresh (the activity evidence is the handshake, not ping - Windows mesh firewalls\noften do not answer ICMP); `probe_failed` = neither path responded and the handshake shows no\nfresh evidence either; `unprobed` = not its turn (probe in flight / no candidate);\n`None` = not measured / an older agent with no source label. The display layer uses this to label the RTT column's source; \"last handshake\" remains the primary evidence of link liveness."
+          },
+          "rx_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total received bytes (reading of the direct wg peer; 0 when relaying).",
+            "minimum": 0
+          },
+          "tx_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total sent bytes (reading of the direct wg peer; 0 when relaying).",
+            "minimum": 0
+          },
+          "virtual_ipv4": {
+            "type": "string",
+            "description": "Peer overlay address."
+          }
+        }
+      },
+      "DnsPlan": {
+        "type": "object",
+        "description": "Split-horizon DNS deployment: where to bind, which suffix to answer, and\nwhat to answer with. Records stay inside `internal_suffix` (enforced by\n[`crate::dns::DnsCatalog`]); public DNS resolution is never overridden.",
+        "required": [
+          "network_id",
+          "internal_suffix",
+          "bind_address"
+        ],
+        "properties": {
+          "bind_address": {
+            "type": "string"
+          },
+          "internal_suffix": {
+            "type": "string"
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DnsRecord"
+            }
+          }
+        }
+      },
+      "DnsRecord": {
+        "type": "object",
+        "required": [
+          "service_id",
+          "name",
+          "address",
+          "ttl",
+          "priority"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "service_id": {
+            "type": "string"
+          },
+          "ttl": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "EndpointCandidate": {
+        "type": "object",
+        "description": "One candidate direct-connect endpoint (ip:port + classification).",
+        "required": [
+          "ip",
+          "port",
+          "kind"
+        ],
+        "properties": {
+          "ip": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/EndpointKind"
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "EndpointKind": {
+        "type": "string",
+        "description": "Candidate endpoint classification (spec: two kinds, public ip:port and LAN ip:port).",
+        "enum": [
+          "lan",
+          "public",
+          "underlay"
+        ]
+      },
+      "EnrollRequest": {
+        "type": "object",
+        "description": "Enrollment request: **must not carry any private-key field**\n(`deny_unknown_fields` enforces it; a client that tries to send a private key\ngets a 400 rejection — private keys never leave the client, §11.2).",
+        "required": [
+          "invite_token",
+          "device_name",
+          "public_key",
+          "platform"
+        ],
+        "properties": {
+          "device_name": {
+            "type": "string"
+          },
+          "invite_token": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "EnrollResponse": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "network_id",
+          "virtual_ipv4",
+          "fingerprint",
+          "agent_token",
+          "revision_id",
+          "apply_status"
+        ],
+        "properties": {
+          "agent_token": {
+            "type": "string",
+            "description": "Agent API credential (Bearer): returned **only this once**; the server\nstores only the SHA-256 digest."
+          },
+          "apply_status": {
+            "type": "string",
+            "description": "Apply status of that revision (a new revision is always `pending` — a DB\nwrite is not the same as being in effect)."
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "revision_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Desired-config revision id produced by this change (ADR-009).",
+            "minimum": 0
+          },
+          "virtual_ipv4": {
+            "type": "string"
+          }
+        }
+      },
+      "ErrorBody": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode"
+          },
+          "details": {
+            "type": "object"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "ErrorCode": {
+        "type": "string",
+        "description": "Unified error codes (§13.7, openapi.yaml `Error.error.code`).",
+        "enum": [
+          "unauthorized",
+          "forbidden",
+          "not_found",
+          "conflict",
+          "validation_failed",
+          "too_many_requests",
+          "apply_failed",
+          "backup_not_configured",
+          "dataplane_not_configured",
+          "internal"
+        ]
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "description": "Unified error response: `{\"error\": {\"code\": \"...\", \"message\": \"...\", \"details\": {}}}`.",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorBody"
+          }
+        }
+      },
+      "Finding": {
+        "type": "object",
+        "description": "One named root-cause finding with its targeted fix.",
+        "required": [
+          "id",
+          "severity",
+          "title",
+          "cause",
+          "remediation"
+        ],
+        "properties": {
+          "cause": {
+            "type": "string",
+            "description": "Why this leads to instability / breakage."
+          },
+          "id": {
+            "type": "string",
+            "description": "Stable identifier (the ledger aggregates by it)."
+          },
+          "remediation": {
+            "type": "string",
+            "description": "The targeted fix for this exact situation."
+          },
+          "severity": {
+            "$ref": "#/components/schemas/Severity"
+          },
+          "title": {
+            "type": "string",
+            "description": "One-line verdict."
+          }
+        }
+      },
+      "ForwardProtocol": {
+        "type": "string",
+        "enum": [
+          "tcp",
+          "udp"
+        ]
+      },
+      "HealthState": {
+        "type": "string",
+        "enum": [
+          "healthy",
+          "unreachable"
+        ]
+      },
+      "HeartbeatRequest": {
+        "type": "object",
+        "properties": {
+          "agent_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The agent's build version (e.g. `0.1.0+0692a71.20261204`); absent means\nan agent build that does not report one. Kept in memory only and handed\nto the other nodes of the network in the heartbeat response."
+          },
+          "dataplane": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DataplaneEvidence",
+                "description": "Device-side dataplane measurement evidence (kernel readings + large\npacket probes, §7.5); absent means not reported."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "diagnostics": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NetworkDiagnostics",
+                "description": "R-DIAG network diagnostics three snapshots (routing table / interfaces /\nwg readings); absent means not reported / collection failed. Same\ndiscipline as `direct_links`: the hub keeps it in memory only, and the\nconsole diagnostics page renders from it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "direct": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DirectEndpointReport",
+                "description": "§12 P2P direct-connect candidate endpoints (listen port + LAN\naddresses); absent means not reported / direct connect is off."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "direct_links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DirectLinkStatus"
+            },
+            "description": "§12.3 link status report: this device's direct links to each peer\n(direct / direct_pending). Empty default = all-relay / legacy version\nthat did not report; the hub keeps it in memory only, for the console\nto display P2P/relay."
+          },
+          "hostname": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The machine's real hostname (default alias source for SSH alias\ndistribution); absent means a legacy agent that did not report. Same\ndiscipline as `direct_links`: the hub keeps it in memory only, and it\nis restored by the next heartbeat report."
+          },
+          "last_handshake_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Most recent handshake time read locally by the agent via `wg show`\n(ISO-8601); absent means it could not be obtained."
+          },
+          "netcheck_backlog": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NetCheckVerdict"
+            },
+            "description": "NET-DIAG-4: the agent's offline netcheck ledger backlog (verdicts that\naccumulated while the machine could not reach the hub, oldest first).\nEach row is appended to the aggregation ledger with its ORIGINAL\ncollection time, so the cross-device fault statistics see the outage\nwindow, not just the recovery heartbeat. Absent = a legacy agent that\nnever records offline (or a hub older than the field, which strict\ndeserialization rejects and the agent then stops sending)."
+          },
+          "netcheck_reports": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/NetCheckReport"
+            },
+            "description": "Durable reports keyed by ID; an empty batch opts into the receipt protocol."
+          }
+        },
+        "additionalProperties": false
+      },
+      "HeartbeatResponse": {
+        "type": "object",
+        "required": [
+          "online_state",
+          "presence_source",
+          "server_version",
+          "peers",
+          "netcheck_ack"
+        ],
+        "properties": {
+          "last_seen_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "netcheck_ack": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "IDs already in the ledger, including any idempotent retries."
+          },
+          "online_state": {
+            "type": "string"
+          },
+          "peers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PeerVersion"
+            },
+            "description": "Build version of every other Active node on this device's network\n([`meshlet_domain::peer_versions_for`]); empty for a pending application."
+          },
+          "presence_source": {
+            "type": "string"
+          },
+          "server_version": {
+            "type": "string",
+            "description": "The hub's own build version, so every node learns it with the heartbeat\nit already sends (no extra request)."
+          }
+        }
+      },
+      "HostForwardView": {
+        "type": "object",
+        "required": [
+          "id",
+          "network_id",
+          "gateway_device_id",
+          "target_ipv4",
+          "alias_ipv4",
+          "translation_mode",
+          "status",
+          "revision_id",
+          "apply_status"
+        ],
+        "properties": {
+          "alias_ipv4": {
+            "type": "string"
+          },
+          "apply_status": {
+            "type": "string"
+          },
+          "gateway_device_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "revision_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "status": {
+            "type": "string"
+          },
+          "target_ipv4": {
+            "type": "string"
+          },
+          "translation_mode": {
+            "type": "string"
+          }
+        }
+      },
+      "HttpRoute": {
+        "type": "object",
+        "required": [
+          "id",
+          "network_id",
+          "hostname",
+          "path_prefix",
+          "backend_address",
+          "policy",
+          "tls_passthrough"
+        ],
+        "properties": {
+          "backend_address": {
+            "type": "string"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "path_prefix": {
+            "type": "string"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/AuthorizationPolicy"
+          },
+          "tls_passthrough": {
+            "type": "boolean",
+            "description": "SNI sniffing plus raw TLS byte forwarding. The meshlet holds no\ncertificate and never decrypts, so this is passthrough, not\ntermination. The `tls_termination` alias keeps plans written under\nthe old, misleading field name readable."
+          }
+        }
+      },
+      "HttpRouteSet": {
+        "type": "object",
+        "required": [
+          "routes"
+        ],
+        "properties": {
+          "routes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HttpRoute"
+            }
+          }
+        }
+      },
+      "InterfaceDiagnostic": {
+        "type": "object",
+        "description": "One interface diagnostic entry (R-DIAG \"interface inventory: includes address/state/MTU\").",
+        "required": [
+          "name",
+          "ipv4",
+          "state"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Hardware description from the OS driver, when it exposes one.\n\nWindows: `Intel(R) Wi-Fi 7 BE200 320MHz`, `USB 802.11AX Wireless\nAdapter`, `Hyper-V Virtual Ethernet Adapter`. This is the only field\nthat tells two radios apart — the alias reports `WLAN` / `WLAN 7`, which\nsays nothing about which is PCIe and which is USB. Linux/macOS usually\nleave it `None`.\n\n`#[serde(default)]` keeps older snapshots decoding."
+          },
+          "ipv4": {
+            "type": "string",
+            "description": "IPv4 address (dotted notation); empty string when there is no IPv4 address."
+          },
+          "mtu": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "IP-layer MTU (bytes); on Windows from `Get-NetIPInterface.NlMtu`, not\nthe NDIS `Get-NetAdapter.MtuSize` sentinel. `None` = not obtained.",
+            "minimum": 0
+          },
+          "mtu_source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Which command/field produced `mtu` (e.g. `Get-NetIPInterface.NlMtu`,\n`ip link`). Carries provenance so a wrong-source reading (the 2026-12-03\n`2147483552` NDIS sentinel incident) is self-identifying in the report.\n`#[serde(default)]` keeps old snapshots decoding. `None` = unknown/legacy."
+          },
+          "name": {
+            "type": "string"
+          },
+          "prefix": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Prefix length (0–32); `None` when not obtained.",
+            "minimum": 0
+          },
+          "state": {
+            "type": "string",
+            "description": "`up` / `down` / `unknown` (on Linux from the `ip link` UP flag; on\nWindows the verbatim `NetAdapter.Status`, e.g. `Up` / `Down` — UI must\nmatch case-insensitively)."
+          }
+        }
+      },
+      "InterfaceErrorCounters": {
+        "type": "object",
+        "description": "NDIS-level error/discard counters for one interface (read-only).",
+        "required": [
+          "name",
+          "recv_discards",
+          "send_discards",
+          "recv_errors",
+          "send_errors"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "recv_discards": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "recv_errors": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "send_discards": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "send_errors": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "InterfaceMedia": {
+        "type": "object",
+        "description": "Media classification of one interface (name + kind).",
+        "required": [
+          "name",
+          "media"
+        ],
+        "properties": {
+          "media": {
+            "$ref": "#/components/schemas/MediaType"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "LinkDiagnostics": {
+        "type": "object",
+        "description": "The whole link-imaging snapshot, attached to [crate::NetworkDiagnostics] as\nan optional field so older snapshots still decode.",
+        "required": [
+          "media",
+          "default_routes",
+          "wifi",
+          "interface_errors",
+          "tunnels"
+        ],
+        "properties": {
+          "default_routes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DefaultRoute"
+            }
+          },
+          "interface_errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InterfaceErrorCounters"
+            }
+          },
+          "media": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InterfaceMedia"
+            }
+          },
+          "tunnels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Active tunnel/overlay interface names (WireGuard, ZeroTier, Tailscale, …)."
+          },
+          "wifi": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WifiLink"
+            }
+          }
+        }
+      },
+      "MediaType": {
+        "type": "string",
+        "description": "Physical/virtual medium of one interface. `Unknown` is the honest value when\nthe platform did not report the media type (no fabricated \"ethernet\").",
+        "enum": [
+          "wifi",
+          "ethernet",
+          "virtual",
+          "unknown"
+        ]
+      },
+      "NatAction": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "1:1 equal-length prefix rewrite (iptables `NETMAP` semantics). ADR-006's equal-length\nconstraint guarantees a one-to-one address mapping between the alias and target sides (the\nsame offset math as `AliasMapping::translate`).",
+            "required": [
+              "net_map"
+            ],
+            "properties": {
+              "net_map": {
+                "type": "object",
+                "description": "1:1 equal-length prefix rewrite (iptables `NETMAP` semantics). ADR-006's equal-length\nconstraint guarantees a one-to-one address mapping between the alias and target sides (the\nsame offset math as `AliasMapping::translate`).",
+                "required": [
+                  "to"
+                ],
+                "properties": {
+                  "to": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "string",
+            "description": "Controlled SNAT to the gateway's own LAN address (§9.5 default compatibility mode). The\naddress is resolved by the gateway at execution time — the mapping itself carries no\ngateway LAN address.",
+            "enum": [
+              "snat_to_gateway_lan"
+            ]
+          }
+        ],
+        "description": "NAT rewrite: `net_map` rewrites equal-length prefixes 1:1; `snat_to_gateway_lan` source-NATs to the gateway's LAN address.",
+        "example": {
+          "net_map": {
+            "to": "10.240.0.0/16"
+          }
+        }
+      },
+      "NatChain": {
+        "type": "string",
+        "description": "NAT table chains: destination rewrite before the routing decision (PREROUTING), source rewrite\nbefore the packet leaves the gateway (POSTROUTING).",
+        "enum": [
+          "prerouting",
+          "postrouting"
+        ]
+      },
+      "NatRule": {
+        "type": "object",
+        "description": "A single planned NAT rule.",
+        "required": [
+          "chain",
+          "match_dest",
+          "action",
+          "owner"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/NatAction"
+          },
+          "chain": {
+            "$ref": "#/components/schemas/NatChain"
+          },
+          "incoming_interface": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "match_dest": {
+            "type": "string",
+            "description": "Matches on the **destination** prefix: DNAT matches the alias prefix; controlled SNAT matches\nthe target prefix (i.e. traffic already DNAT-rewritten to the real LAN destination and about\nto enter the LAN)."
+          },
+          "owner": {
+            "type": "string",
+            "description": "Ownership comment (§12.6 cleanup targeting): `meshlet alias {id}` — when a mapping or the whole\nunit is removed, Meshlet-owned rules are matched and removed exactly by comment; non-Meshlet\nrules are never touched."
+          },
+          "source_cidr": {
+            "type": "string"
+          }
+        }
+      },
+      "NetCheckAggregate": {
+        "type": "object",
+        "description": "The full aggregation returned by the console endpoint.",
+        "required": [
+          "total_runs",
+          "overall_counts",
+          "findings",
+          "devices",
+          "timeline"
+        ],
+        "properties": {
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NetCheckDeviceStat"
+            },
+            "description": "Per-device live verdict (or latest historical verdict) and historical rollup."
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NetCheckFindingStat"
+            },
+            "description": "Findings ranked by (unhealthy_runs desc, total desc)."
+          },
+          "overall_counts": {
+            "type": "object",
+            "description": "overall → run count (healthy / degraded / down / unknown)."
+          },
+          "timeline": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NetCheckTimelineBucket"
+            },
+            "description": "Score timeline bucketed by day (ISO date → {avg, min, runs})."
+          },
+          "total_runs": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "NetCheckDeviceStat": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "name",
+          "latest_score",
+          "latest_overall",
+          "avg_score",
+          "runs",
+          "last_reported_at"
+        ],
+        "properties": {
+          "avg_score": {
+            "type": "number",
+            "format": "double"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "last_reported_at": {
+            "type": "string"
+          },
+          "latest_collected_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latest_overall": {
+            "type": "string"
+          },
+          "latest_score": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "runs": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "NetCheckFindingStat": {
+        "type": "object",
+        "description": "Aggregate projection: one finding id and how often it co-occurred with\nunhealthy (degraded/down) vs healthy verdicts, plus its last severity.",
+        "required": [
+          "id",
+          "title",
+          "severity",
+          "unhealthy_runs",
+          "healthy_runs",
+          "devices"
+        ],
+        "properties": {
+          "devices": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Latest affected device count (distinct devices that ever reported it)."
+          },
+          "healthy_runs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Runs where this finding appeared and the overall was healthy."
+          },
+          "id": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "unhealthy_runs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Runs where this finding appeared and the overall was degraded/down."
+          }
+        }
+      },
+      "NetCheckReport": {
+        "type": "object",
+        "description": "A durable journal entry carried by the acknowledged heartbeat protocol.",
+        "required": [
+          "id",
+          "verdict"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/NetCheckVerdict"
+          }
+        }
+      },
+      "NetCheckTimelineBucket": {
+        "type": "object",
+        "required": [
+          "day",
+          "avg_score",
+          "min_score",
+          "runs"
+        ],
+        "properties": {
+          "avg_score": {
+            "type": "number",
+            "format": "double"
+          },
+          "day": {
+            "type": "string"
+          },
+          "min_score": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "runs": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "NetCheckVerdict": {
+        "type": "object",
+        "description": "The verdict of one netcheck run, attached to [NetworkDiagnostics] as an\nadditive optional field so older snapshots still decode.",
+        "required": [
+          "overall",
+          "score",
+          "findings"
+        ],
+        "properties": {
+          "collected_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Copy of the diagnostics collection time (`None` = not stamped)."
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            }
+          },
+          "overall": {
+            "$ref": "#/components/schemas/Overall"
+          },
+          "probes": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProbeOutcomes",
+                "description": "`None` = probes did not run on this pass (heartbeat path)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "score": {
+            "type": "integer",
+            "format": "int32",
+            "description": "0–100 explainable score: starts from the link assessment, probe faults\nand stale handshakes cap it.",
+            "minimum": 0
+          }
+        }
+      },
+      "NetworkDiagnostics": {
+        "type": "object",
+        "description": "Network diagnostics information surface (R-DIAG, 2026-11-01 user directive):\n**structured** carriers for three kinds of snapshot — the agent's local route\ntable, the interface inventory, and wg-mlt readings. The agent collects them\n(per-platform [crate::NetworkBackend] implementations; on Linux the existing\n`ip route` / `wg show dump` parsers are reused, not rewritten) and reports\nthem to the server with the heartbeat; the console diagnostics page and the\nCLI `meshlet agent diag` render from them.\n\nDiscipline shared with [crate::NetworkSnapshot]: real state that cannot be read\nis reported as `None` / an empty array (missing evidence stays visible);\nnever guess a default value.",
+        "required": [
+          "route_table",
+          "interfaces",
+          "wg"
+        ],
+        "properties": {
+          "collected_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Collection time (agent-local ISO-8601); `None` = collection incomplete."
+          },
+          "interfaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InterfaceDiagnostic"
+            },
+            "description": "Interface inventory (name + IPv4 address/prefix + state + MTU)."
+          },
+          "link": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LinkDiagnostics",
+                "description": "Link imaging (default routes / media types / Wi-Fi / error counters / tunnels).\n`None` = not collected (older agents & snapshots). The field is additive:\n`#[serde(default)]` keeps old JSON decoding unchanged (§7.5)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "netcheck": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NetCheckVerdict",
+                "description": "NET-DIAG-2 netcheck verdict (named findings + overall). `None` = not\nclassified (older agents & snapshots). Additive `#[serde(default)]`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "route_table": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Full route tables (raw Linux `ip route show table all` / Windows `route print`).\nKept verbatim so it can be diffed line by line against the real routing table;\nempty = not obtained."
+          },
+          "wg": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WgPeerDiagnostic"
+            },
+            "description": "wg-mlt interface readings (`wg show dump` parsed; one entry per peer)."
+          }
+        }
+      },
+      "NetworkView": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "overlay_cidr",
+          "status",
+          "created_at",
+          "revision_id",
+          "apply_status"
+        ],
+        "properties": {
+          "apply_status": {
+            "type": "string",
+            "description": "Apply status of the current revision: `pending`/`applying`/`applied`/`failed`/\n`rollback_pending`/`rolled_back` (ADR-009 state machine)."
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "overlay_cidr": {
+            "type": "string"
+          },
+          "revision_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Current desired revision id (ADR-009: config-mutating responses must carry\nthe version and its apply status).",
+            "minimum": 0
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "Overall": {
+        "type": "string",
+        "description": "Overall verdict of one netcheck run.\n`Unknown` = no evidence at all was collected — absence of evidence is not\nhealth (§7.5), so it is explicitly distinct from [Overall::Healthy].",
+        "enum": [
+          "healthy",
+          "degraded",
+          "down",
+          "unknown"
+        ]
+      },
+      "PeerConfig": {
+        "type": "object",
+        "description": "Peer configuration: AllowedIPs must line up with the target routes (§7.2) and must never point\neverything at the tunnel.",
+        "required": [
+          "public_key",
+          "allowed_ips"
+        ],
+        "properties": {
+          "allowed_ips": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "persistent_keepalive_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "public_key": {
+            "type": "string"
+          }
+        }
+      },
+      "PeerEndpoints": {
+        "type": "object",
+        "description": "Per-node direct-connect info the hub sends to the agent (item of `GET .../peers/endpoints`).",
+        "required": [
+          "device_id",
+          "public_key",
+          "virtual_ipv4",
+          "endpoints"
+        ],
+        "properties": {
+          "device_id": {
+            "$ref": "#/components/schemas/DeviceId"
+          },
+          "endpoints": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EndpointCandidate"
+            },
+            "description": "Candidate endpoint list (public + LAN)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Peer device name (for console/CLI direct-connect peers display; empty by default on older servers)."
+          },
+          "public_key": {
+            "type": "string",
+            "description": "Peer wg public key (the agent runs `wg set peer` with it)."
+          },
+          "punch_suitability": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PunchSuitability",
+                "description": "NET-STAB-11: the peer's own STUN punch-suitability verdict (from its\nheartbeat report), so the local punch budget can weigh both ends' NAT\nbehavior ([`crate::p2p::punch_worth_attempting`]). `#[serde(default)]`\nkeeps the channel open in both directions: older hubs omit it, older\nagents ignore it (`None` = no evidence, never suppresses a punch)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "virtual_ipv4": {
+            "type": "string",
+            "description": "Peer overlay address (the source of the AllowedIPs `/32`)."
+          }
+        }
+      },
+      "PeerVersion": {
+        "type": "object",
+        "description": "One node's reported build version (item of the heartbeat response's\n`peers` list). `agent_version` is `None` for an agent that did not report\none - an older build, or one that just restarted - and that absence is kept\nas `None` rather than filled in: \"not reported\" and \"reported\" are different\nfacts for the tray's outdated marker.",
+        "required": [
+          "device_id",
+          "name"
+        ],
+        "properties": {
+          "agent_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "device_id": {
+            "$ref": "#/components/schemas/DeviceId"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "PortForwardConfig": {
+        "type": "object",
+        "required": [
+          "id",
+          "network_id",
+          "protocol",
+          "listener_address",
+          "backend_address",
+          "policy",
+          "enabled"
+        ],
+        "properties": {
+          "backend_address": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "listener_address": {
+            "type": "string"
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/AuthorizationPolicy"
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/ForwardProtocol"
+          }
+        }
+      },
+      "ProbeOutcomes": {
+        "type": "object",
+        "description": "Connectivity probe readings (collected by the platform layer; every field\n`None` = not probed, no guessing). Finding ids derive from which leg fails:\ngateway → local link, public → upstream egress, DNS → resolver.",
+        "properties": {
+          "dns_ok": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "dns_target": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Domain resolved through the system resolver."
+          },
+          "gateway": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Gateway IP that was probed (from the first physical default route)."
+          },
+          "gateway_ok": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "public_ok": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "public_target": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Public IP probed (an anycast resolver address, always reachable)."
+          }
+        }
+      },
+      "ProbeReport": {
+        "type": "object",
+        "description": "One probe result as the agent reports it back to the control plane.",
+        "required": [
+          "probe_id",
+          "state",
+          "checked_at"
+        ],
+        "properties": {
+          "checked_at": {
+            "type": "string",
+            "description": "RFC-3339 UTC timestamp of the probe run."
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "probe_id": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/HealthState"
+          }
+        }
+      },
+      "ProbeSchedule": {
+        "type": "object",
+        "description": "One probe plus the cadence at which the agent runs it.",
+        "required": [
+          "id",
+          "target",
+          "interval"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "interval": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "target": {
+            "$ref": "#/components/schemas/ProbeTarget"
+          }
+        }
+      },
+      "ProbeTarget": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "Tcp"
+            ],
+            "properties": {
+              "Tcp": {
+                "type": "object",
+                "required": [
+                  "address",
+                  "timeout"
+                ],
+                "properties": {
+                  "address": {
+                    "type": "string"
+                  },
+                  "timeout": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "Http"
+            ],
+            "properties": {
+              "Http": {
+                "type": "object",
+                "required": [
+                  "address",
+                  "path",
+                  "expected_status",
+                  "timeout"
+                ],
+                "properties": {
+                  "address": {
+                    "type": "string"
+                  },
+                  "expected_status": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "timeout": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "PublishCheckRequest": {
+        "type": "object",
+        "required": [
+          "remote"
+        ],
+        "properties": {
+          "auth_header": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "policy": {
+            "$ref": "#/components/schemas/AuthorizationPolicy"
+          },
+          "remote": {
+            "type": "string"
+          }
+        }
+      },
+      "PublishCheckResponse": {
+        "type": "object",
+        "required": [
+          "allowed",
+          "reason"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "PublishDnsRecordView": {
+        "type": "object",
+        "required": [
+          "id",
+          "network_id",
+          "device_id",
+          "name",
+          "address",
+          "ttl",
+          "priority",
+          "bind_address",
+          "internal_suffix",
+          "created_at",
+          "revision_id"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "bind_address": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "internal_suffix": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "revision_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "ttl": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "PublishForwardView": {
+        "type": "object",
+        "required": [
+          "id",
+          "network_id",
+          "device_id",
+          "protocol",
+          "listener_address",
+          "backend_address",
+          "allowed_source_cidrs",
+          "allowed_bearer_token_count",
+          "enabled",
+          "created_at",
+          "revision_id"
+        ],
+        "properties": {
+          "allowed_bearer_token_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "allowed_source_cidrs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "backend_address": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "listener_address": {
+            "type": "string"
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "protocol": {
+            "type": "string"
+          },
+          "revision_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "PublishHealthRequest": {
+        "type": "object",
+        "required": [
+          "reports"
+        ],
+        "properties": {
+          "reports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProbeReport"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "PublishHealthResponse": {
+        "type": "object",
+        "required": [
+          "accepted"
+        ],
+        "properties": {
+          "accepted": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "PublishHttpRouteView": {
+        "type": "object",
+        "required": [
+          "id",
+          "network_id",
+          "device_id",
+          "hostname",
+          "path_prefix",
+          "backend_address",
+          "listener_address",
+          "allowed_source_cidrs",
+          "allowed_bearer_token_count",
+          "tls_passthrough",
+          "created_at",
+          "revision_id"
+        ],
+        "properties": {
+          "allowed_bearer_token_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "allowed_source_cidrs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "backend_address": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "listener_address": {
+            "type": "string"
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "path_prefix": {
+            "type": "string"
+          },
+          "revision_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "tls_passthrough": {
+            "type": "boolean"
+          }
+        }
+      },
+      "PublishPlan": {
+        "type": "object",
+        "description": "Desired publish state for one device.\n\nThis is the configuration segment the control plane pushes inside\n`DevicePlan` and the agent reconciles on the device. It carries typed\nobjects only: the runtime never executes commands or shell fragments.",
+        "properties": {
+          "dns": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DnsPlan",
+                "description": "Split-horizon DNS catalog bound on this device."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "forwards": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortForwardConfig"
+            },
+            "description": "L4 port forwards bound on this device."
+          },
+          "http_listener": {
+            "type": "string",
+            "description": "Listener the HTTP(S) router binds; `None` = no HTTP router."
+          },
+          "http_routes": {
+            "$ref": "#/components/schemas/HttpRouteSet",
+            "description": "HTTP(S) routes terminating on this device."
+          },
+          "probes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProbeSchedule"
+            },
+            "description": "Health probes to run on this device and report back to the control\nplane."
+          }
+        }
+      },
+      "PublishProbeView": {
+        "type": "object",
+        "required": [
+          "id",
+          "network_id",
+          "device_id",
+          "target_kind",
+          "address",
+          "timeout_secs",
+          "interval_secs",
+          "enabled",
+          "created_at",
+          "revision_id"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "expected_status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "interval_secs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "last_checked_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "target_kind": {
+            "type": "string"
+          },
+          "timeout_secs": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "PunchSuitability": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "≥2 servers agree on one stable mapping — the punch is a reasonable spend.\n(Agreement on ip:port across servers is the definition of endpoint-independent\nmapping, so no separate behavior field: it cannot disagree.)",
+            "required": [
+              "suitable"
+            ],
+            "properties": {
+              "suitable": {
+                "type": "object",
+                "description": "≥2 servers agree on one stable mapping — the punch is a reasonable spend.\n(Agreement on ip:port across servers is the definition of endpoint-independent\nmapping, so no separate behavior field: it cannot disagree.)",
+                "required": [
+                  "mapping"
+                ],
+                "properties": {
+                  "mapping": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Exactly one server answered: a public mapping exists but its stability is\nunproven. Not suitable, not costly — just honestly under-evidenced.",
+            "required": [
+              "undetermined"
+            ],
+            "properties": {
+              "undetermined": {
+                "type": "object",
+                "description": "Exactly one server answered: a public mapping exists but its stability is\nunproven. Not suitable, not costly — just honestly under-evidenced.",
+                "required": [
+                  "mapping"
+                ],
+                "properties": {
+                  "mapping": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "≥2 servers disagree — the mapping is per-destination and blind punches\nwaste the probe budget (the \"减少无效打洞\" evidence).",
+            "required": [
+              "costly"
+            ],
+            "properties": {
+              "costly": {
+                "type": "object",
+                "description": "≥2 servers disagree — the mapping is per-destination and blind punches\nwaste the probe budget (the \"减少无效打洞\" evidence).",
+                "required": [
+                  "behavior"
+                ],
+                "properties": {
+                  "behavior": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "No usable evidence at all. `failure` names the real probe status; `None`\nmeans no STUN servers were configured. Existing candidates stay as they are.",
+            "required": [
+              "no_evidence"
+            ],
+            "properties": {
+              "no_evidence": {
+                "type": "object",
+                "description": "No usable evidence at all. `failure` names the real probe status; `None`\nmeans no STUN servers were configured. Existing candidates stay as they are.",
+                "required": [
+                  "failure"
+                ],
+                "properties": {
+                  "failure": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        ],
+        "description": "Evidence about whether a hole punch is worth attempting: `suitable` (a stable mapping agreed by several servers), `undetermined` (only one server answered), `costly` (servers disagree, so the mapping is per-destination), or `no_evidence` (no usable probe result).",
+        "example": {
+          "suitable": {
+            "mapping": "203.0.113.7:51820"
+          }
+        }
+      },
+      "RegisterDeviceRequest": {
+        "type": "object",
+        "description": "Device bootstrap registration request (`POST /device-registrations`, public\nendpoint).\n`deny_unknown_fields` like [EnrollRequest]: a client that tries to send a\nprivate key gets a 400 rejection (private keys never leave the client, §11.2).",
+        "required": [
+          "bootstrap_token",
+          "device_name",
+          "public_key",
+          "platform"
+        ],
+        "properties": {
+          "bootstrap_token": {
+            "type": "string"
+          },
+          "device_name": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RegisterDeviceResponse": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "network_id",
+          "status",
+          "agent_token",
+          "requested_at"
+        ],
+        "properties": {
+          "agent_token": {
+            "type": "string",
+            "description": "Agent API credential (Bearer): returned **only this once**. While pending\nit may send heartbeats (proof the agent is alive), but it cannot pull a\nplan — it does not enter the dataplane before approval."
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "requested_at": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "Always `pending` (does not join the dataplane before control-center\napproval)."
+          }
+        }
+      },
+      "RegistrationView": {
+        "type": "object",
+        "description": "Registration-request view pending approval (shared by the console device\npage and the device list; `status = \"pending\"`).",
+        "required": [
+          "id",
+          "network_id",
+          "name",
+          "platform",
+          "public_key",
+          "requested_at"
+        ],
+        "properties": {
+          "dataplane_evidence": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DataplaneEvidence",
+                "description": "Dataplane evidence returned by the agent heartbeat (a pending device has no\n`devices` row yet, so evidence lives only here)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_report_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          },
+          "requested_at": {
+            "type": "string"
+          }
+        }
+      },
+      "ReleaseChannel": {
+        "type": "string",
+        "description": "The channel a node subscribes to. `Stable` is the default: mesh nodes are\ninfrastructure and must not roll dev builds without an explicit opt-in.",
+        "enum": [
+          "stable",
+          "dev"
+        ]
+      },
+      "ReleaseIndex": {
+        "type": "object",
+        "description": "The remote release index document (`{\"releases\": [...]}`). One document\ncarries both channels; isolation happens at decision time.",
+        "properties": {
+          "releases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChannelRelease"
+            }
+          }
+        }
+      },
+      "RevisionRef": {
+        "type": "object",
+        "description": "Revision reference (returned by operations such as device revocation;\ncontract `RevisionRef`).",
+        "required": [
+          "revision_id",
+          "apply_status"
+        ],
+        "properties": {
+          "apply_status": {
+            "type": "string"
+          },
+          "revision_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "RevisionView": {
+        "type": "object",
+        "description": "Config revision view (`GET /config-revisions`, revision detail, apply/rollback responses).",
+        "required": [
+          "network_id",
+          "revision",
+          "desired_config_hash",
+          "apply_status",
+          "created_at"
+        ],
+        "properties": {
+          "applied_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the apply succeeded; always `null` for `Failed`/`Pending` (no claim of being in effect)."
+          },
+          "apply_status": {
+            "type": "string",
+            "description": "ADR-009 state machine: `pending`/`applying`/`applied`/`failed`/\n`rollback_pending`/`rolled_back`."
+          },
+          "convergence": {},
+          "created_at": {
+            "type": "string"
+          },
+          "desired_config_hash": {
+            "type": "string"
+          },
+          "error_summary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Failure diagnostics (§12.2: failures stay visible); `null` on success."
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "RouteConfig": {
+        "type": "object",
+        "required": [
+          "destination",
+          "interface",
+          "gateway"
+        ],
+        "properties": {
+          "destination": {
+            "type": "string"
+          },
+          "gateway": {
+            "type": "string",
+            "description": "The next-hop gateway address (the peer device's virtual IP); `None` = a direct route."
+          },
+          "interface": {
+            "type": "string",
+            "description": "The next-hop interface name."
+          }
+        }
+      },
+      "RouteView": {
+        "type": "object",
+        "required": [
+          "id",
+          "network_id",
+          "gateway_device_id",
+          "destination_cidr",
+          "route_mode",
+          "return_path_mode",
+          "status",
+          "revision_id",
+          "apply_status"
+        ],
+        "properties": {
+          "apply_status": {
+            "type": "string"
+          },
+          "destination_cidr": {
+            "type": "string"
+          },
+          "gateway_device_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "return_path_mode": {
+            "type": "string"
+          },
+          "revision_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Desired-config revision id produced by this change (ADR-009).",
+            "minimum": 0
+          },
+          "route_mode": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "`pending` / `applied` / `failed` (the route's own desired state)."
+          }
+        }
+      },
+      "SegmentGrantView": {
+        "type": "object",
+        "required": [
+          "id",
+          "network_id",
+          "source_segment_id",
+          "destination_segment_id",
+          "status",
+          "created_at",
+          "revision_id",
+          "apply_status"
+        ],
+        "properties": {
+          "apply_status": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "destination_segment_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "revision_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "revoked_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_segment_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "SegmentView": {
+        "type": "object",
+        "required": [
+          "id",
+          "network_id",
+          "name",
+          "cidr",
+          "status",
+          "created_at",
+          "revision_id"
+        ],
+        "properties": {
+          "cidr": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "revision_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "SessionResponse": {
+        "type": "object",
+        "required": [
+          "user_id",
+          "email",
+          "two_factor_required",
+          "two_factor_enabled"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "two_factor_enabled": {
+            "type": "boolean",
+            "description": "TOTP is enabled for this user (the client uses this to decide whether to show the enrollment flow)."
+          },
+          "two_factor_required": {
+            "type": "boolean",
+            "description": "This login still lacks the TOTP second factor (no session cookie set in this response; the client should prompt for the code)."
+          },
+          "user_id": {
+            "type": "string"
+          }
+        }
+      },
+      "SetDeviceLabelsRequest": {
+        "type": "object",
+        "description": "MT-005 device label update (operator PATCH/POST semantics: replace in full).",
+        "required": [
+          "labels"
+        ],
+        "properties": {
+          "labels": {
+            "type": "object",
+            "description": "New label set (an empty object = clear all labels).",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "Severity": {
+        "type": "string",
+        "description": "Severity of one finding. `Fault` = the fault is observed (a probe failed or\nthe tunnel is stale); `Warn` = risk conditions in place; `Info` = context.",
+        "enum": [
+          "info",
+          "warn",
+          "fault"
+        ]
+      },
+      "SshConfigPlan": {
+        "type": "object",
+        "description": "The SSH config distribution section (appears in the plan only when the hub turns it on\nexplicitly): the alias table for all Active nodes in the network. Absent (old servers / hub not\nenabled) means the hub pushed nothing — the agent self-generates a single entry from the local\ndefaults (hostname + its own overlay VIP + 22).",
+        "required": [
+          "hosts"
+        ],
+        "properties": {
+          "hosts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SshHostConfig"
+            }
+          }
+        }
+      },
+      "SshHostConfig": {
+        "type": "object",
+        "description": "One host of the SSH alias sync (the SSH config distribution section `ssh_config` pushed by the hub).\n\nOne entry per Active node in the network; the agent renders the `Host <alias>` blocks of\n`~/.ssh/meshlet.conf` from it. The alias has three source tiers: an explicit hub override > the\nnode's real hostname > the meshlet peer name (`alias_source` states the source as-is; the\npanel/docs use the same convention).",
+        "required": [
+          "name",
+          "alias",
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The peer's overlay VIP (the `HostName`)."
+          },
+          "address_source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why this address was chosen (`lan` / `overlay`).\n\nSame-subnet peers get their LAN address so the connection skips the tunnel;\neverything else gets the overlay VIP. Recording the reason keeps a wrong\naddress debuggable — without it, an unreachable alias looks exactly like a\ncorrect one that is merely slow."
+          },
+          "alias": {
+            "type": "string",
+            "description": "The SSH Host alias (already sanitized into legal Host characters)."
+          },
+          "alias_source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the alias came from (`hub-config` / `hostname` / `peer-name`)."
+          },
+          "name": {
+            "type": "string",
+            "description": "The meshlet peer name (matches the console device name; the anchor for logs/troubleshooting)."
+          },
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The SSH port; `None` = the agent uses the default 22.",
+            "minimum": 0
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The SSH login user; `None` = not distributed (the local ssh default is used)."
+          }
+        }
+      },
+      "SystemStatus": {
+        "type": "object",
+        "description": "Response of `GET /api/v1/system/status` (contract: docs/architecture/api-contract.md).",
+        "required": [
+          "status",
+          "version"
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "Task": {
+        "type": "object",
+        "description": "A task (MT-001 entity).",
+        "required": [
+          "id",
+          "target_node",
+          "payload",
+          "state",
+          "retry_limit"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/TaskId",
+            "description": "Idempotency key; redelivery after a disconnect resends the same value."
+          },
+          "payload": {
+            "$ref": "#/components/schemas/TaskPayload",
+            "description": "Payload to execute."
+          },
+          "result_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Result reference (exit code + storage key of the log tail, etc.); `None` until done."
+          },
+          "retry_limit": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Retry limit (input to the dispatcher's redispatch decision; no built-in retries).",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/TaskState",
+            "description": "Current state."
+          },
+          "target_node": {
+            "$ref": "#/components/schemas/DeviceId",
+            "description": "Target node."
+          }
+        }
+      },
+      "TaskId": {
+        "type": "string",
+        "description": "Task identifier (server-generated, idempotency key; redelivery reuses the same value)."
+      },
+      "TaskPayload": {
+        "type": "object",
+        "description": "Task payload: a single command to run on the target node.",
+        "required": [
+          "cmd"
+        ],
+        "properties": {
+          "cmd": {
+            "type": "string",
+            "description": "The command to execute."
+          },
+          "required_labels": {
+            "type": "object",
+            "description": "Label routing requirements (MT-005): every `(key, value)` pair must match the target\nnode's labels before dispatch; the server uses them for selection/validation while the\nagent only executes. `#[serde(default)]` tolerates older servers: no field = no constraint.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "timeout_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Timeout in seconds; `None` uses the agent default.",
+            "minimum": 0
+          },
+          "workdir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Working directory; `None` uses the agent default."
+          }
+        }
+      },
+      "TaskResultReport": {
+        "type": "object",
+        "description": "Agent result report (`POST /api/v1/agent/tasks/{id}/result`).",
+        "required": [
+          "exit_code",
+          "log_tail"
+        ],
+        "properties": {
+          "exit_code": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Process exit code."
+          },
+          "log_tail": {
+            "type": "string",
+            "description": "Tail of the command output."
+          }
+        }
+      },
+      "TaskState": {
+        "type": "string",
+        "description": "Task state (linear state machine `assigned → acked → running → done | failed`).\n\nserde uses lowercase variant names, matching the dispatch contract of [TaskState::as_str].",
+        "enum": [
+          "assigned",
+          "acked",
+          "running",
+          "done",
+          "failed"
+        ]
+      },
+      "TaskView": {
+        "type": "object",
+        "description": "Console/result view (with state and execution result).",
+        "required": [
+          "id",
+          "network_id",
+          "target_device_id",
+          "cmd",
+          "state",
+          "retry_limit",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "cmd": {
+            "type": "string"
+          },
+          "confirmed_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "exit_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "id": {
+            "type": "string"
+          },
+          "log_tail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "parent_task_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rejected_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "result_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "retry_limit": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "state": {
+            "type": "string"
+          },
+          "target_device_id": {
+            "type": "string"
+          },
+          "timeout_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "workdir": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "TotpCodeRequest": {
+        "type": "object",
+        "description": "Request body for TOTP enrollment/activation/disabling.",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TotpEnrollResponse": {
+        "type": "object",
+        "description": "Response for `POST /api/v1/auth/2fa/enroll`.",
+        "required": [
+          "otpauth_uri"
+        ],
+        "properties": {
+          "otpauth_uri": {
+            "type": "string",
+            "description": "The otpauth:// URI the authenticator scans to import. This URI is the only\ncarrier of the base32 secret — it is the standard material for authenticator\nimport; the response holds no other representation of the raw secret."
+          }
+        }
+      },
+      "TotpStatusResponse": {
+        "type": "object",
+        "description": "Response for `GET /api/v1/auth/2fa/status`.",
+        "required": [
+          "enabled",
+          "pending"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Activated (login requires the second factor)."
+          },
+          "pending": {
+            "type": "boolean",
+            "description": "Secret generated, awaiting activation by code (enrollment flow in progress)."
+          }
+        }
+      },
+      "TunnelConfig": {
+        "type": "object",
+        "required": [
+          "name",
+          "address",
+          "address_prefix",
+          "peers"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "address_prefix": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The prefix length of the interface address (on Linux, `ip address replace <addr>/<prefix>`).",
+            "minimum": 0
+          },
+          "listen_port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "mtu": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "The interface name (Linux) or the tunnel name (Windows)."
+          },
+          "peers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PeerConfig"
+            }
+          },
+          "private_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The private key (base64). `None` = keep the interface's current private key (an idempotent\nre-apply); `Some` = set it explicitly via `wg set <if> private-key`."
+          }
+        }
+      },
+      "UpdateManifest": {
+        "type": "object",
+        "description": "Public update descriptor. Artifact URL and digest are release-provided;\nno device credential is required to read this descriptor.",
+        "required": [
+          "version",
+          "url",
+          "sha256"
+        ],
+        "properties": {
+          "sha256": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "WgPeerDiagnostic": {
+        "type": "object",
+        "description": "One wg-mlt interface reading (R-DIAG \"wg show: peer/handshake/traffic\").",
+        "required": [
+          "public_key",
+          "endpoint",
+          "allowed_ips",
+          "last_handshake",
+          "rx_bytes",
+          "tx_bytes"
+        ],
+        "properties": {
+          "allowed_ips": {
+            "type": "string",
+            "description": "Peer AllowedIPs (comma-separated CIDR string)."
+          },
+          "endpoint": {
+            "type": "string",
+            "description": "Peer endpoint (`ip:port`); empty = not configured."
+          },
+          "last_handshake": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Most recent handshake time (Unix seconds); 0 = no handshake ever.",
+            "minimum": 0
+          },
+          "public_key": {
+            "type": "string"
+          },
+          "rx_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cumulative received bytes (`transfer-rx`).",
+            "minimum": 0
+          },
+          "tx_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cumulative sent bytes (`transfer-tx`).",
+            "minimum": 0
+          }
+        }
+      },
+      "WifiLink": {
+        "type": "object",
+        "description": "One wireless link reading (only present for interfaces reported as Wi-Fi).",
+        "required": [
+          "interface",
+          "ssid",
+          "band"
+        ],
+        "properties": {
+          "band": {
+            "type": "string",
+            "description": "`2.4 GHz` / `5 GHz` / `6 GHz`; empty = not reported."
+          },
+          "channel": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "interface": {
+            "type": "string"
+          },
+          "rssi_dbm": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Received signal strength in dBm (e.g. -54); `None` = not reported."
+          },
+          "rx_mbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "signal_percent": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Signal percentage (e.g. 86); `None` = not reported.",
+            "minimum": 0
+          },
+          "ssid": {
+            "type": "string"
+          },
+          "tx_mbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "system",
+      "description": "Health, update manifest and release index"
+    },
+    {
+      "name": "networks",
+      "description": "Network lifecycle"
+    },
+    {
+      "name": "devices",
+      "description": "Devices in a network"
+    },
+    {
+      "name": "invites",
+      "description": "Invitations"
+    },
+    {
+      "name": "routes",
+      "description": "Published LAN routes"
+    },
+    {
+      "name": "host-forwards",
+      "description": "Host forward mappings"
+    },
+    {
+      "name": "registrations",
+      "description": "Agent enrollment and device registration"
+    },
+    {
+      "name": "bootstrap-tokens",
+      "description": "Agent bootstrap tokens"
+    },
+    {
+      "name": "segments",
+      "description": "Segments and segment grants"
+    },
+    {
+      "name": "aliases",
+      "description": "Alias mappings"
+    },
+    {
+      "name": "diagnostics",
+      "description": "Network diagnostics and netcheck"
+    },
+    {
+      "name": "auth",
+      "description": "Authentication, two-factor and API tokens"
+    }
+  ]
+}

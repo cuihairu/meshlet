@@ -248,6 +248,7 @@ fn last_used_at_is_stale(last_used_at: Option<&str>, now: &Timestamp) -> bool {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CreateTokenRequest {
     /// A label that makes the token recognizable to humans (e.g. `cockpit`,
     /// `ci-pipeline`).
@@ -257,6 +258,7 @@ pub struct CreateTokenRequest {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ApiTokenCreated {
     pub id: String,
     /// The raw token, returned **this once only** (`mlt_` + 64 hex).
@@ -267,6 +269,7 @@ pub struct ApiTokenCreated {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ApiTokenView {
     pub id: String,
     pub name: String,
@@ -303,6 +306,14 @@ pub fn routes() -> Router<SharedAppState> {
 
 /// `POST /api/v1/auth/tokens`: issue a machine credential (the raw token is
 /// returned this once only).
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/tokens",
+    tag = "auth",
+    responses(
+        (status = 200, description = "Create an API token", body = ApiTokenCreated)
+    )
+)]
 pub async fn create_token_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
@@ -352,6 +363,14 @@ pub async fn create_token_handler(
 
 /// `GET /api/v1/auth/tokens`: the current user's token list (no token
 /// material at all).
+#[utoipa::path(
+    get,
+    path = "/api/v1/auth/tokens",
+    tag = "auth",
+    responses(
+        (status = 200, description = "List API tokens", body = ApiTokenView)
+    )
+)]
 pub async fn list_tokens_handler(
     State(state): State<SharedAppState>,
     AuthenticatedUser(user_id): AuthenticatedUser,
@@ -366,6 +385,17 @@ pub async fn list_tokens_handler(
 
 /// `DELETE /api/v1/auth/tokens/{token_id}`: revoke (takes effect at once;
 /// only the owner can revoke).
+#[utoipa::path(
+    delete,
+    path = "/api/v1/auth/tokens/{token_id}",
+    tag = "auth",
+    params(
+        ("token_id" = String, Path, description = "token_id"),
+    ),
+    responses(
+        (status = 204, description = "Revoke an API token")
+    )
+)]
 pub async fn revoke_token_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,

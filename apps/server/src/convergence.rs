@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ApplyReceipt {
     pub desired_revision: u64,
     pub plan_hash: String,
@@ -120,7 +121,15 @@ pub async fn status(
     Ok(result)
 }
 
-pub async fn receipt_handler(
+#[utoipa::path(
+    post,
+    path = "/api/v1/agent/device/applied",
+    tag = "agent",
+    responses(
+        (status = 202, description = "Report the applied plan", content_type = "text/plain", body = String)
+    )
+)]
+pub(crate) async fn receipt_handler(
     State(state): State<SharedAppState>,
     AuthorizedAgent(id): AuthorizedAgent,
     Json(receipt): Json<ApplyReceipt>,

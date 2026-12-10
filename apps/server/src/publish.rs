@@ -3,14 +3,14 @@
 
 mod crud;
 mod device_plan;
-mod handlers;
-mod health;
+pub(crate) mod handlers;
+pub(crate) mod health;
 
 // persistence sunk into meshlet-operations (module-split step ①)
 pub(crate) use meshlet_operations::persist::publish as persist;
 
 mod routes;
-mod views;
+pub(crate) mod views;
 
 // Publish object records and shared validation moved to meshlet-operations
 // (module-split step ①); the module names stay importable for `super::models` /

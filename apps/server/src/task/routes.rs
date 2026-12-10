@@ -85,6 +85,17 @@ pub(crate) async fn assign_handler(
 }
 
 /// Console listing of a network's tasks (`GET /api/v1/networks/{network_id}/tasks`).
+#[utoipa::path(
+    get,
+    path = "/api/v1/networks/{network_id}/tasks",
+    tag = "tasks",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+    ),
+    responses(
+        (status = 200, description = "List tasks", body = TaskView)
+    )
+)]
 pub(crate) async fn list_handler(
     State(state): State<SharedAppState>,
     AuthenticatedUser(_user_id): AuthenticatedUser,
@@ -97,6 +108,18 @@ pub(crate) async fn list_handler(
 /// Console confirmation of completion (`POST /api/v1/networks/{network_id}/tasks/{task_id}/confirm`).
 /// Only a done task can be confirmed; confirming again is an idempotent 200. A non-terminal task cannot be
 /// confirmed -> 409.
+#[utoipa::path(
+    post,
+    path = "/api/v1/networks/{network_id}/tasks/{task_id}/confirm",
+    tag = "tasks",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+        ("task_id" = String, Path, description = "task_id"),
+    ),
+    responses(
+        (status = 200, description = "Confirm a task", body = TaskView)
+    )
+)]
 pub(crate) async fn confirm_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
@@ -149,6 +172,18 @@ pub(crate) async fn confirm_handler(
 /// Console rejection with re-run (`POST /api/v1/networks/{network_id}/tasks/{task_id}/retry`).
 /// The original task gets rejected_at and a new generation is dispatched (201 returns the new task).
 /// Non-terminal -> 409.
+#[utoipa::path(
+    post,
+    path = "/api/v1/networks/{network_id}/tasks/{task_id}/retry",
+    tag = "tasks",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+        ("task_id" = String, Path, description = "task_id"),
+    ),
+    responses(
+        (status = 200, description = "Retry a task", body = TaskView)
+    )
+)]
 pub(crate) async fn retry_handler(
     State(state): State<SharedAppState>,
     WriteUser(user_id): WriteUser,
@@ -198,6 +233,14 @@ pub(crate) async fn retry_handler(
 }
 
 /// Agent pulls its pending work (`GET /api/v1/agent/tasks/pending`).
+#[utoipa::path(
+    get,
+    path = "/api/v1/agent/tasks/pending",
+    tag = "agent",
+    responses(
+        (status = 200, description = "Pending tasks for this agent", body = Task)
+    )
+)]
 pub(crate) async fn pending_handler(
     State(state): State<SharedAppState>,
     AuthorizedAgent(device_id): AuthorizedAgent,
@@ -207,6 +250,17 @@ pub(crate) async fn pending_handler(
 }
 
 /// Agent acknowledges receipt (`POST /api/v1/agent/tasks/{id}/ack`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/agent/tasks/{id}/ack",
+    tag = "agent",
+    params(
+        ("id" = String, Path, description = "id"),
+    ),
+    responses(
+        (status = 204, description = "Acknowledge a task", content_type = "text/plain", body = String)
+    )
+)]
 pub(crate) async fn ack_handler(
     State(state): State<SharedAppState>,
     AuthorizedAgent(device_id): AuthorizedAgent,
@@ -244,6 +298,17 @@ pub(crate) async fn ack_handler(
 }
 
 /// Agent returns the result (`POST /api/v1/agent/tasks/{id}/result`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/agent/tasks/{id}/result",
+    tag = "agent",
+    params(
+        ("id" = String, Path, description = "id"),
+    ),
+    responses(
+        (status = 200, description = "Report a task result", body = TaskView)
+    )
+)]
 pub(crate) async fn result_handler(
     State(state): State<SharedAppState>,
     AuthorizedAgent(device_id): AuthorizedAgent,

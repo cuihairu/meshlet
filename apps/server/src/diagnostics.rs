@@ -50,6 +50,7 @@ pub mod layer {
 /// `String` for convenient snapshot deserialization; the vocabularies are pinned
 /// by the constructors below and the `layer` constants).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DiagnosticCheck {
     /// Stable identifier (contract field; the console sorts/aligns the §12.7
     /// checks by it).
@@ -69,6 +70,7 @@ pub struct DiagnosticCheck {
 /// Full report of one diagnostics run (computed and stored by `POST`,
 /// returned deserialized by `GET`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DiagnosticsReport {
     pub network_id: String,
     pub checked_at: String,
@@ -947,6 +949,17 @@ pub async fn run_diagnostics_handler(
 
 /// `GET /api/v1/networks/{network_id}/diagnostics`: the latest diagnostics
 /// run. Never run → 404 (the message names POST as the way to trigger one).
+#[utoipa::path(
+    get,
+    path = "/api/v1/networks/{network_id}/diagnostics",
+    tag = "diagnostics",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+    ),
+    responses(
+        (status = 200, description = "Diagnostics for a network", body = DiagnosticsReport)
+    )
+)]
 pub async fn get_diagnostics_handler(
     State(state): State<SharedAppState>,
     AuthenticatedUser(_user): AuthenticatedUser,
@@ -981,6 +994,17 @@ const NETCHECK_AGGREGATE_WINDOW: u32 = 2000;
 /// distribution, finding co-occurrence (ranked by unhealthy runs), per-device
 /// score trend and a day-bucketed timeline. An empty ledger returns an empty
 /// aggregate (200), never an error: "no data yet" is a real answer, not a fault.
+#[utoipa::path(
+    get,
+    path = "/api/v1/networks/{network_id}/netcheck",
+    tag = "diagnostics",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+    ),
+    responses(
+        (status = 200, description = "Aggregated netcheck results", body = meshlet_operations::persist::NetCheckAggregate)
+    )
+)]
 pub async fn get_netcheck_aggregate_handler(
     State(state): State<SharedAppState>,
     AuthenticatedUser(_user): AuthenticatedUser,

@@ -6,7 +6,9 @@ use meshlet_publish::{AuthorizationDecision, AuthorizationPolicy, AuthorizedClie
 use crate::auth::{CsrfHeader, SharedAppState, WriteUser};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PublishCheckRequest {
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub remote: std::net::SocketAddr,
     #[serde(default)]
     pub auth_header: Option<String>,
@@ -15,12 +17,21 @@ pub struct PublishCheckRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PublishCheckResponse {
     pub allowed: bool,
     pub reason: String,
 }
 
-pub async fn publish_check_handler(
+#[utoipa::path(
+    post,
+    path = "/api/v1/publish/routes/check",
+    tag = "publish",
+    responses(
+        (status = 200, description = "Validate a candidate publish route", body = PublishCheckResponse)
+    )
+)]
+pub(crate) async fn publish_check_handler(
     State(_state): State<SharedAppState>,
     WriteUser(_user_id): WriteUser,
     CsrfHeader: CsrfHeader,

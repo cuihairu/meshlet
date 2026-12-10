@@ -18,7 +18,7 @@ chrono = { workspace = true }
 sha2 = { workspace = true }
 sqlx = { workspace = true }
 tower-http = { workspace = true }
-meshlet-api-types = { workspace = true }
+meshlet-api-types = { workspace = true, features = ["openapi"] }
 meshlet-config = { workspace = true }
 # `openapi` turns on the `ToSchema` derives that make the published document
 # describe the real types. Off by default in those crates so the business layer
@@ -37,3 +37,17 @@ ureq = { workspace = true }
 
 [build-dependencies]
 winresource = "0.1"
+
+[features]
+# Schema generation for the served specification. On by default because this crate
+# *is* the HTTP surface: the document is a deliverable, not an optional extra, and
+# a build that silently omitted every ToSchema derive would publish an empty
+# contract. The openapi feature is what the cfg_attr gates in handlers refer
+# to; without it those attributes are dropped and the annotations fail to compile.
+default = ["openapi"]
+openapi = [
+    "meshlet-api-types/openapi",
+    "meshlet-domain/openapi",
+    "meshlet-network/openapi",
+    "meshlet-operations/openapi",
+]

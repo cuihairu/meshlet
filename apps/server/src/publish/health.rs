@@ -8,11 +8,13 @@ use axum::Json;
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PublishHealthRequest {
     pub reports: Vec<meshlet_publish::ProbeReport>,
 }
 
 #[derive(Debug, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PublishHealthResponse {
     pub accepted: usize,
 }
@@ -20,6 +22,14 @@ pub struct PublishHealthResponse {
 /// `POST /api/v1/agent/publish-health`: the agent reports probe results in bulk. The in-memory state and the DB
 /// mirror are updated in the same transaction; `publish_probe_reports` upserts by probe primary key (one
 /// latest evidence row per probe) and only accepts probes belonging to this device.
+#[utoipa::path(
+    post,
+    path = "/api/v1/agent/publish-health",
+    tag = "agent",
+    responses(
+        (status = 200, description = "Report publish health", body = PublishHealthRequest)
+    )
+)]
 pub(crate) async fn publish_health_handler(
     State(state): State<SharedAppState>,
     AuthorizedAgent(device_id): AuthorizedAgent,

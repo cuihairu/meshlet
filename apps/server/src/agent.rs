@@ -257,6 +257,7 @@ impl FromRequestParts<SharedAppState> for AuthorizedAgent {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct HeartbeatRequest {
     /// Most recent handshake time read locally by the agent via `wg show`
     /// (ISO-8601); absent means it could not be obtained.
@@ -307,6 +308,7 @@ pub struct HeartbeatRequest {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct HeartbeatResponse {
     pub online_state: String,
     pub presence_source: String,
@@ -330,7 +332,15 @@ pub struct HeartbeatResponse {
 /// `request.extensions_mut().insert(ConnectInfo(..))`); the LAN addresses
 /// reported in the request are enumerated by the agent itself. Candidates are
 /// transient advisory data, kept in memory only.
-pub async fn heartbeat_handler(
+#[utoipa::path(
+    post,
+    path = "/api/v1/agent/heartbeat",
+    tag = "agent",
+    responses(
+        (status = 200, description = "Agent heartbeat", body = HeartbeatResponse)
+    )
+)]
+pub(crate) async fn heartbeat_handler(
     State(state): State<SharedAppState>,
     AuthorizedAgent(device_id): AuthorizedAgent,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -571,7 +581,15 @@ async fn store_heartbeat_netchecks(
 /// plan becomes available once the admin enables it, and the agent may retry);
 /// it never returns an empty plan — so the agent does not mistake "not
 /// configured" for "already in effect".
-pub async fn desired_device_plan_handler(
+#[utoipa::path(
+    get,
+    path = "/api/v1/agent/device/desired",
+    tag = "agent",
+    responses(
+        (status = 200, description = "The desired device plan", body = meshlet_network::DevicePlan)
+    )
+)]
+pub(crate) async fn desired_device_plan_handler(
     State(state): State<SharedAppState>,
     AuthorizedAgent(device_id): AuthorizedAgent,
 ) -> Result<Json<meshlet_network::DevicePlan>, AgentApiError> {
@@ -662,7 +680,18 @@ pub async fn desired_device_plan_handler(
 /// - The same segment rule as peer AllowedIPs: a segmented network takes its
 ///   own segment prefix, a single-segment network takes the whole overlay
 ///   (`device_plan::segment_for` is reused).
-pub async fn peers_endpoints_handler(
+#[utoipa::path(
+    get,
+    path = "/api/v1/networks/{network_id}/peers/endpoints",
+    tag = "agent",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+    ),
+    responses(
+        (status = 200, description = "Peer endpoints for a network", body = PeerEndpoints)
+    )
+)]
+pub(crate) async fn peers_endpoints_handler(
     State(state): State<SharedAppState>,
     AuthorizedAgent(device_id): AuthorizedAgent,
     Path(network_id): Path<String>,
@@ -712,7 +741,15 @@ pub async fn peers_endpoints_handler(
 /// network is resolved from the device record (the same rule as
 /// `desired_device_plan_handler`). The agent can therefore fetch candidates
 /// without knowing the network ID.
-pub async fn agent_peers_endpoints_handler(
+#[utoipa::path(
+    get,
+    path = "/api/v1/agent/device/peers/endpoints",
+    tag = "agent",
+    responses(
+        (status = 200, description = "Peer endpoints for this agent", body = PeerEndpoints)
+    )
+)]
+pub(crate) async fn agent_peers_endpoints_handler(
     State(state): State<SharedAppState>,
     AuthorizedAgent(device_id): AuthorizedAgent,
 ) -> Result<Json<Vec<PeerEndpoints>>, AgentApiError> {
