@@ -27,6 +27,16 @@ export interface Commands {
   get_channel: { args: undefined; result: string };
   /** Channel this binary was built for; the default when `agent.toml` is silent. */
   get_default_channel: { args: undefined; result: string };
+  /** Build metadata baked into this binary (never stale, unlike versions.json). */
+  get_build_info: {
+    args: undefined;
+    result: {
+      version: string;
+      channel: string;
+      compiled_at: string;
+      compiler: string;
+    };
+  };
   /** Persist a channel choice to `agent.toml` `[upgrade] channel`. */
   set_channel: { args: { channel: string }; result: void };
   get_tunnel_backend: { args: undefined; result: string };

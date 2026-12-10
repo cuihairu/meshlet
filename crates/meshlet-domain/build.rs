@@ -44,6 +44,42 @@ fn main() {
         "cargo:rustc-env=MESHLET_BUILD_TIME={}",
         time.unwrap_or_default()
     );
+
+    // When this binary was *compiled*, as distinct from when the commit was made.
+    //
+    // The commit date cannot answer "is this artifact older than that one?" for two
+    // builds of the same commit: they carry the identical string. The compile time
+    // does, and it is the value a user needs when a binary on disk is newer than the
+    // one that reported a version ("I updated it, why does it still say the old
+    // one?"). `SOURCE_DATE_EPOCH` is honoured when set, so a reproducible build can
+    // pin the value instead of changing on every run.
+    let build_epoch = std::env::var("SOURCE_DATE_EPOCH")
+        .ok()
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_secs() as i64)
+                .unwrap_or(0)
+        });
+    println!("cargo:rustc-env=MESHLET_BUILD_EPOCH={build_epoch}");
+
+    // The compiler that produced this binary. A version string that cannot say
+    // which toolchain built it leaves one common case unexplained: a build that
+    // works locally and misbehaves elsewhere because `rustup` picked a different
+    // channel.
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
+    let rustc_version = Command::new(&rustc)
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .unwrap_or_default();
+    println!("cargo:rustc-env=MESHLET_BUILD_RUSTC={rustc_version}");
+    // A different toolchain must not silently reuse the previous value.
+    println!("cargo:rerun-if-env-changed=RUSTC");
+    println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
 }
 
 /// Re-run when `HEAD` moves: watch `.git/HEAD` and the branch ref it names.

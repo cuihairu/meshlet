@@ -24,6 +24,32 @@ const BUILD_SHA: &str = env!("MESHLET_BUILD_SHA");
 const BUILD_TIME: &str = env!("MESHLET_BUILD_TIME");
 /// Release channel this binary was built for, embedded by the build script.
 const BUILD_CHANNEL: &str = env!("MESHLET_BUILD_CHANNEL");
+/// Unix seconds at which this binary was compiled (empty = not recorded).
+const BUILD_EPOCH: &str = env!("MESHLET_BUILD_EPOCH");
+/// The `rustc --version` line of the compiler that produced this binary.
+const BUILD_RUSTC: &str = env!("MESHLET_BUILD_RUSTC");
+
+/// When this binary was compiled, as `YYYY-MM-DD HH:MM:SS UTC`.
+///
+/// Distinct from the commit date in [`build_version`]: two builds of the same
+/// commit are indistinguishable by commit date but not by compile time. Empty
+/// when the build script could not record it.
+pub fn build_time() -> Option<String> {
+    let seconds: i64 = BUILD_EPOCH.trim().parse().ok()?;
+    if seconds <= 0 {
+        return None;
+    }
+    Some(format_utc(seconds))
+}
+
+/// The compiler that produced this binary (`rustc 1.100.1 (…)`), empty if unknown.
+///
+/// Recorded because a version string that cannot name its toolchain leaves one
+/// common failure unexplained: the same source behaving differently because
+/// `rustup` resolved a different channel.
+pub fn build_compiler() -> &'static str {
+    BUILD_RUSTC
+}
 
 /// The release channel this binary belongs to: `"stable"` or `"dev"`.
 ///
@@ -149,6 +175,20 @@ fn format_seconds(seconds: i64) -> Option<String> {
     let days = seconds.div_euclid(86_400);
     let (year, month, day) = civil_from_days(days);
     Some(format!("{year:04}{month:02}{day:02}"))
+}
+
+/// Unix seconds (UTC) -> `YYYY-MM-DD HH:MM:SS UTC`.
+///
+/// The time of day is included because a compile timestamp exists precisely to
+/// separate builds that share a date.
+fn format_utc(seconds: i64) -> String {
+    let days = seconds.div_euclid(86_400);
+    let secs_of_day = seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC")
 }
 
 /// A `YYYYMMDD` number -> `YYYY-MM-DD`.

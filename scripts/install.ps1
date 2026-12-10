@@ -53,7 +53,7 @@ registers with the hub, heartbeats and reports status only.
 param(
     [string]$Version = 'nightly',
     [string]$Repo = 'cuihairu/meshlet',
-    [string]$ServerUrl = '',
+    [string]$ServerUrl = 'https://meshlet.cuihairu.site',
     [string]$HubEndpoint = '',
     [string]$BootstrapToken = '',
     [string]$DeviceName = '',
@@ -132,7 +132,9 @@ function Stop-InstalledProcess([string]$Name) {
 # --- Validate new-install parameters before touching anything ---
 $configExists = Test-Path $configPath
 if (-not $configExists) {
-    if (-not $ServerUrl) { Fail 'a new agent install requires -ServerUrl' }
+    # A default now exists; an empty value can only come from an explicit "",
+    # which is a mistake worth naming rather than silently replacing.
+    if (-not $ServerUrl) { Fail '-ServerUrl was passed empty; omit it to use the default hub' }
     if ($ServerUrl -notmatch '^https?://') { Fail '-ServerUrl must use http:// or https://' }
     if (-not $HubEndpoint) { Fail 'a new agent install requires -HubEndpoint' }
     if (-not $BootstrapToken) { Fail 'a new agent install requires -BootstrapToken' }

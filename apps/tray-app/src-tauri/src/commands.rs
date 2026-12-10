@@ -164,6 +164,32 @@ pub(crate) fn get_default_channel() -> String {
     crate::config_io::default_channel().to_string()
 }
 
+/// Build metadata baked into this binary at compile time.
+///
+/// Deliberately not read from `versions.json`: that file is written by the agent
+/// after a successful heartbeat, so a stopped agent or a failed heartbeat leaves it
+/// stale, and the panel would then report a version this machine is not running.
+/// The binary's own values cannot be stale.
+#[derive(serde::Serialize)]
+pub(crate) struct BuildInfo {
+    pub version: String,
+    pub channel: String,
+    /// `YYYY-MM-DD HH:MM:SS UTC`, empty when not recorded.
+    pub compiled_at: String,
+    /// The `rustc --version` line, empty when not recorded.
+    pub compiler: String,
+}
+
+#[tauri::command]
+pub(crate) fn get_build_info() -> BuildInfo {
+    BuildInfo {
+        version: meshlet_domain::build_version().to_string(),
+        channel: crate::config_io::default_channel().to_string(),
+        compiled_at: meshlet_domain::build_time().unwrap_or_default(),
+        compiler: meshlet_domain::build_compiler().to_string(),
+    }
+}
+
 /// Switch the update channel by writing `agent.toml` `[upgrade] channel`.
 ///
 /// The agent reads this at start-up and on reload, so the change takes effect on

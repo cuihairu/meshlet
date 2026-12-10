@@ -29,8 +29,8 @@ pub mod trust_boundary;
 // path (internal and external) is unchanged.
 pub use auth::{invites, qr};
 pub use build::{
-    build_channel, build_version, highest_version, is_outdated, parse_build_version,
-    split_build_version, BuildOrder,
+    build_channel, build_compiler, build_time, build_version, highest_version, is_outdated,
+    parse_build_version, split_build_version, BuildOrder,
 };
 pub use cidr::{CidrError, Ipv4Cidr};
 pub use config_state::{desired_config_hash, ConfigApplyBackend, ConfigLedger, LedgerError};
