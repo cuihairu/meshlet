@@ -204,29 +204,47 @@ impl WindowsNetworkBackend {
     }
 }
 
-/// ISO-8601 string for the current UTC time (Windows; no chrono dependency).
-/// Read via `powershell`, falling back to epoch seconds on failure.
+/// ISO-8601 UTC timestamp for the snapshot's `collected_at`.
+///
+/// The stored value is a contract, not a display string: the Hub orders
+/// history with `julianday(collected_at)` and re-formats it with
+/// `strftime('%Y-%m-%dT%H:%M:%fZ', ...)`, both of which only understand
+/// ISO-8601. The previous implementation shelled out to PowerShell and fell
+/// back to a bare epoch-seconds string — a format SQLite parses as a Julian
+/// day number around year 4.9 million, silently breaking the ordering
+/// expression and the strftime reformat. Chrono cannot fail, so there is no
+/// fallback to get wrong, and this removes one PowerShell round trip (~2.9s
+/// cold start) from every diagnostics collection.
+///
+/// Seconds precision matches the previous well-formed output byte for byte,
+/// so existing rows and parsers see the same shape.
 fn now_iso_utc() -> String {
-    let out = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            "[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')",
-        ])
-        .no_window()
-        .output();
-    if let Ok(out) = out {
-        if out.status.success() {
-            let text = crate::windows_console::decode_output(&out.stdout);
-            let text = text.trim();
-            if !text.is_empty() {
-                return text.to_string();
-            }
-        }
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+#[cfg(test)]
+mod collected_at_tests {
+    use super::now_iso_utc;
+
+    /// `collected_at` is a contract: the Hub orders history with
+    /// `julianday(collected_at)` and re-formats it with `strftime('%Y-%m-%dT%H:%M:%fZ')`.
+    /// Both only understand ISO-8601; the old PowerShell fallback produced a bare
+    /// epoch-seconds string that SQLite reads as a Julian day number around year
+    /// 4.9 million. This pins the format at the only production site.
+    #[test]
+    fn collected_at_is_iso8601_utc() {
+        let text = now_iso_utc();
+        let parsed = chrono::DateTime::parse_from_rfc3339(&text)
+            .unwrap_or_else(|error| panic!("not RFC-3339: {text:?}: {error}"));
+        assert_eq!(
+            parsed.offset().local_minus_utc(),
+            0,
+            "must be UTC with a Z suffix: {text:?}"
+        );
+        // Seconds precision, matching the shape the Hub's strftime round-trip emits.
+        assert!(
+            text.ends_with('Z') && text.len() == 20,
+            "expected yyyy-MM-ddTHH:mm:ssZ: {text:?}"
+        );
     }
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    format!("{secs}")
 }
