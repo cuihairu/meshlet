@@ -1,5 +1,7 @@
+use crate::cli::agent_ipc;
 use crate::cli::local_state::state_dir;
 use crate::cli::render::format_dial_targets;
+use meshlet_local_ipc::Request;
 use meshlet_network::dial::{self, DirectDialRequest, DirectPeerView};
 
 /// Upper bound (seconds) to wait for the dial result: the agent probes every 30s, so allow a full cycle plus headroom.
@@ -9,12 +11,16 @@ const DIAL_POLL_MILLIS: u64 = 500;
 
 /// `meshlet peer dial [<node>]` (R-AGENT-WIN-1 supplement ③).
 ///
-/// Without `<node>`: list dialable candidates (name/IP/mode/RTT/endpoint) — the data source for
-/// the tray's "connect to node..." submenu. With `<node>`: resolve the target (name/IP/public key
-/// prefix), write the dial intent, poll the agent's result, and print success/failure.
+/// Without `<node>`: list dialable candidates (name/IP/mode/RTT/endpoint) —
+/// fetched from the agent over IPC (`Request::DirectPeers`), the data source
+/// for the tray's "connect to node..." submenu. With `<node>`: resolve the
+/// target, **write** the dial intent (`direct-request.json`, the agent's
+/// local write channel), poll the agent's result file, and print
+/// success/failure. Only the write channel is file-based; the candidate list
+/// is never read from disk.
 pub(crate) fn cmd_peer_dial(node: Option<&str>) {
     let state = state_dir();
-    let views = dial::load_direct_peers(&state);
+    let views: Vec<DirectPeerView> = agent_ipc::typed_or_exit(Request::DirectPeers, 1);
     match node {
         None => print_dial_targets(&views),
         Some(node) => dial_node(&state, views, node),
@@ -22,16 +28,9 @@ pub(crate) fn cmd_peer_dial(node: Option<&str>) {
 }
 
 /// Argumentless mode: print the table of dialable candidates.
-fn print_dial_targets(views: &Option<Vec<DirectPeerView>>) {
-    let views = match views {
-        Some(views) => views,
-        None => {
-            println!("(no direct candidates — agent not reporting yet)");
-            return;
-        }
-    };
+fn print_dial_targets(views: &[DirectPeerView]) {
     if views.is_empty() {
-        println!("(no direct candidates)");
+        println!("(no direct candidates — agent not reporting yet)");
         return;
     }
     print!("{}", format_dial_targets(views));
@@ -50,14 +49,7 @@ fn resolve_dial_target<'a>(views: &'a [DirectPeerView], node: &str) -> Option<&'
 }
 
 /// Argument mode: resolve the target, write the intent, poll the result, print success/failure.
-fn dial_node(state: &std::path::Path, views: Option<Vec<DirectPeerView>>, node: &str) {
-    let views = match views {
-        Some(views) => views,
-        None => {
-            eprintln!("peer dial: no direct candidates (agent not reporting yet)");
-            std::process::exit(1);
-        }
-    };
+fn dial_node(state: &std::path::Path, views: Vec<DirectPeerView>, node: &str) {
     let target = match resolve_dial_target(&views, node) {
         Some(target) => target,
         None => {

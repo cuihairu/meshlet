@@ -43,6 +43,12 @@ pub enum Request {
     Diagnostics,
     /// Top-level `agent.toml` keys, with secret fields removed.
     Config,
+    /// Coexistence health check report (`meshlet-network::doctor::DoctorReport`).
+    Doctor,
+    /// Full netcheck pipeline executed by the agent: snapshot + gateway/public/
+    /// DNS probes + classification, returning a `NetCheckVerdict`. Probing runs
+    /// in the agent so the CLI never spawns `ping`/`wg`/`sc` itself.
+    Netcheck,
 }
 
 impl Request {
@@ -55,6 +61,8 @@ impl Request {
             Request::Versions => "versions",
             Request::Diagnostics => "diagnostics",
             Request::Config => "config",
+            Request::Doctor => "doctor",
+            Request::Netcheck => "netcheck",
         }
     }
 }
@@ -385,6 +393,8 @@ mod tests {
         assert_eq!(Request::Ping.as_str(), "ping");
         assert_eq!(Request::DirectPeers.as_str(), "direct_peers");
         assert_eq!(Request::Versions.as_str(), "versions");
+        assert_eq!(Request::Doctor.as_str(), "doctor");
+        assert_eq!(Request::Netcheck.as_str(), "netcheck");
     }
 
     #[test]

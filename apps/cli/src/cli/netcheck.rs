@@ -1,22 +1,31 @@
 //! NET-DIAG-2 `meshlet agent netcheck`: the one-command check pipeline.
 //!
 //! Three modes:
-//! - default: collect the diagnostics snapshot → probe gateway/public/DNS →
-//!   classify → print named findings **with targeted remediations** → record
-//!   one ledger row (`--analyze` reads the whole ledger back);
+//! - default: ask the **agent** to run the full pipeline (`Request::Netcheck`
+//!   = fresh snapshot → gateway/public/DNS probes → classify) and print the
+//!   named findings **with targeted remediations**, then record one ledger row
+//!   (`--analyze` reads the whole ledger back);
 //! - `--history [N]`: the most recent ledger rows (defaults to 20);
 //! - `--analyze`: aggregate "which situations co-occur with instability",
 //!   ranked, each with its fix — the input for targeted solutions.
 //!
-//! The ledger lives at `{state_dir}/netcheck.sqlite3` (the agent appends here
-//! on every heartbeat, so offline periods accumulate rows and the `reported`
+//! Collection and probing happen inside the agent (directive 2026-12-11: the
+//! CLI never spawns `ping`/`wg`/`sc` and never falls back to a local
+//! backend). The ledger lives at `{state_dir}/netcheck.sqlite3` — a local
+//! record query, not a network reading, so `--history` / `--analyze` and the
+//! append after a run still touch it directly (the agent appends here on
+//! every heartbeat, so offline periods accumulate rows and the `reported`
 //! flag flips as soon as the hub is reachable again).
 //!
-//! Exit code: `1` when the overall verdict is Down (gates for scripts), `2`
-//! when the diagnostics snapshot itself could not be collected.
+//! Exit code: `1` when the overall verdict is Down or the agent cannot be
+//! reached (gates for scripts), `2` when the agent reports the diagnostics
+//! snapshot itself could not be collected.
 
+use meshlet_local_ipc::Request;
 use meshlet_netjournal::{NetJournal, LEDGER_DEDUP_SECS};
 use meshlet_network::{Finding, NetCheckVerdict, Overall, Severity};
+
+use crate::cli::agent_ipc;
 
 pub(crate) fn cmd_agent_netcheck(rest: &[String]) {
     // `--history [N]`: optional count directly after the flag.
@@ -29,27 +38,27 @@ pub(crate) fn cmd_agent_netcheck(rest: &[String]) {
         return;
     }
     if rest.iter().any(|arg| arg == "--analyze") {
-        cmd_analyze();
+        cmd_agent_analyze();
         return;
     }
     cmd_run_now();
 }
 
-/// Full pipeline: collect → probe → classify → print → record.
+/// Full pipeline on the agent: verdict over IPC → print → record locally.
 fn cmd_run_now() {
-    let backend = crate::cli::windows_diagnostics::diag_backend();
-    let diag = match backend.diagnostics_sync() {
-        Ok(diag) => diag,
-        Err(error) => {
+    // The agent's reply carries the structured verdict; a snapshot-collection
+    // failure on its side arrives as an IPC error (exit 2: the check itself
+    // could not run), a dead agent as the unreachable message (exit 1).
+    let verdict: NetCheckVerdict = match agent_ipc::try_typed(Request::Netcheck) {
+        Ok(verdict) => verdict,
+        Err(error) if error.contains("诊断快照采集失败") => {
             eprintln!("netcheck: 诊断快照采集失败: {error}");
             std::process::exit(2);
         }
+        Err(error) => agent_ipc::exit_unreachable(&error, 1),
     };
-    let probes = meshlet_network::netcheck_probe::probe_connectivity(&diag);
-    let now = epoch_secs() as u64;
-    let verdict = meshlet_network::classify_netcheck(&diag, Some(&probes), now);
     print_verdict(&verdict);
-    record_verdict(&verdict, now as i64);
+    record_verdict(&verdict, epoch_secs());
     if verdict.overall == Overall::Down {
         std::process::exit(1);
     }
@@ -174,7 +183,7 @@ fn cmd_history(count: usize) {
     }
 }
 
-fn cmd_analyze() {
+fn cmd_agent_analyze() {
     let state_dir = crate::cli::local_state::state_dir();
     let journal = match NetJournal::open_in(&state_dir) {
         Ok(journal) => journal,

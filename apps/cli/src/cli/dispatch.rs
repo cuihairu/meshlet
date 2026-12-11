@@ -1,3 +1,4 @@
+use crate::cli::agent_diag::{cmd_agent_diag, cmd_agent_doctor};
 use crate::cli::join::cmd_join;
 use crate::cli::local_state::{cmd_config, cmd_info, cmd_networks, cmd_peers, cmd_status};
 use crate::cli::netcheck::cmd_agent_netcheck;
@@ -5,7 +6,6 @@ use crate::cli::peer_dial::cmd_peer_dial;
 use crate::cli::task_client::{
     cmd_task_assign, cmd_task_confirm, cmd_task_ls, cmd_task_retry, print_task_usage,
 };
-use crate::cli::windows_diagnostics::{cmd_agent_diag, cmd_agent_doctor};
 
 pub(crate) fn dispatch(args: Vec<String>) {
     let cmd = args.first().map(String::as_str).unwrap_or("");

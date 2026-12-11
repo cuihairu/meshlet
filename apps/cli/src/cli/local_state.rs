@@ -1,10 +1,26 @@
-use crate::cli::render::print_peers_table;
-use crate::cli::windows_diagnostics::{
-    detect_wg_interface, diag_backend, process_exists, tunnel_service_running, wg_local_ip,
-    wg_routes,
-};
+//! Local paths (`state_dir` / `config_path`) and the display commands that
+//! render agent state. Per directive 2026-12-11 the display commands are pure
+//! IPC clients: `info` / `status` / `peers` / `networks` / `config` read the
+//! agent's answers over the local socket and never fall back to local files
+//! or local probes (the agent is the single owner of dataplane observation).
+//!
+//! What stays file-based here is deliberately not a "reading fallback":
+//! - `read_config()` — Hub credentials (`server_url` / `api_token`) for
+//!   `task *`; secrets never cross the IPC boundary (`Request::Config` strips
+//!   them), so the CLI reads them itself for the commands that need them;
+//! - `join` / `update` / `__apply-update` writers, which own `agent.toml`.
+
+use crate::cli::agent_ipc;
+use crate::cli::render::print_peer_rows;
+use meshlet_api_types::PeerRow;
+use meshlet_local_ipc::Request;
+use meshlet_network::dial::DirectPeerView;
+use meshlet_network::NetworkDiagnostics;
+
 pub(crate) fn cmd_info() {
-    let cfg = read_config();
+    // Device name + server: the agent's own (secret-stripped) config — the
+    // same document the tray shows, so two faces cannot disagree.
+    let cfg = agent_ipc::value_or_exit(Request::Config, 1);
     let device_name = cfg
         .get("device_name")
         .and_then(|v| v.as_str())
@@ -14,11 +30,19 @@ pub(crate) fn cmd_info() {
         .and_then(|v| v.as_str())
         .unwrap_or("unknown");
 
-    // Get this machine's IP from WireGuard
-    let wg_ip = wg_local_ip().unwrap_or_else(|| "not connected".to_string());
+    // This machine's overlay IP from the agent's diagnostics snapshot (the
+    // managed interface's IPv4), never from a local PowerShell probe.
+    let network: NetworkDiagnostics = agent_ipc::typed_or_exit(Request::Diagnostics, 1);
+    let wg_ip = network
+        .interfaces
+        .iter()
+        .find(|interface| crate::cli::agent_diag::is_managed_interface(&interface.name))
+        .map(|interface| interface.ipv4.clone())
+        .filter(|ip| !ip.is_empty())
+        .unwrap_or_else(|| "not connected".to_string());
 
-    // Read the status out of status.json
-    let status = read_status();
+    // Tray status through the agent (it owns `status.json`).
+    let status = agent_ipc::value_or_exit(Request::Status, 1);
     let state = status
         .get("state")
         .and_then(|v| v.as_str())
@@ -31,73 +55,86 @@ pub(crate) fn cmd_info() {
 }
 
 pub(crate) fn cmd_status() {
-    let status = read_status();
+    // The agent answers `ping` only when its IPC listener is alive, so a
+    // successful reply *is* the liveness check — no local `tasklist` probe.
+    let agent_alive = agent_ipc::value_or_exit(Request::Ping, 1).is_object();
+
+    let status = agent_ipc::value_or_exit(Request::Status, 1);
     let state = status
         .get("state")
         .and_then(|v| v.as_str())
         .unwrap_or("unknown");
     let tooltip = status.get("tooltip").and_then(|v| v.as_str()).unwrap_or("");
 
-    // Whether the agent process is alive
-    let agent_alive = cfg!(windows) && process_exists("meshlet-agent");
-    let tray_alive = cfg!(windows) && process_exists("meshlet-tray");
-
     println!(
         "agent:     {}",
         if agent_alive { "running" } else { "stopped" }
-    );
-    println!(
-        "tray:      {}",
-        if tray_alive { "running" } else { "stopped" }
     );
     println!("state:     {state}");
     if !tooltip.is_empty() {
         println!("detail:    {tooltip}");
     }
 
-    // WireGuard tunnel (the real tunnel name is wg-meshlet per install.ps1/README,
-    // backend defaulting to meshlet; the old hardcoded "WireGuard" finds no real tunnel service).
-    if cfg!(windows) {
-        let tunnel = tunnel_service_running();
-        println!("tunnel:    {}", if tunnel { "up" } else { "down" });
-    }
+    // Tunnel state from the agent's snapshot (managed interface present and
+    // Up), never from a local `sc query` probe.
+    let network: NetworkDiagnostics = agent_ipc::typed_or_exit(Request::Diagnostics, 1);
+    let tunnel = network.interfaces.iter().any(|interface| {
+        crate::cli::agent_diag::is_managed_interface(&interface.name)
+            && interface.state.eq_ignore_ascii_case("up")
+    });
+    println!("tunnel:    {}", if tunnel { "up" } else { "down" });
 }
 
 /// `meshlet peers` (R-DIAG-2): the local direct peer table — overlay IP /
-/// connection mode / direct endpoint / measured RTT / last handshake / traffic.
-///
-/// Data: local wg readings (the wg section of `diagnostics_sync`) plus RTT
-/// measured against the overlay address. Present in wg marks a direct candidate
-/// (the agent already issued `wg set`); a fresh handshake means P2P direct, else pending; relayed peers are hub-routed and never appear in wg, so they are not listed.
+/// connection mode / direct endpoint / measured RTT / last handshake /
+/// traffic. Both lists come from the agent (`Peers` = raw wg readings,
+/// `DirectPeers` = reconciliation candidates with RTT/overlay/mode).
 pub(crate) fn cmd_peers() {
-    let backend = diag_backend();
-    let ifname = detect_wg_interface().unwrap_or_else(|| "wg0".into());
-    print_peers_table(&backend, &ifname);
+    let rows: Vec<PeerRow> = agent_ipc::typed_or_exit(Request::Peers, 1);
+    let direct: Vec<DirectPeerView> = agent_ipc::typed_or_exit(Request::DirectPeers, 1);
+    print_peer_rows(&rows, &direct);
 }
 
+/// `meshlet networks`: the route table from the agent's snapshot, rendered as
+/// destination/next-hop/interface rows (parsed from the raw `route print`
+/// text the agent captured, so no local `route`/`Get-NetRoute` spawn happens
+/// in the CLI).
 pub(crate) fn cmd_networks() {
-    // Taken from the WireGuard config and the route table
-    if cfg!(windows) {
-        let routes = wg_routes();
-        if routes.is_empty() {
-            println!("no routes");
-            return;
-        }
-        println!("{:<24} INTERFACE", "DESTINATION");
-        for (destination, interface) in routes {
-            println!("{:<24} {}", destination, interface);
-        }
-    } else {
-        println!("networks: not supported on this platform yet");
+    let network: NetworkDiagnostics = agent_ipc::typed_or_exit(Request::Diagnostics, 1);
+    let text = network.route_table.join("\n");
+    let routes = meshlet_network::diag::parse_route_print(&text);
+    if routes.is_empty() {
+        println!("no routes (route table not collected or empty)");
+        return;
+    }
+    println!(
+        "{:<24} {:<20} {:<16} {:>8}",
+        "DESTINATION", "VIA", "INTERFACE", "METRIC"
+    );
+    for route in routes {
+        println!(
+            "{:<24} {:<20} {:<16} {:>8}",
+            route.destination,
+            route.via.as_deref().unwrap_or("on-link"),
+            route.dev.as_deref().unwrap_or("—"),
+            route.metric.as_deref().unwrap_or("—"),
+        );
     }
 }
 
 pub(crate) fn cmd_config() {
-    let path = config_path();
-    println!("# {}", path.display());
-    match std::fs::read_to_string(&path) {
-        Ok(text) => print!("{text}"),
-        Err(_) => println!("(config not found)"),
+    // The agent's secret-stripped config (never the raw file: `device_token`
+    // must not be echoed to a terminal).
+    let cfg = agent_ipc::value_or_exit(Request::Config, 1);
+    println!("# local agent config (secret fields removed, via IPC)");
+    if cfg.as_object().map(|map| map.is_empty()).unwrap_or(true) {
+        println!("(config not found)");
+        return;
+    }
+    let mut keys: Vec<&String> = cfg.as_object().unwrap().keys().collect();
+    keys.sort();
+    for key in keys {
+        println!("{key} = {}", cfg[key]);
     }
 }
 
@@ -161,14 +198,6 @@ pub(crate) fn read_config() -> serde_json::Value {
         }
     }
     serde_json::Value::Object(map)
-}
-
-pub(crate) fn read_status() -> serde_json::Value {
-    let path = state_dir().join("tray").join("status.json");
-    std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|status| serde_json::from_str(&status).ok())
-        .unwrap_or(serde_json::json!({}))
 }
 
 #[cfg(test)]

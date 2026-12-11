@@ -1,7 +1,14 @@
-use meshlet_network::SystemBackend;
+//! Pure rendering for CLI tables. Everything here formats data that already
+//! arrived over IPC — no `SystemBackend`, no `sc`/`wg`/`ping` probes (the CLI
+//! is a pure IPC client; an empty reading is printed as exactly that, never
+//! re-probed locally to decide what it "means").
+
+use meshlet_api_types::PeerRow;
+use meshlet_network::dial::DirectPeerView;
+use meshlet_network::WgPeerDiagnostic;
 
 /// Candidate table rendering (pure function, testable): name/overlay/mode/RTT/endpoint.
-pub(crate) fn format_dial_targets(views: &[meshlet_network::dial::DirectPeerView]) -> String {
+pub(crate) fn format_dial_targets(views: &[DirectPeerView]) -> String {
     let mut output = format!(
         "{:<24} {:<16} {:<14} {:>8}  {}\n",
         "NAME", "OVERLAY_IP", "MODE", "RTT_MS", "ENDPOINT"
@@ -24,14 +31,14 @@ pub(crate) fn format_dial_targets(views: &[meshlet_network::dial::DirectPeerView
     output
 }
 
-/// Print the wg section: when the reading is empty, honestly distinguish "no direct peers" from "reading requires elevation".
-pub(crate) fn print_wg_peers(peers: &[meshlet_network::WgPeerDiagnostic], interface: &str) {
+/// Print the wg section of a diagnostics snapshot (the raw `wg show dump`
+/// readings the agent collected). An empty list is reported honestly as "no
+/// direct peers" — the agent already had the privilege to read (it runs as
+/// the service account), so there is no "requires administrator" fallback to
+/// probe for from the CLI side.
+pub(crate) fn print_wg_peers(peers: &[WgPeerDiagnostic]) {
     if peers.is_empty() {
-        if wg_readable(interface) {
-            println!("(no direct peers)");
-        } else {
-            println!("(wg reading unavailable — requires root/administrator)");
-        }
+        println!("(no direct peers)");
         return;
     }
     for peer in peers {
@@ -58,96 +65,81 @@ pub(crate) fn print_wg_peers(peers: &[meshlet_network::WgPeerDiagnostic], interf
     }
 }
 
-/// Whether the WireGuard peer reading is accessible for this interface.
+/// `meshlet peers` / `agent diag --peers`: the direct peer table from the
+/// agent's `Request::Peers` reply, enriched with the overlay address, the
+/// measured RTT and the connection mode from `Request::DirectPeers`.
 ///
-/// On Unix, `wg show <if> dump` needs root/CAP_NET_ADMIN, so probe it directly. On Windows
-/// there is no `wg` binary on PATH (the tool is `wireguard.exe` in Program Files, and peers
-/// are read from the tunnel service / WireGuardNT adapter instead) — probing `wg` there
-/// always failed and made an empty peer list print the misleading "requires root/administrator"
-/// even with a healthy running tunnel (observed 2026-12-09 on `meshlet peers`). Windows
-/// therefore probes the managed tunnel service, which is the real read prerequisite.
-fn wg_readable(interface: &str) -> bool {
-    #[cfg(windows)]
-    {
-        let service = wg_tunnel_service_name(interface);
-        std::process::Command::new("sc")
-            .args(["query", &service])
-            .output()
-            .map(|output| output.status.success())
-            .unwrap_or(false)
-    }
-    #[cfg(not(windows))]
-    {
-        std::process::Command::new("wg")
-            .args(["show", interface, "dump"])
-            .output()
-            .map(|output| output.status.success())
-            .unwrap_or(false)
-    }
-}
-
-/// Managed tunnel service name for an interface (`WireGuardTunnel$<name>`) — the same
-/// official naming the backend uses. Pure so the Windows readability probe cannot drift
-/// from the tunnel convention.
-#[cfg(windows)]
-fn wg_tunnel_service_name(interface: &str) -> String {
-    format!("WireGuardTunnel${interface}")
-}
-
-/// Print the direct peer table (shared by `meshlet peers` and `agent diag --peers`).
-pub(crate) fn print_peers_table(backend: &SystemBackend, interface: &str) {
-    let network = match backend.diagnostics_sync() {
-        Ok(network) => network,
-        Err(error) => {
-            eprintln!("peers: diagnostics unavailable: {error}");
-            return;
-        }
-    };
-    if network.wg.is_empty() {
-        if wg_readable(interface) {
-            println!("(no direct peers; hub relay covers all)");
-        } else {
-            println!("(wg reading unavailable — requires root/administrator)");
-        }
+/// The two lists are joined on the public key: `Peers` (raw wg readings,
+/// keys already truncated by the agent) vs `DirectPeers` (the reconciliation
+/// candidates carrying `virtual_ipv4` / `rtt_ms` / `mode` / `endpoint`).
+/// Peers present in wg but absent from the candidate list are printed with
+/// what the wg reading alone proves; peers with no wg row (hub-relayed) are
+/// not listed — they have no local tunnel state.
+pub(crate) fn print_peer_rows(rows: &[PeerRow], direct: &[DirectPeerView]) {
+    if rows.is_empty() {
+        println!("(no direct peers; hub relay covers all)");
         return;
     }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs())
         .unwrap_or(0);
+    let by_key: std::collections::BTreeMap<&str, &DirectPeerView> = direct
+        .iter()
+        .map(|view| (view.public_key.as_str(), view))
+        .collect();
     println!(
         "{:<18} {:<14} {:<12} {:<20} {:>6} {:>9} {:>8} {:>8}",
         "PUBLIC_KEY", "OVERLAY_IP", "MODE", "ENDPOINT", "RTT_MS", "HANDSHAKE", "RX", "TX"
     );
-    for peer in &network.wg {
-        let (mode, overlay, is_direct) = peer_mode(&peer.allowed_ips, peer.last_handshake, now);
-        let address = overlay.parse::<std::net::Ipv4Addr>().ok();
-        let rtt = match (is_direct, address) {
-            (true, Some(ip)) => backend
-                .ping_rtt_ms(ip)
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "—".into()),
-            _ => "—".into(),
+    for row in rows {
+        // The agent already truncated its copy (16 chars + …); match it
+        // against the full candidate key by prefix so the join survives the
+        // display truncation.
+        let candidate = by_key
+            .iter()
+            .find(|(full, _)| {
+                row.public_key
+                    .trim_end_matches('…')
+                    .eq_ignore_ascii_case(&full[..full.len().min(16)])
+            })
+            .map(|(_, view)| *view);
+        let (mode, overlay) = match candidate {
+            Some(view) => (view.mode.clone(), view.virtual_ipv4.to_string()),
+            None => {
+                // No candidate match: fall back to the wg-only verdict so the
+                // row still says what the reading proves.
+                let (mode, overlay, _) = peer_mode(
+                    &row.allowed_ips,
+                    row.last_handshake,
+                    now,
+                );
+                (mode, overlay)
+            }
         };
-        let handshake = if peer.last_handshake > 0 {
-            format!("{}s ago", now.saturating_sub(peer.last_handshake))
+        let rtt = candidate
+            .and_then(|view| view.rtt_ms)
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "—".into());
+        let handshake = if row.last_handshake > 0 {
+            format!("{}s ago", now.saturating_sub(row.last_handshake))
         } else {
             "never".into()
         };
         println!(
             "{:<18} {:<14} {:<12} {:<20} {:>6} {:>9} {:>8} {:>8}",
-            &peer.public_key[..peer.public_key.len().min(18)],
+            row.public_key,
             overlay,
             mode,
-            if peer.endpoint.is_empty() {
+            if row.endpoint.is_empty() {
                 "—"
             } else {
-                &peer.endpoint
+                &row.endpoint
             },
             rtt,
             handshake,
-            format_bytes(peer.rx_bytes),
-            format_bytes(peer.tx_bytes),
+            format_bytes(row.rx_bytes),
+            format_bytes(row.tx_bytes),
         );
     }
 }
@@ -198,25 +190,11 @@ pub(crate) fn format_bytes(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(windows)]
-    use super::wg_tunnel_service_name;
     use super::{format_bytes, peer_mode};
 
     #[test]
     fn usage_works() {
         let _ = format_bytes(0);
-    }
-
-    /// Windows readability probe must use the official tunnel service naming, otherwise
-    /// an empty peer list on a healthy `wg-meshlet` tunnel is mislabeled "requires admin".
-    #[cfg(windows)]
-    #[test]
-    fn wg_tunnel_service_name_uses_official_prefix() {
-        assert_eq!(
-            wg_tunnel_service_name("wg-meshlet"),
-            "WireGuardTunnel$wg-meshlet"
-        );
-        assert_eq!(wg_tunnel_service_name("meshlet"), "WireGuardTunnel$meshlet");
     }
 
     /// R-DIAG-2: allowed_ips decides direct (/32) vs hub (whole block); the handshake decides P2P/pending.

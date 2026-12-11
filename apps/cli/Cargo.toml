@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+serde = { workspace = true }
 serde_json = { workspace = true }
 ureq = { workspace = true }
 semver = { workspace = true }
@@ -17,6 +18,10 @@ meshlet-netjournal = { workspace = true }
 meshlet-commands = { workspace = true }
 meshlet-domain = { workspace = true }
 meshlet-updater = { workspace = true }
+# The CLI is a pure IPC client: every network reading comes from the local
+# agent over this socket, never from a local SystemBackend / sc / wg / ping probe.
+meshlet-local-ipc = { workspace = true }
+meshlet-api-types = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

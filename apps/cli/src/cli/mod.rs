@@ -1,3 +1,5 @@
+pub(crate) mod agent_diag;
+pub(crate) mod agent_ipc;
 pub(crate) mod apply_update;
 pub(crate) mod dispatch;
 pub(crate) mod join;
@@ -7,4 +9,3 @@ pub(crate) mod peer_dial;
 pub(crate) mod render;
 pub(crate) mod task_client;
 pub(crate) mod update;
-pub(crate) mod windows_diagnostics;

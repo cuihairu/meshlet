@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use meshlet_local_ipc::{Request, Response, Server};
-use meshlet_network::SystemBackend;
+use meshlet_network::{NetworkBackend, SystemBackend};
 use serde_json::{json, Value};
 
 /// Start the IPC listener; the returned guard owns the socket and handoff file.
@@ -57,6 +57,22 @@ fn handle(state_dir: &Path, backend: &SystemBackend, request: Request) -> Respon
             Err(error) => Response::failure(error),
         },
         Request::Config => Response::success(read_config_top(state_dir)),
+        // Coexistence health check: the same five verdicts the Linux backend
+        // collects (Windows returns the honest all-not_assessed report).
+        Request::Doctor => {
+            let report = backend.doctor();
+            match serde_json::to_value(&report) {
+                Ok(value) => Response::success(value),
+                Err(error) => Response::failure(format!("encode doctor report: {error}")),
+            }
+        }
+        // Full netcheck pipeline (snapshot + gateway/public/DNS probes +
+        // classify) run here so the CLI never spawns ping/wg/sc itself — it
+        // only asks the agent over IPC and prints the verdict.
+        Request::Netcheck => match netcheck(backend) {
+            Ok(value) => Response::success(value),
+            Err(error) => Response::failure(error),
+        },
     }
 }
 
@@ -97,6 +113,22 @@ fn diagnostics(backend: &SystemBackend) -> Result<Value, String> {
         .diagnostics_sync()
         .map_err(|error| format!("diagnostics unavailable: {error}"))?;
     serde_json::to_value(snapshot).map_err(|error| format!("encode diagnostics: {error}"))
+}
+
+/// One full netcheck run: fresh diagnostics snapshot → three probe legs →
+/// classification. The probe legs are sequential and cheap (≤1.5 s per ping),
+/// so this stays well inside the IPC read timeout.
+fn netcheck(backend: &SystemBackend) -> Result<Value, String> {
+    let diag = backend
+        .diagnostics_sync()
+        .map_err(|error| format!("诊断快照采集失败: {error}"))?;
+    let probes = meshlet_network::netcheck_probe::probe_connectivity(&diag);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let verdict = meshlet_network::classify_netcheck(&diag, Some(&probes), now);
+    serde_json::to_value(&verdict).map_err(|error| format!("encode netcheck verdict: {error}"))
 }
 
 fn read_json(path: &Path) -> Option<Value> {
