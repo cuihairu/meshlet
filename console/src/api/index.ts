@@ -181,7 +181,14 @@ export interface NetCheckFindingStat {
 /** Per-device netcheck rollup (NET-DIAG-3). */
 export interface NetCheckDeviceStat {
   device_id: string;
+  /** Registry name; empty when the device was deleted (see `registered`). */
   name: string;
+  /**
+   * Whether the device still exists in the registry. Deleted devices keep
+   * their historical runs (the ledger has no FK) but are labeled, never
+   * shown as live unnamed members.
+   */
+  registered: boolean;
   latest_score: number;
   latest_overall: NetCheckOverall;
   avg_score: number;

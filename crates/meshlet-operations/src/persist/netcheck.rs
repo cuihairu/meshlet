@@ -59,7 +59,17 @@ pub struct NetCheckAggregate {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct NetCheckDeviceStat {
     pub device_id: String,
+    /// Registry name; empty when the device no longer exists (see `registered`).
     pub name: String,
+    /// Whether the device still exists in the `devices` registry.
+    ///
+    /// `netcheck_runs.device_id` carries no foreign key (NET-DIAG-3 kept the
+    /// ledger append-only for agent retries), so deleting a device leaves its
+    /// historical rows behind. Without this flag the aggregation returned an
+    /// entry with an empty `name` — a "ghost device" indistinguishable from a
+    /// never-named one. Removed devices stay in the history (their runs are
+    /// real) but are labeled, never counted as live members.
+    pub registered: bool,
     pub latest_score: i64,
     pub latest_overall: String,
     pub avg_score: f64,
@@ -193,8 +203,9 @@ async fn recent_runs(
         .collect())
 }
 
-/// Names of the devices that ever reported a netcheck verdict (id → name, via
-/// the registry joined later by the caller; here only ids are fetched).
+/// Names of the devices that still exist in the registry (id → name). A
+/// device id absent from this map has been deleted; its ledger rows stay in
+/// the aggregate but must be labeled `registered = false` (the ghost口径).
 async fn device_names(
     pool: &SqlitePool,
     network_id: &str,
@@ -291,6 +302,7 @@ pub async fn aggregate_netcheck(
             devices.push(NetCheckDeviceStat {
                 device_id: device.clone(),
                 name: names.get(device).cloned().unwrap_or_default(),
+                registered: names.contains_key(device),
                 latest_score: *score,
                 latest_overall: overall.clone(),
                 avg_score: 0.0,
@@ -331,6 +343,7 @@ pub async fn aggregate_netcheck(
         } else {
             devices.push(NetCheckDeviceStat {
                 name: names.get(&verdict.device_id).cloned().unwrap_or_default(),
+                registered: names.contains_key(&verdict.device_id),
                 device_id: verdict.device_id,
                 latest_score: verdict.score,
                 latest_overall: verdict.overall,
@@ -576,5 +589,78 @@ mod tests {
         assert!(agg.findings.is_empty());
         assert!(agg.devices.is_empty());
         assert!(agg.timeline.is_empty());
+    }
+
+    /// The ghost-device口径 (task #112): `netcheck_runs.device_id` has no
+    /// foreign key, so a deleted device's history rows survive. They must be
+    /// labeled `registered = false` with an empty name — never presented as a
+    /// live, unnamed member of the network — while a still-registered device
+    /// in the same window keeps `registered = true`.
+    #[tokio::test]
+    async fn deleted_device_history_is_labeled_unregistered() {
+        let pool = pool().await;
+        sqlx::query("INSERT INTO networks (id, name, overlay_cidr, status, created_at, updated_at) VALUES ('net-1','home','10.240.0.0/16','active','2026-10-01T00:00:00Z','2026-10-01T00:00:00Z')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO devices (id, network_id, name, virtual_ipv4, public_key, platform, status, created_at, labels) VALUES ('dev-live','net-1','node-a','10.240.0.2','pk','linux','active','2026-10-01T00:00:00Z','{}')")
+            .execute(&pool).await.unwrap();
+        // dev-gone was deleted from `devices` after its runs were recorded —
+        // only its netcheck rows remain (no FK enforces otherwise).
+        insert_netcheck_run(
+            &pool,
+            &NetCheckRunDraft {
+                network_id: "net-1",
+                device_id: "dev-live",
+                collected_at: Some("2026-12-01T00:00:00Z"),
+                overall: "healthy",
+                score: 100,
+                findings: &[],
+                reported_at: "2026-12-01T00:01:00Z",
+            },
+        )
+        .await
+        .unwrap();
+        insert_netcheck_run(
+            &pool,
+            &NetCheckRunDraft {
+                network_id: "net-1",
+                device_id: "dev-gone",
+                collected_at: Some("2026-12-01T00:02:00Z"),
+                overall: "degraded",
+                score: 60,
+                findings: &[finding("weak-wifi", "warn")],
+                reported_at: "2026-12-01T00:03:00Z",
+            },
+        )
+        .await
+        .unwrap();
+
+        let agg = aggregate_netcheck(&pool, "net-1", 100).await.unwrap();
+        assert_eq!(agg.total_runs, 2);
+
+        let live = agg
+            .devices
+            .iter()
+            .find(|d| d.device_id == "dev-live")
+            .expect("live device present");
+        assert!(live.registered);
+        assert_eq!(live.name, "node-a");
+
+        let ghost = agg
+            .devices
+            .iter()
+            .find(|d| d.device_id == "dev-gone")
+            .expect("deleted device's history stays visible");
+        assert!(!ghost.registered, "deleted device must be labeled unregistered");
+        assert_eq!(ghost.name, "", "no registry name to invent");
+        assert_eq!(ghost.runs, 1, "its historical runs still count");
+
+        // The finding it reported still contributes, but via its own device
+        // count — the ghost is a distinct id, not a second copy of node-a.
+        let wifi = agg
+            .findings
+            .iter()
+            .find(|f| f.id == "weak-wifi")
+            .expect("finding present");
+        assert_eq!(wifi.devices, 1);
     }
 }

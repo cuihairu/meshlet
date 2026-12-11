@@ -109,7 +109,17 @@ export function NetCheckAggregateBlock({ networkId }: { networkId: string }) {
             <tbody>
               {agg.devices.map((d) => (
                 <tr key={d.device_id}>
-                  <td>{d.name || d.device_id}</td>
+                  <td>
+                    {d.name || d.device_id}
+                    {/* Deleted devices keep their history (the ledger has no
+                        FK) but are labeled — never shown as live members. */}
+                    {!d.registered && (
+                      <>
+                        {' '}
+                        <Tag color="default">{t('diagnostics.netcheckAggRemoved')}</Tag>
+                      </>
+                    )}
+                  </td>
                   <td>
                     <Tag color={overallColor(d.latest_overall)}>{t(OVERALL_KEY[d.latest_overall] ?? 'diagnostics.netcheckUnknown')}</Tag>{' '}
                     <span className="mono">{d.latest_score}</span>

@@ -2034,7 +2034,12 @@
             "type": "integer"
           },
           "name": {
+            "description": "Registry name; empty when the device no longer exists (see `registered`).",
             "type": "string"
+          },
+          "registered": {
+            "description": "Whether the device still exists in the `devices` registry.\n\n`netcheck_runs.device_id` carries no foreign key (NET-DIAG-3 kept the\nledger append-only for agent retries), so deleting a device leaves its\nhistorical rows behind. Without this flag the aggregation returned an\nentry with an empty `name` — a \"ghost device\" indistinguishable from a\nnever-named one. Removed devices stay in the history (their runs are\nreal) but are labeled, never counted as live members.",
+            "type": "boolean"
           },
           "runs": {
             "format": "int64",
@@ -2044,6 +2049,7 @@
         "required": [
           "device_id",
           "name",
+          "registered",
           "latest_score",
           "latest_overall",
           "avg_score",

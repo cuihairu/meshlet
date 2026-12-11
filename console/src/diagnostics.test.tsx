@@ -195,7 +195,7 @@ describe('NetCheckAggregateBlock', () => {
         { id: 'weak-wifi', title: 'weak wifi', severity: 'warn', unhealthy_runs: 2, healthy_runs: 0, devices: 1 },
       ],
       devices: [
-        { device_id: 'dev-1', name: 'node-a', latest_score: 100, latest_overall: 'healthy', avg_score: 72, runs: 3, last_reported_at: '2026-12-02T00:00:00Z' },
+        { device_id: 'dev-1', name: 'node-a', registered: true, latest_score: 100, latest_overall: 'healthy', avg_score: 72, runs: 3, last_reported_at: '2026-12-02T00:00:00Z' },
       ],
       timeline: [{ day: '2026-12-01', avg_score: 57.5, min_score: 55, runs: 2 }],
     });
@@ -207,13 +207,31 @@ describe('NetCheckAggregateBlock', () => {
     expect(screen.getByText('2026-12-01')).toBeTruthy();
   });
 
+  it('labels a deleted device instead of showing it as a live member', async () => {
+    vi.spyOn(api.api, 'getNetcheckAggregate').mockResolvedValue({
+      total_runs: 1,
+      overall_counts: { degraded: 1 },
+      findings: [],
+      devices: [
+        // No registry row remains (no FK on the ledger): history survives,
+        // but the row must be tagged as removed, not rendered as live.
+        { device_id: 'dev-gone', name: '', registered: false, latest_score: 60, latest_overall: 'degraded', avg_score: 60, runs: 1, last_reported_at: '2026-12-01T00:03:00Z' },
+      ],
+      timeline: [],
+    });
+    render(<NetCheckAggregateBlock networkId="net-1" />);
+
+    expect(await screen.findByText(/dev-gone/)).toBeTruthy();
+    expect(screen.getByText(/removed|已删除/)).toBeTruthy();
+  });
+
   it('shows the live verdict when there are no journal runs yet', async () => {
     vi.spyOn(api.api, 'getNetcheckAggregate').mockResolvedValue({
       total_runs: 0,
       overall_counts: {},
       findings: [],
       devices: [
-        { device_id: 'dev-1', name: 'node-a', latest_score: 100, latest_overall: 'healthy', avg_score: 0, runs: 0, last_reported_at: '2026-12-02T00:00:00Z' },
+        { device_id: 'dev-1', name: 'node-a', registered: true, latest_score: 100, latest_overall: 'healthy', avg_score: 0, runs: 0, last_reported_at: '2026-12-02T00:00:00Z' },
       ],
       timeline: [],
     });

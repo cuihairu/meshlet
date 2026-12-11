@@ -340,6 +340,7 @@ export const en = {
   'diagnostics.netcheckAggHealthy': 'healthy',
   'diagnostics.netcheckAggDevices': 'affected devices',
   'diagnostics.netcheckAggDevice': 'device',
+  'diagnostics.netcheckAggRemoved': 'removed',
   'diagnostics.netcheckAggTimeline': 'Score timeline (daily)',
   'diagnostics.netcheckAggLatest': 'latest',
   'diagnostics.netcheckAggAvg': 'avg',

@@ -336,6 +336,7 @@ export const zh: Dict = {
   'diagnostics.netcheckAggHealthy': '健康',
   'diagnostics.netcheckAggDevices': '受影响设备数',
   'diagnostics.netcheckAggDevice': '设备',
+  'diagnostics.netcheckAggRemoved': '已删除',
   'diagnostics.netcheckAggTimeline': '评分时间线（按日）',
   'diagnostics.netcheckAggLatest': '最新',
   'diagnostics.netcheckAggAvg': '均值',
