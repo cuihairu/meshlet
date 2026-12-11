@@ -36,8 +36,8 @@ pub use entities::{
 };
 pub use netcheck::{
     aggregate_netcheck, insert_netcheck_runs, prune_netcheck_runs, upsert_current_netcheck,
-    NetCheckAggregate, NetCheckDeviceStat, NetCheckFindingRow, NetCheckFindingStat, NetCheckRunDraft,
-    NetCheckTimelineBucket, NETCHECK_MAX_ROWS_PER_DEVICE,
+    NetCheckAggregate, NetCheckDeviceStat, NetCheckFindingRow, NetCheckFindingStat,
+    NetCheckRunDraft, NetCheckTimelineBucket, NETCHECK_MAX_ROWS_PER_DEVICE,
 };
 pub use shared::{
     insert_audit_tx, insert_revision_tx, save_seq_tx, AuditDraft, MeshStatePersistedView,

@@ -5,8 +5,8 @@
 
 pub use meshlet_operations::persist::{
     aggregate_netcheck, insert_netcheck_runs, prune_netcheck_runs, upsert_current_netcheck,
-    NetCheckAggregate, NetCheckDeviceStat, NetCheckFindingRow, NetCheckFindingStat, NetCheckRunDraft,
-    NetCheckTimelineBucket, NETCHECK_MAX_ROWS_PER_DEVICE,
+    NetCheckAggregate, NetCheckDeviceStat, NetCheckFindingRow, NetCheckFindingStat,
+    NetCheckRunDraft, NetCheckTimelineBucket, NETCHECK_MAX_ROWS_PER_DEVICE,
 };
 pub use meshlet_operations::persist::{alias_rows, insert_diagnostics_run, latest_diagnostics_run};
 pub use meshlet_operations::persist::{

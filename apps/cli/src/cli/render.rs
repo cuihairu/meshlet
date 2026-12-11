@@ -109,11 +109,7 @@ pub(crate) fn print_peer_rows(rows: &[PeerRow], direct: &[DirectPeerView]) {
             None => {
                 // No candidate match: fall back to the wg-only verdict so the
                 // row still says what the reading proves.
-                let (mode, overlay, _) = peer_mode(
-                    &row.allowed_ips,
-                    row.last_handshake,
-                    now,
-                );
+                let (mode, overlay, _) = peer_mode(&row.allowed_ips, row.last_handshake, now);
                 (mode, overlay)
             }
         };

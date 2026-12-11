@@ -705,7 +705,10 @@ mod tests {
             .iter()
             .find(|d| d.device_id == "dev-gone")
             .expect("deleted device's history stays visible");
-        assert!(!ghost.registered, "deleted device must be labeled unregistered");
+        assert!(
+            !ghost.registered,
+            "deleted device must be labeled unregistered"
+        );
         assert_eq!(ghost.name, "", "no registry name to invent");
         assert_eq!(ghost.runs, 1, "its historical runs still count");
 

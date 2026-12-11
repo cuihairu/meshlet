@@ -161,7 +161,9 @@ impl NetJournal {
         // `LEDGER_PRUNE_SLACK` appends instead of one per append.
         let over = self
             .conn
-            .query_row("SELECT COUNT(*) FROM netcheck_runs", [], |r| r.get::<_, i64>(0))
+            .query_row("SELECT COUNT(*) FROM netcheck_runs", [], |r| {
+                r.get::<_, i64>(0)
+            })
             .unwrap_or(0) as usize;
         if over > LEDGER_MAX_ROWS + LEDGER_PRUNE_SLACK {
             let _ = self.prune();
