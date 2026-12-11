@@ -3,14 +3,12 @@ use crate::windows_console::NoWindowCommand;
 use crate::NetworkError;
 
 impl WindowsNetworkBackend {
+    /// Whether the tunnel's SCM entry exists (any state) — since batch ① an
+    /// in-process `OpenServiceW` probe through the `windows-service` library,
+    /// the equivalent of `sc query <name>` succeeding; no child process.
     pub(super) fn tunnel_service_exists(&self, tunnel_name: &str) -> bool {
         let service_name = format!("WireGuardTunnel${tunnel_name}");
-        std::process::Command::new("sc")
-            .args(["query", &service_name])
-            .no_window()
-            .output()
-            .map(|out| out.status.success())
-            .unwrap_or(false)
+        crate::windows_service::exec::service_exists(&service_name)
     }
 
     pub(super) fn forwarding_enabled(&self) -> Option<bool> {

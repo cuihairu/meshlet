@@ -21,22 +21,26 @@ use meshlet_updater::{self, ServiceControl};
 const EXIT_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 const EXIT_POLL: Duration = Duration::from_millis(200);
 
-/// Real service manager control. Uses `sc.exe` on Windows and `systemctl` on
-/// Linux; a plain user agent is (re)spawned detached.
+/// Real service manager control. Uses the `windows-service` library (through
+/// meshlet-network's exec layer) on Windows and `systemctl` on Linux; a plain
+/// user agent is (re)spawned detached.
 struct SystemController;
 
 impl ServiceControl for SystemController {
     fn stop(&self, name: &str) -> Result<(), String> {
         // The agent already exited gracefully before we got here, so a service
         // STOP is a belt-and-braces step: an already-stopped service returns
-        // non-zero from sc.exe/systemctl but is exactly the state we want.
-        // Treat stop failures as non-fatal; the PID-exit gate above is the real
-        // guarantee that the executable is unlocked.
+        // ERROR_SERVICE_NOT_ACTIVE (1062) or an absent service 1060 — both
+        // classified as idempotent success by the exec layer — exactly the
+        // state we want. Treat stop failures as non-fatal; the PID-exit gate
+        // above is the real guarantee that the executable is unlocked.
         #[cfg(windows)]
         {
-            if let Err(error) = run_sc(&["stop", name]) {
+            if let Err(error) = run_service(&meshlet_network::windows_service::ServiceCommand::Stop {
+                name: name.to_string(),
+            }) {
                 eprintln!(
-                    "meshlet updater: sc stop {name} skipped ({error}); agent already exited"
+                    "meshlet updater: stop service {name} skipped ({error}); agent already exited"
                 );
             }
         }
@@ -53,7 +57,9 @@ impl ServiceControl for SystemController {
 
     fn start(&self, name: &str) -> Result<(), String> {
         #[cfg(windows)]
-        return run_sc(&["start", name]);
+        return run_service(&meshlet_network::windows_service::ServiceCommand::Start {
+            name: name.to_string(),
+        });
         #[cfg(not(windows))]
         {
             let _ = name;
@@ -80,24 +86,13 @@ impl ServiceControl for SystemController {
     }
 }
 
+/// One SCM stop/start through the shared exec layer (no `sc.exe` subprocess);
+/// the classifier already folds "not active"/"absent" into success for Stop.
 #[cfg(windows)]
-fn run_sc(args: &[&str]) -> Result<(), String> {
-    let output = Command::new("sc.exe")
-        .args(args)
-        .output()
-        .map_err(|e| format!("run sc.exe {args:?}: {e}"))?;
-    // `sc stop` on an already-stopped service returns non-zero; that is still a
-    // successful outcome for our purposes (the process is gone either way).
-    if output.status.success() {
-        Ok(())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        Err(format!(
-            "sc.exe {args:?} failed: {}",
-            if stderr.is_empty() { stdout } else { stderr }
-        ))
-    }
+fn run_service(command: &meshlet_network::windows_service::ServiceCommand) -> Result<(), String> {
+    meshlet_network::windows_service::exec::run_service_command(command)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(target_os = "linux")]

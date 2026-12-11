@@ -10,8 +10,8 @@ use std::path::PathBuf;
 impl WindowsNetworkBackend {
     /// Tunnel service install (reconfiguration correctness, BUG fix): existing →
     /// stop/uninstall/install new conf; absent → install directly. After install, poll
-    /// `sc query` until the service is RUNNING (error out when no running evidence can
-    /// be read, never pretend it took effect — apply_device_plan_sync does a kernel
+    /// the SCM state until the service is RUNNING (error out when no running evidence
+    /// can be read, never pretend it took effect — apply_device_plan_sync does a kernel
     /// read-back afterwards; this only guarantees "the service is really up").
     pub(super) fn install_tunnel_reconfigured(
         &self,
@@ -46,20 +46,20 @@ impl WindowsNetworkBackend {
     fn wait_tunnel_service_gone(&self, tunnel_name: &str) {
         let service = crate::windows_tunnel::tunnel_service_query_name(tunnel_name);
         for _ in 0..16 {
-            if self.sc_query_state_code(&service) != Some(4) {
+            if crate::windows_service::exec::service_state_code(&service) != Some(4) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(250));
         }
     }
 
-    /// Poll `sc query WireGuardTunnel$<name>` until RUNNING (after installing the
-    /// service the driver needs a moment to bring the tunnel up); timeout
-    /// (about 5s) → fail explicitly.
+    /// Poll the tunnel service until RUNNING (after installing the service the
+    /// driver needs a moment to bring the tunnel up); timeout (about 5s) →
+    /// fail explicitly.
     fn wait_tunnel_service_running(&self, tunnel_name: &str) -> Result<(), NetworkError> {
         let service = crate::windows_tunnel::tunnel_service_query_name(tunnel_name);
         for _ in 0..20 {
-            if self.sc_query_state_code(&service) == Some(4) {
+            if crate::windows_service::exec::service_state_code(&service) == Some(4) {
                 return Ok(());
             }
             std::thread::sleep(std::time::Duration::from_millis(250));
@@ -67,23 +67,6 @@ impl WindowsNetworkBackend {
         Err(NetworkError::ApplyRejected(format!(
             "tunnel service `{service}` did not reach RUNNING within 5s after install"
         )))
-    }
-
-    /// Numeric state code from `sc query <service>` (zh/en dual-label parsing lives
-    /// in [windows_tunnel::parse_sc_query_state_code]); command failure /
-    /// unparseable → None.
-    fn sc_query_state_code(&self, service: &str) -> Option<u32> {
-        let output = std::process::Command::new("sc")
-            .args(["query", service])
-            .no_window()
-            .output()
-            .ok()?;
-        let text = format!(
-            "{}{}",
-            crate::windows_console::decode_output(&output.stdout),
-            crate::windows_console::decode_output(&output.stderr),
-        );
-        crate::windows_tunnel::parse_sc_query_state_code(&text)
     }
 
     pub(super) fn read_tunnel_peers(&self, tunnel_name: &str) -> Vec<PeerObserved> {

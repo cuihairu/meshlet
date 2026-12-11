@@ -35,10 +35,15 @@ windows-sys = { workspace = true, features = [
     "Win32_Security_Authorization",
     "Win32_System_Console",
     "Win32_System_Registry",
+    "Win32_System_Services",
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# SCM (service create/start/stop/delete/config) goes through this crate's
+# in-process API instead of spawning `sc.exe`: no child process, no active
+# code-page output decoding, no localized-text classification on the exec path.
+windows-service = { workspace = true }
 wireguard-nt = "0.5.0"
 # wireguard-nt's SetInterface.allowed_ips/address assembly uses the ipnet types;
 # pinned to the same 2.12 line that wireguard-nt 0.5.0 resolves, so no second version is pulled in.

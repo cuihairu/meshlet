@@ -111,39 +111,32 @@ pub fn detect_wireguard_interface() -> Option<String> {
 /// (`WireGuardTunnel$<name>`), the same source of truth the backend uses in the service
 /// model. CLI diagnostics used to fall back to the backend default `meshlet`, which never
 /// matches the installed `wg-meshlet`; peers then read as empty and were misreported as
-/// "requires administrator" (observed 2026-12-09 on `meshlet peers`). The pure parser
-/// [tunnel_name_from_service] is unit-tested so the naming convention cannot drift.
+/// "requires administrator" (observed 2026-12-09 on `meshlet peers`). The pure parsers
+/// [first_managed_tunnel_name] / [tunnel_name_from_service] are unit-tested so the naming
+/// convention cannot drift.
+///
+/// The enumeration was `sc query type= service` until 2026-12-11 (batch ①: the SCM exec
+/// layer switched to the `windows-service` library) and is now an in-process
+/// `EnumServicesStatusExW` read — no child process, no active-code-page decode. The
+/// documented `sc query` defaults this replaced were `state= active` (running services
+/// only) and `type= own`; the API read lists `SERVICE_WIN32` (own|share) + `SERVICE_ACTIVE`,
+/// a superset, so no verdict changes (`tunnel_name_from_service` only accepts the managed
+/// `WireGuardTunnel$<name>` convention either way). Never pass a `state=` filter through
+/// any channel: this Windows build rejects `state= running` outright ("Invalid state=
+/// field", exit 87), which once made this function always return None (see the test below).
 #[cfg(target_os = "windows")]
 pub fn detect_wireguard_interface() -> Option<String> {
-    let out = std::process::Command::new("sc")
-        // No `state=` filter: `sc query type= service state= running` is rejected
-        // outright ("Invalid state= field", exit 87) on this build of Windows, so
-        // filtering by state made this function always return None. Every caller
-        // then fell back to the literal `wg0`, which does not exist here — the
-        // installed tunnel is `wg-meshlet` — so peers read as empty and were
-        // misreported as "requires administrator". List the services and pick
-        // the tunnel from the names instead; `running_wireguard_tunnel_name`
-        // only matches the managed `WireGuardTunnel$<name>` convention.
-        .args(["query", "type=", "service"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = crate::windows_console::decode_output(&out.stdout);
-    running_wireguard_tunnel_name(&text)
+    let names = crate::windows_service::exec::active_service_names()?;
+    first_managed_tunnel_name(names.iter().map(String::as_str))
 }
 
-/// Pure: extract the first managed WireGuard tunnel name from `sc query` text. Service lines
-/// look like `SERVICE_NAME: WireGuardTunnel$wg-meshlet`; the `$<name>` suffix is the tunnel
-/// (and adapter) name consumed by the backend. Returns `None` for unrelated/no services.
+/// Pure: the first managed `WireGuardTunnel$<name>` among service names, in enumeration
+/// order; unrelated services are skipped. Returns `None` when no managed tunnel is listed.
 #[cfg(target_os = "windows")]
-pub(crate) fn running_wireguard_tunnel_name(sc_query_text: &str) -> Option<String> {
-    sc_query_text.lines().find_map(|line| {
-        let line = line.trim();
-        let (_, tail) = line.split_once("SERVICE_NAME:")?;
-        tunnel_name_from_service(tail.trim())
-    })
+pub(crate) fn first_managed_tunnel_name<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
+    names.into_iter().find_map(tunnel_name_from_service)
 }
 
 /// Pure: `WireGuardTunnel$<name>` -> `Some(name)`; any other string -> `None`.
@@ -165,19 +158,22 @@ pub fn detect_wireguard_interface() -> Option<String> {
 
 #[cfg(all(test, target_os = "windows"))]
 mod windows_detect_tests {
-    use super::{running_wireguard_tunnel_name, tunnel_name_from_service};
+    use super::{first_managed_tunnel_name, tunnel_name_from_service};
 
-    /// The `sc query` invocation must not filter by state.
+    /// The tunnel probe must never filter the enumeration by state.
     ///
-    /// `sc query type= service state= running` fails with "Invalid state= field"
-    /// (exit 87) on the shipping Windows build, which made
-    /// `detect_wireguard_interface()` return `None` on every machine. Callers then
-    /// fell back to the literal `wg0` while the real tunnel is `wg-meshlet`, so the
-    /// wg section read as empty and was reported as "requires administrator".
+    /// The historical `sc query type= service state= running` failed with
+    /// "Invalid state= field" (exit 87) on the shipping Windows build, which
+    /// made `detect_wireguard_interface()` return `None` on every machine.
+    /// Callers then fell back to the literal `wg0` while the real tunnel is
+    /// `wg-meshlet`, so the wg section read as empty and was reported as
+    /// "requires administrator".
     ///
     /// This pins the argument list at the source level because the failure is a
     /// silent `output.status.success() == false`, not a parse error a pure test
-    /// could observe.
+    /// could observe. The 2026-12-11 library switch (`EnumServicesStatusExW`)
+    /// has no `state=` argument at all; the guard stays so a reintroduced
+    /// `sc query` channel can never regress to filtering.
     #[test]
     fn sc_query_does_not_filter_by_state() {
         let source = include_str!("lib.rs");
@@ -209,20 +205,21 @@ mod windows_detect_tests {
         assert_eq!(tunnel_name_from_service("Dnscache"), None);
     }
 
-    /// zh-CN and en-US `sc query` output both use the fixed `SERVICE_NAME:` label; the
-    /// first managed tunnel service wins and unrelated services are skipped.
+    /// Enumeration order decides (first managed wins), unrelated services are
+    /// skipped, and no managed name yields None — same verdict the `sc query`
+    /// text parser gave before the library switch.
     #[test]
-    fn running_wireguard_tunnel_name_picks_first_managed_service() {
-        let text = "SERVICE_NAME: Dnscache \n\
-                    SERVICE_NAME: WireGuardTunnel$wg-meshlet \n\
-                    SERVICE_NAME: WireGuardTunnel$meshlet \n";
+    fn first_managed_tunnel_name_picks_first_managed_service() {
+        let names = [
+            "Dnscache",
+            "WireGuardTunnel$wg-meshlet",
+            "WireGuardTunnel$meshlet",
+        ];
         assert_eq!(
-            running_wireguard_tunnel_name(text),
+            first_managed_tunnel_name(names.iter().copied()),
             Some("wg-meshlet".to_string())
         );
-        assert_eq!(
-            running_wireguard_tunnel_name("SERVICE_NAME: Dnscache\n"),
-            None
-        );
+        assert_eq!(first_managed_tunnel_name(["Dnscache"]), None);
+        assert_eq!(first_managed_tunnel_name(std::iter::empty()), None);
     }
 }

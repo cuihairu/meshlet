@@ -1,8 +1,10 @@
 //! Real-machine integration tests for the Windows uninstall chain (evidence for ADR-008 TODO #52):
-//! the full loop on a real sc.exe / netsh -- service create -> stop (1062 idempotent when never
-//! started) -> delete -> re-delete (1060 idempotent) -- and firewall add -> delete -> re-delete
-//! (idempotent on localized "not found" wording), closing with a re-entry into an empty-state
-//! CleanupPlan to verify that "cleaning down to an empty state does not count as a failure" (§10.3).
+//! the full loop on a real machine (service operations through the `windows-service` library — no
+//! `sc.exe` subprocess since 2026-12-11 batch ①; netsh for the rule) -- service create -> stop (1062
+//! idempotent when never started) -> delete -> re-delete (1060 idempotent) -- and firewall add ->
+//! delete -> re-delete (idempotent on localized "not found" wording), closing with a re-entry into an
+//! empty-state CleanupPlan to verify that "cleaning down to an empty state does not count as a
+//! failure" (§10.3).
 //!
 //! Real-machine evidence (2026-10-26, a Chinese Windows Server, CP936 output decoded through
 //! `windows_console`):
