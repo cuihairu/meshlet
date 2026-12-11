@@ -129,6 +129,61 @@ pub async fn insert_netcheck_runs(
     Ok(())
 }
 
+/// Rows kept per device in `netcheck_runs` (NET-STAB-01 bounded red line).
+///
+/// Both aggregate surfaces are already windowed reads (the console reads the
+/// latest `NETCHECK_AGGREGATE_WINDOW = 2000` rows, local analysis reads at
+/// most 10 000), so a device that keeps reporting eventually produces rows
+/// nothing reads. Retention keeps a rolling window comfortably larger than
+/// the 2 000-row read window — a 100-device network would need 20 rows per
+/// device on average to fill it — while giving a single chatty device a hard
+/// ceiling. Deliberately **no age rule on the server**: device clocks are
+/// untrusted, `collected_at` can be years away, and the ledger is the
+/// replay buffer an offline agent flushes on reconnect; trimming by age
+/// could silently drop the only copy of a real incident.
+pub const NETCHECK_MAX_ROWS_PER_DEVICE: usize = 5_000;
+
+/// Bound the ledger to [`NETCHECK_MAX_ROWS_PER_DEVICE`] rows per device,
+/// keeping the newest and deleting the rest.
+///
+/// The agent journal's pending backlog is capped at 100 rows per heartbeat
+/// batch and drains oldest-first, so by the time a row is old enough to be
+/// trimmed here it has already been acknowledged (or is about to be, since
+/// acks ride every heartbeat). Acknowledged history is re-sent only as
+/// `netcheck_backlog`, which the server ingests but never acks — nothing
+/// durable depends on keeping more than this window.
+///
+/// The retention order mirrors the aggregation read order exactly (the same
+/// clamped-clock `CASE` expression), so "keep the newest N" always means "keep
+/// the N rows the console would actually see".
+pub async fn prune_netcheck_runs(
+    pool: &SqlitePool,
+    network_id: &str,
+    per_device: usize,
+) -> Result<u64, sqlx::Error> {
+    if per_device == 0 {
+        return Ok(0);
+    }
+    // ROW_NUMBER() is 1-based: keep rn <= per_device (the newest N per device).
+    let keep = per_device as i64;
+    let result = sqlx::query(
+        "DELETE FROM netcheck_runs WHERE network_id = ? AND id NOT IN (\
+         SELECT id FROM (\
+           SELECT id, ROW_NUMBER() OVER (\
+             PARTITION BY device_id ORDER BY CASE \
+               WHEN julianday(collected_at) <= julianday(reported_at, '+5 minutes') \
+               THEN julianday(collected_at) ELSE julianday(reported_at) END DESC, id DESC\
+           ) AS rn FROM netcheck_runs WHERE network_id = ?\
+         ) WHERE rn <= ?)",
+    )
+    .bind(network_id)
+    .bind(network_id)
+    .bind(keep)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 /// Save the live snapshot without adding a run to the acknowledged history.
 pub async fn upsert_current_netcheck(
     pool: &SqlitePool,
@@ -662,5 +717,80 @@ mod tests {
             .find(|f| f.id == "weak-wifi")
             .expect("finding present");
         assert_eq!(wifi.devices, 1);
+    }
+
+    /// NET-STAB-01 bounded red line (task #113): a chatty device must not grow
+    /// `netcheck_runs` forever. Retention keeps the newest N rows per device —
+    /// the same rows the console's windowed read would see — leaves quiet
+    /// devices alone, and trims each device independently.
+    #[tokio::test]
+    async fn retention_keeps_the_newest_rows_per_device() {
+        let pool = pool().await;
+        sqlx::query("INSERT INTO networks (id, name, overlay_cidr, status, created_at, updated_at) VALUES ('net-1','home','10.240.0.0/16','active','2026-10-01T00:00:00Z','2026-10-01T00:00:00Z')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO devices (id, network_id, name, virtual_ipv4, public_key, platform, status, created_at, labels) VALUES ('dev-chatty','net-1','node-a','10.240.0.2','pk','linux','active','2026-10-01T00:00:00Z','{}')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO devices (id, network_id, name, virtual_ipv4, public_key, platform, status, created_at, labels) VALUES ('dev-quiet','net-1','node-b','10.240.0.3','pk','linux','active','2026-10-01T00:00:00Z','{}')")
+            .execute(&pool).await.unwrap();
+
+        let run = |device: &'static str, at: &'static str, score: u8| NetCheckRunDraft {
+            network_id: "net-1",
+            device_id: device,
+            collected_at: Some(at),
+            overall: "healthy",
+            score,
+            findings: &[],
+            reported_at: at,
+        };
+        // 6 rows for the chatty device, 1 for the quiet one.
+        for (at, score) in [
+            ("2026-12-01T01:00:00Z", 100u8),
+            ("2026-12-01T02:00:00Z", 99),
+            ("2026-12-01T03:00:00Z", 98),
+            ("2026-12-01T04:00:00Z", 97),
+            ("2026-12-01T05:00:00Z", 96),
+            ("2026-12-01T06:00:00Z", 95),
+        ] {
+            insert_netcheck_run(&pool, &run("dev-chatty", at, score))
+                .await
+                .unwrap();
+        }
+        insert_netcheck_run(&pool, &run("dev-quiet", "2026-12-01T01:30:00Z", 90))
+            .await
+            .unwrap();
+
+        // Retention window of 3: the chatty device keeps its 3 newest rows
+        // and drops the other 3; the quiet device's single row survives.
+        let trimmed = prune_netcheck_runs(&pool, "net-1", 3).await.unwrap();
+        assert_eq!(trimmed, 3, "6 chatty rows keep 3, drop 3");
+
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT device_id, score FROM netcheck_runs WHERE network_id = 'net-1'
+             ORDER BY device_id, score",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("dev-chatty".to_string(), 95),
+                ("dev-chatty".to_string(), 96),
+                ("dev-chatty".to_string(), 97),
+                ("dev-quiet".to_string(), 90),
+            ],
+            "newest chatty scores kept (95..97), oldest (98..100) trimmed, quiet untouched"
+        );
+
+        // Idempotent: nothing left to trim, and the quiet device never drops
+        // below its single row no matter how tight the window is.
+        assert_eq!(prune_netcheck_runs(&pool, "net-1", 3).await.unwrap(), 0);
+        assert_eq!(prune_netcheck_runs(&pool, "net-1", 0).await.unwrap(), 0);
+        let remaining: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM netcheck_runs WHERE network_id = 'net-1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(remaining, 4);
     }
 }

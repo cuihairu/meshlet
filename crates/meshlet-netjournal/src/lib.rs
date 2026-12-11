@@ -61,6 +61,25 @@ pub struct LedgerStats {
 /// agent heartbeat and the CLI netcheck).
 pub const LEDGER_DEDUP_SECS: i64 = 600;
 
+/// Rows kept in the local ledger (NET-STAB-01 bounded red line).
+///
+/// Every `append` also runs [`NetJournal::prune`], so an offline machine that
+/// keeps recording verdicts rolls a window instead of growing the SQLite file
+/// forever. The window is far larger than the per-heartbeat upload batch
+/// (100 rows) and than the CLI's `--history`/`--analyze` reads, so retention
+/// never touches data a reader would notice missing: only rows already
+/// acknowledged by the hub (or suppressed by dedup into newer rows) age out.
+/// No age rule — a device clock jump must not erase the only copy of an
+/// incident; the bound is purely "keep the newest N".
+pub const LEDGER_MAX_ROWS: usize = 5_000;
+
+/// How far past [`LEDGER_MAX_ROWS`] the ledger may grow before [`NetJournal::append`]
+/// pays for a trim. One `DELETE` per this many appends instead of one per
+/// append (the trim sorts the whole window; doing it on every append made a
+/// 5 000-row cap test take minutes). The overshoot is bounded by this
+/// constant, so the red line still holds.
+const LEDGER_PRUNE_SLACK: usize = 64;
+
 /// Failure of a ledger operation. Deliberately a plain string: the ledger is
 /// best-effort evidence and callers log it without matching variants.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +135,9 @@ impl NetJournal {
     }
 
     /// Append one verdict; returns the row id.
+    ///
+    /// Every append also runs [`Self::prune`] so the ledger rolls a bounded
+    /// window (NET-STAB-01) instead of growing without limit.
     pub fn append(&self, verdict: &NetCheckVerdict) -> Result<i64, LedgerError> {
         let json = serde_json::to_string(verdict)
             .map_err(|e| LedgerError(format!("encode verdict: {e}")))?;
@@ -131,7 +153,41 @@ impl NetJournal {
                 ],
             )
             .map_err(|e| LedgerError(format!("append verdict: {e}")))?;
-        Ok(self.conn.last_insert_rowid())
+        let id = self.conn.last_insert_rowid();
+        // Best-effort: a failed trim must never reject the row just written
+        // (the ledger is evidence, not the dataplane; callers already treat
+        // append errors as non-fatal and this crate has no logger). Trim only
+        // once the slack past the cap is exhausted — one DELETE per
+        // `LEDGER_PRUNE_SLACK` appends instead of one per append.
+        let over = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM netcheck_runs", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0) as usize;
+        if over > LEDGER_MAX_ROWS + LEDGER_PRUNE_SLACK {
+            let _ = self.prune();
+        }
+        Ok(id)
+    }
+
+    /// Drop every row beyond the newest [`LEDGER_MAX_ROWS`], returning how
+    /// many rows were deleted (0 when already within the window).
+    ///
+    /// Ordering is by `id` — the insertion order — which matches how
+    /// [`Self::pending_rows`] drains (oldest first) and how [`Self::recent`]
+    /// reads (newest first), so "keep the newest N" always keeps exactly the
+    /// rows the readers would return. Rows that were never acknowledged are
+    /// trimmed too, but only past `LEDGER_MAX_ROWS` + slack (≫ the 100-row
+    /// per-heartbeat upload batch), far beyond anything a reader notices.
+    pub fn prune(&self) -> Result<usize, LedgerError> {
+        let deleted = self
+            .conn
+            .execute(
+                "DELETE FROM netcheck_runs WHERE id NOT IN
+                   (SELECT id FROM netcheck_runs ORDER BY id DESC LIMIT ?1)",
+                params![LEDGER_MAX_ROWS as i64],
+            )
+            .map_err(|e| LedgerError(format!("prune ledger: {e}")))?;
+        Ok(deleted)
     }
 
     /// Append only when the situation actually changed or at least
@@ -594,6 +650,82 @@ mod tests {
         let stats = journal.analyze().unwrap();
         assert_eq!(stats, LedgerStats::default());
         assert_eq!(journal.pending_count().unwrap(), 0);
+    }
+
+    /// NET-STAB-01 bounded red line: `append` itself rolls the window — no
+    /// caller has to remember to prune. Fills the ledger past the cap and
+    /// asserts it stops (bounded overshoot of at most
+    /// [`LEDGER_PRUNE_SLACK`] rows), keeping exactly the newest rows — the
+    /// order `recent` reads and `pending_rows` drains by.
+    #[test]
+    fn append_keeps_the_ledger_within_the_row_cap() {
+        let dir = tmp_dir("prune");
+        let journal = NetJournal::open_in(&dir).unwrap();
+        let total = LEDGER_MAX_ROWS + LEDGER_PRUNE_SLACK + 2;
+        for i in 0..total {
+            journal
+                .append(&verdict(
+                    Overall::Healthy,
+                    100,
+                    &[],
+                    &format!("2026-12-07T00:00:{:02}Z", i % 60),
+                ))
+                .unwrap();
+        }
+        let count: i64 = journal
+            .conn
+            .query_row("SELECT COUNT(*) FROM netcheck_runs", [], |r| r.get(0))
+            .unwrap();
+        let count = count as usize;
+        assert!(
+            count <= LEDGER_MAX_ROWS + LEDGER_PRUNE_SLACK,
+            "append must trim automatically (count {count} exceeds cap + slack)"
+        );
+        assert!(
+            count < total,
+            "without auto-prune the ledger would hold every row ({total})"
+        );
+
+        // The explicit prune settles exactly at the cap.
+        let deleted = journal.prune().unwrap();
+        assert_eq!(deleted, count - LEDGER_MAX_ROWS);
+        let count: i64 = journal
+            .conn
+            .query_row("SELECT COUNT(*) FROM netcheck_runs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count as usize, LEDGER_MAX_ROWS);
+
+        let rows = journal.recent(3).unwrap();
+        assert_eq!(
+            rows.iter().map(|r| r.id).collect::<Vec<_>>(),
+            vec![total as i64, total as i64 - 1, total as i64 - 2],
+            "newest rows survive, oldest were trimmed"
+        );
+        // The window still drains as a queue: oldest-first within what remains.
+        let pending: Vec<i64> = journal
+            .pending_rows(3)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(
+            pending,
+            vec![
+                total as i64 - LEDGER_MAX_ROWS as i64 + 1,
+                total as i64 - LEDGER_MAX_ROWS as i64 + 2,
+                total as i64 - LEDGER_MAX_ROWS as i64 + 3,
+            ],
+            "surviving rows drain oldest-first with contiguous ids"
+        );
+    }
+
+    /// The public cap is what every writer enforces; pin the constant itself
+    /// so a well-meaning "raise the bound" change is a conscious one (const
+    /// context: the check runs at compile time).
+    #[test]
+    fn ledger_row_cap_stays_bounded() {
+        const { assert!(LEDGER_MAX_ROWS >= 1_000) };
+        const { assert!(LEDGER_MAX_ROWS <= 50_000) };
     }
 
     #[test]

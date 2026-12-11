@@ -557,10 +557,24 @@ async fn store_heartbeat_netchecks(
         })
         .collect();
     match crate::persist::insert_netcheck_runs(pool, &runs).await {
-        Ok(()) => reports
-            .into_iter()
-            .filter_map(|(id, _)| id.map(str::to_owned))
-            .collect(),
+        Ok(()) => {
+            // NET-STAB-01 bounded red line: bound this device's ledger window
+            // after every batch (prune keeps the newest N, a no-op below the
+            // cap), so a chatty device cannot grow `netcheck_runs` forever.
+            if let Err(error) = crate::persist::prune_netcheck_runs(
+                pool,
+                network_id,
+                crate::persist::NETCHECK_MAX_ROWS_PER_DEVICE,
+            )
+            .await
+            {
+                tracing::warn!(%error, network_id, device_id, "netcheck retention pass failed");
+            }
+            reports
+                .into_iter()
+                .filter_map(|(id, _)| id.map(str::to_owned))
+                .collect()
+        }
         Err(error) => {
             tracing::warn!(%error, network_id, device_id, "netcheck batch not persisted");
             Vec::new()
