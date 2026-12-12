@@ -45,6 +45,9 @@ windows-sys = { workspace = true, features = [
     # the conf ACL policy grants, in process instead of via icacls.
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
+    # FormatMessageW — the localized Win32 error text the route/egress
+    # classifiers carry as their second (text) channel.
+    "Win32_System_Diagnostics_Debug",
     # IcmpSendEcho2Ex (the source-pinned outlet probe) is gated on it.
     "Win32_System_IO",
     "Win32_System_Registry",

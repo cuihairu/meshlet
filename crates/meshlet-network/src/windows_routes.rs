@@ -1,44 +1,65 @@
 //! The Windows route plan layer ([ADR-008](../../../docs/decisions/adr-008-windows-network-backend.md)).
 //!
 //! This module is **pure planning** (the same pattern as the
-//! [nat](../../../crates/meshlet-network/src/nat.rs) module): the argument
-//! construction for netsh route commands, the parsing of the `show route`
-//! output, and the classification of failure texts — no command is ever run.
-//! The plan-layer functions compile and unit-test on any platform (the Linux
-//! side of this repo's CI already runs green).
+//! [nat](../../../crates/meshlet-network/src/nat.rs) module): the route
+//! target model, the prefix read-back filter, and the failure classification —
+//! no command is ever run, no API is ever called. The plan-layer functions
+//! compile and unit-test on any platform (the Linux side of this repo's CI
+//! already runs green).
 //!
-//! The execution layer is the [exec] submodule, which under `#[cfg(windows)]`
-//! only calls this module's plan functions. Real-machine verification
-//! (2026-10-16 CI runner en-US; 2026-10-26 a zh-CN Windows Server machine):
-//! the whole chain of add / show read-back / delete / idempotent re-delete works,
-//! and the localized output is decoded through
-//! [windows_console](crate::windows_console) before classification closes the
-//! loop.
-//! TODO #52 stays unchecked: wiring up [crate::SystemBackend] is still gated on
-//! full acceptance (the full wireguardnt tunnel lifecycle, see ADR-008);
+//! Batch 4 replaced the `netsh interface ipv4 add/delete route` child process
+//! in the [exec] submodule with in-process IpHelper calls
+//! (`CreateIpForwardEntry2` / `DeleteIpForwardEntry2`): no console window, no
+//! active-code-page output to decode (a zh-CN machine prints GBK), no
+//! localized-text parsing on the exec path — a failure arrives as a Win32
+//! error code plus its `FormatMessage` text and goes straight to the
+//! plan-layer classifier, exactly like the `sc.exe` → `windows-service`
+//! switch before it (batch 1, TODO #120).
+//!
+//! Real-machine provenance (kept because it pinned the contracts this module
+//! still carries): 2026-10-16 CI runner (en-US) and 2026-10-25/26 a zh-CN
+//! Windows Server machine ran the whole add / show read-back / delete /
+//! idempotent re-delete chain through netsh; the localized messages from
+//! those runs are quoted in this module's classifier tests. The e2e chain
+//! (`tests/windows_netsh.rs`, `tests/windows_cleanup_e2e.rs`) must re-pass
+//! through the API exec on a real elevated machine — TODO #123. TODO #52
+//! stays unchecked: wiring up [crate::SystemBackend] is still gated on full
+//! acceptance (the full wireguardnt tunnel lifecycle, see ADR-008);
 //! non-Linux platforms keep the explicit placeholder of
-//! [unsupported](../../../crates/meshlet-network/src/unsupported.rs) and never
-//! pretend to have a data plane (§10.3, §12.2).
+//! [unsupported](../../../crates/meshlet-network/src/unsupported.rs) and
+//! never pretend to have a data plane (§10.3, §12.2).
 //!
 //! ADR-008's tradeoffs land in this module as three things:
 //!
-//! - **Controlled commands**: only the named-argument form of
-//!   `netsh interface ipv4 add/delete route` is constructed
-//!   (`prefix=` / `interface=` / `nexthop=` / `store=active`); no free text is
-//!   concatenated. An interface name containing spaces (WireGuard tunnel names
-//!   allow spaces) stays a single argv token, and command-line quoting is left
-//!   to the process builder (see the field-tested note on [named_value]);
-//! - **Clear privilege messages**: `requires elevation` / `access is denied`
-//!   texts map to [`NetworkError::InsufficientPrivileges`], with the message
-//!   naming the operation and the interface;
-//! - **Cleanable failures**: deleting a route that does not exist
-//!   (`element not found` and the like) counts as an idempotent success;
-//!   an unknown failure text fails closed as
-//!   [`NetworkError::ApplyRejected`] carrying the raw netsh line.
+//! - **Controlled operations**: a route is addressed by its exact
+//!   `(destination, interface, next-hop)` tuple — never by free text; the
+//!   interface *name* is resolved to a kernel LUID through `GetIfTable2`
+//!   (an alias match, so a WireGuard tunnel name containing spaces stays one
+//!   value and there is no command line left to quote);
+//! - **Clear privilege messages**: `ERROR_ACCESS_DENIED` (5) and
+//!   `ERROR_ELEVATION_REQUIRED` (740) map to
+//!   [`NetworkError::InsufficientPrivileges`], with the message naming the
+//!   operation and the interface. The Win32 code channel is
+//!   locale-independent; the localized `FormatMessage` text is matched
+//!   broadly as a second channel, deliberately — Windows versions disagree
+//!   on the exact wording, and it is better to land in the privilege class
+//!   than to misreport;
+//! - **Cleanable failures**: deleting a route that does not exist counts as
+//!   an idempotent success (proved against the route table, then re-checked
+//!   on `ERROR_NOT_FOUND`); an unknown failure fails closed as
+//!   [`NetworkError::ApplyRejected`] carrying the raw code and text.
 //!
-//! `store=active` (non-persistent) matches the agent reconciliation model: no
-//! routes survive a reboot, and drift is corrected by the agent replay (see
-//! ADR-009 for the reboot replay semantics).
+//! **`store=active` (non-persistent) survives the switch.** `netsh …
+//! store=active` wrote the active NSI store only, and the agent replay
+//! reconciles routes back after a reboot (ADR-009). The replacement API takes
+//! no store parameter. Evidence that it is the active store, not the
+//! persistent one: `CreateIpForwardEntry2`/`DeleteIpForwardEntry2` drive the
+//! same NSI route objects netsh wraps, `route -p add` is the documented
+//! *separate* persistent mechanism (registry `PersistentRoutes`), and the
+//! sibling write `SetIpInterfaceEntry` is confirmed
+//! `NsiSetAllParameters(NsiActive, …)` in the NtDoc NSI headers. The
+//! non-persistence is re-checked on the #123 real-machine acceptance
+//! (reboot → the route must be gone).
 
 use std::net::Ipv4Addr;
 
@@ -46,10 +67,14 @@ use meshlet_domain::Ipv4Cidr;
 
 use crate::{NetworkError, RouteConfig};
 
-/// One controlled netsh route command (plan state; execution in [exec]).
+/// One controlled route operation (plan state; execution in [exec]).
+///
+/// The name predates the batch-4 API switch (it used to render netsh argv);
+/// the value it carries is API-shaped since — a target tuple, not a command
+/// line.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NetshRouteCommand {
-    /// Add a route (`gateway = None` is an on-link route, without `nexthop=`).
+pub enum RouteCommand {
+    /// Add a route (`gateway = None` is an on-link route, next hop 0.0.0.0).
     Add { route: RouteConfig },
     /// Delete a route; a missing target counts as an idempotent success
     /// (cleanable failure).
@@ -60,106 +85,115 @@ pub enum NetshRouteCommand {
     },
 }
 
-impl NetshRouteCommand {
-    /// The netsh arguments (including the `interface ipv4 add/delete route`
-    /// prefix; unit tests and the execution layer share the same construction,
-    /// so the plan and the execution never drift — the same discipline as
+impl RouteCommand {
+    /// The exact route target this operation addresses: destination prefix,
+    /// interface alias, next hop (`None` = on-link / 0.0.0.0). The exec layer
+    /// resolves the alias to a kernel LUID and the read-back helpers filter
+    /// on the same tuple — plan and execution never drift (the same
+    /// discipline as
     /// [nat::NatRule::iptables_args](../../../crates/meshlet-network/src/nat.rs)).
-    pub fn args(&self) -> Vec<String> {
-        let mut args = vec!["interface".into(), "ipv4".into()];
-        let (verb, destination, interface, gateway) = match self {
-            NetshRouteCommand::Add { route } => {
-                ("add", route.destination, &route.interface, route.gateway)
-            }
-            NetshRouteCommand::Delete {
+    pub fn target(&self) -> RouteTarget {
+        match self {
+            RouteCommand::Add { route } => RouteTarget {
+                destination: route.destination,
+                interface: route.interface.clone(),
+                gateway: route.gateway,
+            },
+            RouteCommand::Delete {
                 destination,
                 interface,
                 gateway,
-            } => ("delete", *destination, interface, *gateway),
-        };
-        args.push(verb.into());
-        args.push("route".into());
-        args.push(format!("prefix={destination}"));
-        args.push(named_value("interface", interface));
-        if let Some(gateway) = gateway {
-            args.push(format!("nexthop={gateway}"));
+            } => RouteTarget {
+                destination: *destination,
+                interface: interface.clone(),
+                gateway: *gateway,
+            },
         }
-        // store=active: routes are not persistent across reboots (the agent
-        // replay reconciles them back, ADR-009).
-        args.push("store=active".into());
-        args
     }
 
     /// The operation name (used to name it in error messages).
     pub fn operation(&self) -> &'static str {
         match self {
-            NetshRouteCommand::Add { .. } => "route add",
-            NetshRouteCommand::Delete { .. } => "route delete",
+            RouteCommand::Add { .. } => "route add",
+            RouteCommand::Delete { .. } => "route delete",
         }
     }
 
     /// The managed interface name (used to name it in error messages).
     pub fn interface(&self) -> &str {
         match self {
-            NetshRouteCommand::Add { route } => &route.interface,
-            NetshRouteCommand::Delete { interface, .. } => interface,
+            RouteCommand::Add { route } => &route.interface,
+            RouteCommand::Delete { interface, .. } => interface,
         }
     }
 
     pub fn is_delete(&self) -> bool {
-        matches!(self, NetshRouteCommand::Delete { .. })
+        matches!(self, RouteCommand::Delete { .. })
     }
 }
 
-/// A netsh named argument in `key=value` form; **the whole key-value pair is a
-/// single argv token** (an interface name containing spaces is not split into
-/// words: `interface=Meshlet Office` is one token).
-///
-/// Deliberately **no embedded quotes** (the 2026-10-16 CI runner field-test
-/// message): netsh's own tokenizer does not understand `\"` escapes — embedded
-/// quotes would shred `interface="…"`, landing `Loopback` on the
-/// `siteprefixlength` slot (`Invalid siteprefixlength parameter (Loopback)`).
-/// Quoting at the command-line level is the process builder's job: std
-/// `Command::args` automatically quotes a token containing spaces as a whole,
-/// and netsh accepts quotes wrapping the entire key-value pair.
-fn named_value(key: &str, value: &str) -> String {
-    format!("{key}={value}")
+/// The exact target of one route operation (see [RouteCommand::target]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteTarget {
+    pub destination: Ipv4Cidr,
+    pub interface: String,
+    /// `None` = on-link (next hop 0.0.0.0).
+    pub gateway: Option<Ipv4Addr>,
 }
 
 /// Modifying a route = **delete and rebuild** (the same idiom as the control
-/// plane routes: no PATCH, modify = delete and rebuild). netsh has no
-/// `set route`; semantically it is deleting the old prefix then creating the new
-/// prefix, each step being one controlled call.
-pub fn replace_route_commands(old: &RouteConfig, new: &RouteConfig) -> Vec<NetshRouteCommand> {
+/// plane routes: no PATCH, modify = delete and rebuild). The API set has no
+/// "set route" either; semantically it is deleting the old prefix then
+/// creating the new prefix, each step being one controlled call.
+pub fn replace_route_commands(old: &RouteConfig, new: &RouteConfig) -> Vec<RouteCommand> {
     vec![
-        NetshRouteCommand::Delete {
+        RouteCommand::Delete {
             destination: old.destination,
             interface: old.interface.clone(),
             gateway: old.gateway,
         },
-        NetshRouteCommand::Add { route: new.clone() },
+        RouteCommand::Add { route: new.clone() },
     ]
 }
 
-/// Classify the netsh exit code and output into a backend error (a pure
-/// function, unit-tested on any platform).
+/// Win32 error codes the plan-layer classifier keys on. The plan layer must
+/// compile on any platform (the Linux CI job runs it), so — like the
+/// `1060`/`1062` literals of [crate::windows_service] — they are spelled out
+/// here with their `winerror.h` values; the exec layer passes the matching
+/// `windows-sys` constants, which are the same numbers.
+const ERROR_ACCESS_DENIED: u32 = 5;
+const ERROR_ELEVATION_REQUIRED: u32 = 740;
+#[cfg(test)] // only the classifier's fail-closed fixture names it
+const ERROR_INVALID_PARAMETER: u32 = 87;
+const ERROR_NOT_FOUND: u32 = 1168;
+
+/// Classify a Win32 error code (plus its `FormatMessage` text) into a backend
+/// error (a pure function, unit-tested on any platform).
 ///
-/// Privilege-class texts are **deliberately matched broadly**
-/// (case-insensitive substrings): Windows versions disagree on the exact wording
-/// for ERROR_ELEVATION_REQUIRED (740) and ERROR_ACCESS_DENIED (5). It is better
-/// to put an ambiguous privilege failure under "insufficient privileges" (a
-/// clear message) than to misreport a privilege problem as some other cause.
-/// Any other failure fails closed as [`NetworkError::ApplyRejected`]
-/// (unknown does not mean success, §8.3).
-pub fn classify_netsh_route_failure(
-    exit_code: i32,
+/// The **code channel is authoritative** (locale-independent): 5/740 land in
+/// the privilege class without needing any wording. The text is a second,
+/// deliberately broad channel — Windows versions disagree on the exact
+/// wording of the privilege class (the old netsh path matched
+/// `requires elevation` / `access is denied` / zh-CN `需要提升` / `拒绝访问`
+/// for the same reason), so any privilege-worded text lands in
+/// [`NetworkError::InsufficientPrivileges`] rather than being misreported.
+/// Idempotence (an absent delete target) is not decided here — that verdict
+/// is [route_already_absent] plus the exec layer's table re-proof. Any other
+/// failure fails closed as [`NetworkError::ApplyRejected`] with the
+/// operation, the interface, the raw code and the message (unknown does not
+/// mean success, §8.3).
+pub fn classify_route_failure(
+    code: u32,
     output: &str,
     operation: &str,
     interface: &str,
 ) -> NetworkError {
     let lowered = output.to_lowercase();
-    if lowered.contains("requires elevation")
+    if code == ERROR_ACCESS_DENIED
+        || code == ERROR_ELEVATION_REQUIRED
+        || lowered.contains("requires elevation")
         || lowered.contains("access is denied")
+        || lowered.contains("denied")
         // The standard zh-CN localized texts (real-machine forensics: the
         // zh-CN wording of ERROR_ELEVATION_REQUIRED is "the requested operation
         // requires elevation (running as administrator)", and
@@ -169,22 +203,27 @@ pub fn classify_netsh_route_failure(
         || output.contains("拒绝访问")
     {
         return NetworkError::InsufficientPrivileges(format!(
-            "netsh {operation} on interface `{interface}` requires administrator \
-             privileges (run from an elevated shell); netsh said: {}",
+            "{operation} on interface `{interface}` requires administrator \
+             privileges (run from an elevated shell); Win32 error {code}: {}",
             first_nonempty_line(output)
         ));
     }
     NetworkError::ApplyRejected(format!(
-        "netsh {operation} on interface `{interface}` failed (exit {exit_code}): {}",
+        "{operation} on interface `{interface}` failed (Win32 error {code}): {}",
         first_nonempty_line(output)
     ))
 }
 
-/// A netsh delete reporting "the target does not exist" = an idempotent
-/// success (a cleanup path reaching an empty state is not a failure; §10.3
-/// cleanable failures). Also matched broadly by substring to cover wording
-/// differences across versions.
-pub fn route_already_absent(output: &str) -> bool {
+/// A delete reporting "the target does not exist" = an idempotent success
+/// (a cleanup path reaching an empty state is not a failure; §10.3 cleanable
+/// failures). The code channel first (`ERROR_NOT_FOUND` is the documented
+/// no-match code of `DeleteIpForwardEntry2`), then the localized text as the
+/// second channel (the netsh-era wording, kept because the classifier's
+/// real-machine evidence lives there).
+pub fn route_already_absent(code: u32, output: &str) -> bool {
+    if code == ERROR_NOT_FOUND {
+        return true;
+    }
     let lowered = output.to_lowercase();
     lowered.contains("element not found")
         || lowered.contains("cannot find")
@@ -194,7 +233,44 @@ pub fn route_already_absent(output: &str) -> bool {
         || output.contains("找不到元素")
 }
 
-/// The first non-empty line of the output (error messages carry the raw netsh
+/// The `FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM)` text of a Win32 error
+/// code — the localized system wording (`winerror.h` messages are translated
+/// on zh-CN machines), so the classifier's second channel sees the same text
+/// a user would. Unknown codes fall back to a stable ASCII rendering, never
+/// to an empty string (error messages must always carry *something*).
+#[cfg(target_os = "windows")]
+pub fn win32_error_text(code: u32) -> String {
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        FormatMessageW, FORMAT_MESSAGE_FROM_SYSTEM, FORMAT_MESSAGE_IGNORE_INSERTS,
+    };
+
+    let mut buffer = vec![0u16; 1024];
+    let written = unsafe {
+        FormatMessageW(
+            FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+            std::ptr::null(),
+            code,
+            0,
+            buffer.as_mut_ptr(),
+            buffer.len() as u32,
+            std::ptr::null(),
+        )
+    };
+    if written == 0 {
+        return format!("Win32 error {code}");
+    }
+    // SAFETY: FormatMessageW wrote `written` UTF-16 units plus a terminator
+    // into `buffer` (capacity 1024 ≥ written+1 by the API contract).
+    let text = String::from_utf16_lossy(&buffer[..written as usize]);
+    text.trim().trim_end_matches('.').to_string()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn win32_error_text(code: u32) -> String {
+    format!("Win32 error {code}")
+}
+
+/// The first non-empty line of the output (error messages carry the raw
 /// text for diagnostics).
 fn first_nonempty_line(output: &str) -> &str {
     output
@@ -205,8 +281,8 @@ fn first_nonempty_line(output: &str) -> &str {
 }
 
 /// Parse the tabular output of `netsh interface ipv4 show route`, keeping the
-/// IPv4 prefixes that **land on the given interface** (for reconciliation: the
-/// reading source of the Windows-side `installed_routes`).
+/// IPv4 prefixes that **land on the given interface** (for reconciliation:
+/// the reading source of the Windows-side `installed_routes`).
 ///
 /// The judgment runs per line: the only token in the line parseable as
 /// [Ipv4Cidr] is the prefix column, and the trailing token sequence equals the
@@ -214,6 +290,10 @@ fn first_nonempty_line(output: &str) -> &str {
 /// as `Loopback Pseudo-Interface 1`). IPv6 lines (`::/0` etc.) fail to parse and
 /// are skipped naturally; header/divider lines carry no CIDR token and are
 /// skipped naturally.
+///
+/// Kept as a pure parser (the real-machine netsh text fixtures still pin it);
+/// the exec-side readings go through [exec::ipv4_routes_on_interface], which
+/// is fed by `GetIpForwardTable2`.
 pub fn route_prefixes_on_interface(output: &str, interface: &str) -> Vec<Ipv4Cidr> {
     let name: Vec<&str> = interface.split_whitespace().collect();
     output
@@ -227,53 +307,303 @@ pub fn route_prefixes_on_interface(output: &str, interface: &str) -> Vec<Ipv4Cid
         .collect()
 }
 
-/// The execution layer (`#[cfg(windows)]`): it only hands the arguments built
-/// by the plan functions to netsh and hands the output back to the plan layer
-/// for classification; nothing else.
+/// The execution layer (`#[cfg(windows)]`): in-process IpHelper calls —
+/// `GetIfTable2` to resolve the interface alias to a kernel LUID,
+/// `GetIpForwardTable2` to prove a route's presence (the read-back), and
+/// `CreateIpForwardEntry2` / `DeleteIpForwardEntry2` for the write. No
+/// spawned `netsh`, no active-code-page decoding, no localized-text parsing
+/// on the exec path: a failure arrives as a Win32 error code plus its
+/// `FormatMessage` text and goes to [classify_route_failure].
 ///
-/// Real-machine tests: 2026-10-16 CI runner (en-US) and 2026-10-26 a zh-CN
-/// Windows Server machine — the whole chain of add / show read-back / delete /
-/// idempotent re-delete works, and the localized (zh-CN) output is decoded
-/// through [crate::windows_console] before classification closes the loop.
-/// TODO #52 stays unchecked: wiring up [crate::SystemBackend] is still gated on
-/// full acceptance (the full wireguardnt tunnel lifecycle and the elevation
-/// path, see ADR-008).
+/// The three-state contract is unchanged: success / idempotent success /
+/// classified failure. Idempotence is **proved, not parsed**: a delete whose
+/// target tuple is absent from the table succeeds before any write is
+/// attempted, and `ERROR_NOT_FOUND` on the write is re-checked against the
+/// table (a lost race must not be reported as applied); an add whose tuple
+/// already exists (`ERROR_OBJECT_ALREADY_EXISTS`) is the same route already
+/// in place — the reconciliation target — a success.
+///
+/// The tuple lookup doubles as the duplicate guard: re-applying an unchanged
+/// plan adds nothing (the old netsh form failed on a duplicate with "The
+/// object already exists", which was never classified as success).
 #[cfg(target_os = "windows")]
 pub mod exec {
-    use super::{classify_netsh_route_failure, route_already_absent, NetshRouteCommand};
-    use crate::windows_console::NoWindowCommand;
+    use super::{classify_route_failure, RouteCommand, RouteTarget};
     use crate::{ApplyResult, NetworkError};
 
-    /// Run one controlled netsh route command: success / idempotent success /
+    use std::ffi::c_void;
+    use std::net::Ipv4Addr;
+
+    use meshlet_domain::Ipv4Cidr;
+    use windows_sys::Win32::Foundation::{
+        ERROR_NOT_FOUND, ERROR_OBJECT_ALREADY_EXISTS, ERROR_SUCCESS,
+    };
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        CreateIpForwardEntry2, DeleteIpForwardEntry2, FreeMibTable, GetIfTable2,
+        GetIpForwardTable2, InitializeIpForwardEntry, MIB_IF_ROW2, MIB_IF_TABLE2,
+        MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
+    use windows_sys::Win32::Networking::WinSock::{
+        AF_INET, IN_ADDR, MIB_IPPROTO_NETMGMT, SOCKADDR_INET,
+    };
+    #[cfg(test)]
+    use windows_sys::Win32::Networking::WinSock::{SOCKADDR_IN, SOCKADDR_IN6};
+
+    /// Run one controlled route operation: success / idempotent success /
     /// classified failure, three states.
-    pub fn run_route_command(command: &NetshRouteCommand) -> Result<ApplyResult, NetworkError> {
-        let output = std::process::Command::new("netsh")
-            .args(command.args())
-            .no_window()
-            .output()
-            .map_err(|error| NetworkError::Io(format!("spawn netsh: {error}")))?;
-        // netsh's redirected output is encoded in the active code page (a
-        // zh-CN real machine yields GBK); decode as UTF-8 first with a CP_ACP
-        // fallback, see [windows_console].
-        let text = format!(
-            "{}{}",
-            crate::windows_console::decode_output(&output.stdout),
-            crate::windows_console::decode_output(&output.stderr),
-        );
-        if output.status.success() {
+    pub fn run_route_command(command: &RouteCommand) -> Result<ApplyResult, NetworkError> {
+        let target = command.target();
+        let luid = luid_of_alias(&target.interface)?;
+        // Presence first: it is both the idempotence proof for deletes and
+        // the duplicate guard for adds (the tuple match is exact — prefix,
+        // interface LUID and next hop).
+        let present = route_tuple_in_table(luid, &target)?;
+        if command.is_delete() {
+            if !present {
+                return Ok(ApplyResult::ok());
+            }
+        } else if present {
             return Ok(ApplyResult::ok());
         }
-        // Deleting an already-absent target = an idempotent success (a cleanup
-        // path reaching an empty state is not a failure).
-        if command.is_delete() && route_already_absent(&text) {
+        let mut row = std::mem::MaybeUninit::<MIB_IPFORWARD_ROW2>::zeroed();
+        unsafe {
+            InitializeIpForwardEntry(row.as_mut_ptr());
+            let row = &mut *row.as_mut_ptr();
+            row.InterfaceLuid = std::mem::transmute::<u64, NET_LUID_LH>(luid);
+            row.DestinationPrefix.Prefix.si_family = AF_INET;
+            row.DestinationPrefix.Prefix.Ipv4.sin_addr = in_addr_of(target.destination.network());
+            row.DestinationPrefix.PrefixLength = target.destination.prefix_len();
+            row.NextHop.si_family = AF_INET;
+            row.NextHop.Ipv4.sin_addr = in_addr_of(target.gateway.unwrap_or(Ipv4Addr::UNSPECIFIED));
+            row.Protocol = MIB_IPPROTO_NETMGMT;
+        }
+        let code = unsafe {
+            if command.is_delete() {
+                DeleteIpForwardEntry2(row.as_ptr())
+            } else {
+                CreateIpForwardEntry2(row.as_ptr())
+            }
+        };
+        if code == ERROR_SUCCESS {
             return Ok(ApplyResult::ok());
         }
-        Err(classify_netsh_route_failure(
-            output.status.code().unwrap_or(-1),
-            &text,
+        // Both "already there" verdicts resolve through the table again: a
+        // stale presence bit or a lost race must never be reported as
+        // applied on faith.
+        if code == ERROR_OBJECT_ALREADY_EXISTS && !command.is_delete() {
+            return if route_tuple_in_table(luid, &target)? {
+                Ok(ApplyResult::ok())
+            } else {
+                Err(classify_route_failure(
+                    code,
+                    &crate::windows_routes::win32_error_text(code),
+                    command.operation(),
+                    command.interface(),
+                ))
+            };
+        }
+        if code == ERROR_NOT_FOUND && command.is_delete() {
+            return if route_tuple_in_table(luid, &target)? {
+                Err(classify_route_failure(
+                    code,
+                    &crate::windows_routes::win32_error_text(code),
+                    command.operation(),
+                    command.interface(),
+                ))
+            } else {
+                Ok(ApplyResult::ok())
+            };
+        }
+        Err(classify_route_failure(
+            code,
+            &crate::windows_routes::win32_error_text(code),
             command.operation(),
             command.interface(),
         ))
+    }
+
+    /// The kernel LUID of the interface whose **alias** (the friendly name
+    /// `RouteConfig.interface` carries — a WireGuard tunnel name may contain
+    /// spaces) equals `alias`, compared case-insensitively (the old netsh
+    /// lookup was case-insensitive too). A missing interface fails closed as
+    /// [`NetworkError::ApplyRejected`] naming the interface — the same
+    /// verdict netsh gave for a nonexistent `interface=`.
+    pub fn luid_of_alias(alias: &str) -> Result<u64, NetworkError> {
+        let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        let code = unsafe { GetIfTable2(&mut table) };
+        if code != ERROR_SUCCESS {
+            return Err(NetworkError::ApplyRejected(format!(
+                "route lookup of interface `{alias}` failed (Win32 error {code}): {}",
+                crate::windows_routes::win32_error_text(code)
+            )));
+        }
+        let found = (0..unsafe { (*table).NumEntries }).find_map(|i| {
+            // SAFETY: `table` is a valid GetIfTable2 allocation with
+            // NumEntries rows; i < NumEntries by the range.
+            let row: *const MIB_IF_ROW2 = unsafe { (*table).Table.as_ptr().add(i as usize) };
+            let wide = unsafe { std::slice::from_raw_parts((*row).Alias.as_ptr(), 257) };
+            let name = String::from_utf16_lossy(wide);
+            let name = name.trim_end_matches('\0');
+            name.eq_ignore_ascii_case(alias)
+                .then(|| unsafe { (*row).InterfaceLuid.Value })
+        });
+        unsafe { FreeMibTable(table.cast::<c_void>()) };
+        found.ok_or_else(|| {
+            NetworkError::ApplyRejected(format!(
+                "route target names interface `{alias}`, which does not exist on this machine"
+            ))
+        })
+    }
+
+    /// Whether the route table holds an IPv4 row with exactly this target
+    /// tuple: destination prefix, interface LUID, next hop (`None` =
+    /// on-link / 0.0.0.0).
+    pub fn route_tuple_in_table(luid: u64, target: &RouteTarget) -> Result<bool, NetworkError> {
+        let mut table: *mut MIB_IPFORWARD_TABLE2 = std::ptr::null_mut();
+        let code = unsafe { GetIpForwardTable2(AF_INET, &mut table) };
+        if code != ERROR_SUCCESS {
+            return Err(NetworkError::Io(format!(
+                "read the IPv4 route table failed (Win32 error {code}): {}",
+                crate::windows_routes::win32_error_text(code)
+            )));
+        }
+        let found = (0..unsafe { (*table).NumEntries }).any(|i| {
+            // SAFETY: `table` is a valid GetIpForwardTable2 allocation with
+            // NumEntries rows; i < NumEntries by the range.
+            let row: *const MIB_IPFORWARD_ROW2 = unsafe { (*table).Table.as_ptr().add(i as usize) };
+            let row_luid = unsafe { (*row).InterfaceLuid.Value };
+            let prefix = unsafe { (*row).DestinationPrefix.Prefix };
+            let prefix_length = unsafe { (*row).DestinationPrefix.PrefixLength };
+            let next_hop = unsafe { (*row).NextHop };
+            row_luid == luid
+                && ipv4_addr_of(prefix) == target.destination.network()
+                && prefix_length == target.destination.prefix_len()
+                && ipv4_addr_of(next_hop) == target.gateway.unwrap_or(Ipv4Addr::UNSPECIFIED)
+        });
+        unsafe { FreeMibTable(table.cast::<c_void>()) };
+        Ok(found)
+    }
+
+    /// The IPv4 prefixes (the reading source of `installed_routes`) that land
+    /// on `interface`, straight from `GetIpForwardTable2` — the API twin of
+    /// [super::route_prefixes_on_interface] (which parses the netsh text and
+    /// stays as the text fixture's parser).
+    pub fn ipv4_routes_on_interface(interface: &str) -> Result<Vec<Ipv4Cidr>, NetworkError> {
+        let luid = luid_of_alias(interface)?;
+        let mut table: *mut MIB_IPFORWARD_TABLE2 = std::ptr::null_mut();
+        let code = unsafe { GetIpForwardTable2(AF_INET, &mut table) };
+        if code != ERROR_SUCCESS {
+            return Err(NetworkError::Io(format!(
+                "read the IPv4 route table failed (Win32 error {code}): {}",
+                crate::windows_routes::win32_error_text(code)
+            )));
+        }
+        let mut prefixes = Vec::new();
+        for i in 0..unsafe { (*table).NumEntries } {
+            // SAFETY: `table` is a valid GetIpForwardTable2 allocation with
+            // NumEntries rows; i < NumEntries by the range.
+            let row: *const MIB_IPFORWARD_ROW2 = unsafe { (*table).Table.as_ptr().add(i as usize) };
+            if unsafe { (*row).InterfaceLuid.Value } != luid {
+                continue;
+            }
+            let Ok(prefix) = Ipv4Cidr::new(
+                ipv4_addr_of(unsafe { (*row).DestinationPrefix.Prefix }),
+                unsafe { (*row).DestinationPrefix.PrefixLength },
+            ) else {
+                continue; // non-network host bits (defensive; the stack stores networks)
+            };
+            prefixes.push(prefix);
+        }
+        unsafe { FreeMibTable(table.cast::<c_void>()) };
+        Ok(prefixes)
+    }
+
+    /// The interface's kernel LUID by alias — the identity half of the
+    /// round-trip pinned by the exec tests (resolve → LUID → resolve again).
+    pub fn interface_luid(alias: &str) -> Result<u64, NetworkError> {
+        luid_of_alias(alias)
+    }
+
+    /// The alias of an interface LUID (empty when the LUID is unknown).
+    #[allow(dead_code)] // read-back helper for the egress/netsh faces (batch 4 later steps)
+    pub fn alias_of_luid(luid: u64) -> String {
+        let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        let code = unsafe { GetIfTable2(&mut table) };
+        if code != ERROR_SUCCESS {
+            return String::new();
+        }
+        let found = (0..unsafe { (*table).NumEntries }).find_map(|i| {
+            // SAFETY: `table` is a valid GetIfTable2 allocation with
+            // NumEntries rows; i < NumEntries by the range.
+            let row: *const MIB_IF_ROW2 = unsafe { (*table).Table.as_ptr().add(i as usize) };
+            (unsafe { (*row).InterfaceLuid.Value } == luid).then(|| {
+                let wide = unsafe { std::slice::from_raw_parts((*row).Alias.as_ptr(), 257) };
+                String::from_utf16_lossy(wide)
+                    .trim_end_matches('\0')
+                    .to_string()
+            })
+        });
+        unsafe { FreeMibTable(table.cast::<c_void>()) };
+        found.unwrap_or_default()
+    }
+
+    /// An IPv4 address as the `IN_ADDR` union the SOCKADDR_INET rows carry
+    /// (the octets keep their network byte order — the same fill the vendor
+    /// wireguard-nt bindings use).
+    fn in_addr_of(address: Ipv4Addr) -> IN_ADDR {
+        // SAFETY: IN_ADDR is a 4-byte union; the octet array is exactly its
+        // size and alignment (u8 has no alignment requirement).
+        unsafe { std::mem::transmute::<[u8; 4], IN_ADDR>(address.octets()) }
+    }
+
+    /// Read an IPv4 address back out of a SOCKADDR_INET (family-tagged union;
+    /// the caller guarantees the row is AF_INET).
+    fn ipv4_addr_of(sockaddr: SOCKADDR_INET) -> Ipv4Addr {
+        // SAFETY: reading the Ipv4 arm of the union; the rows this module
+        // passes are AF_INET (the table was fetched with AF_INET).
+        let sockaddr_in = unsafe { sockaddr.Ipv4 };
+        let bytes: [u8; 4] =
+            unsafe { std::mem::transmute::<IN_ADDR, [u8; 4]>(sockaddr_in.sin_addr) };
+        Ipv4Addr::from(bytes)
+    }
+
+    /// The `SOCKADDR_INET` layout facts used above, pinned so an upstream
+    /// re-layout of the windows-sys union fails here instead of silently
+    /// producing a wrong address.
+    #[cfg(test)]
+    mod layout_tests {
+        use super::*;
+
+        #[test]
+        fn sockaddr_inet_layout_is_the_ipv6_sized_union_with_ipv4_at_offset_zero() {
+            // The union takes the size of its largest arm (the IPv6 sockaddr,
+            // 28 bytes) — the IPv4 arm is a 16-byte prefix of it, at offset 0.
+            assert_eq!(
+                std::mem::size_of::<SOCKADDR_INET>(),
+                std::mem::size_of::<SOCKADDR_IN6>()
+            );
+            assert_eq!(std::mem::size_of::<SOCKADDR_IN>(), 16);
+            assert_eq!(std::mem::offset_of!(SOCKADDR_INET, Ipv4), 0);
+            assert_eq!(std::mem::size_of::<IN_ADDR>(), 4);
+        }
+
+        #[test]
+        fn in_addr_round_trip_keeps_octet_order() {
+            let address = Ipv4Addr::new(10, 240, 0, 4);
+            assert_eq!(ipv4_addr_of(sockaddr_v4(address)), address);
+        }
+
+        fn sockaddr_v4(address: Ipv4Addr) -> SOCKADDR_INET {
+            SOCKADDR_INET {
+                Ipv4: SOCKADDR_IN {
+                    sin_family: AF_INET,
+                    sin_port: 0,
+                    sin_addr: in_addr_of(address),
+                    sin_zero: [0; 8],
+                },
+            }
+        }
     }
 }
 
@@ -289,91 +619,53 @@ mod tests {
         }
     }
 
-    /// The named-argument form plus store=active; a route with a gateway carries
-    /// nexthop=.
+    /// The target tuple round-trips the RouteConfig fields the exec layer
+    /// addresses (destination / interface alias / next hop).
     #[test]
-    fn add_route_renders_named_netsh_form_with_gateway() {
-        let command = NetshRouteCommand::Add {
+    fn route_target_round_trips_the_route_config() {
+        let command = RouteCommand::Add {
             route: route("meshlet", Some("10.240.0.4".parse().unwrap())),
         };
-        assert_eq!(
-            command.args(),
-            vec![
-                "interface",
-                "ipv4",
-                "add",
-                "route",
-                "prefix=10.241.1.0/24",
-                "interface=meshlet",
-                "nexthop=10.240.0.4",
-                "store=active",
-            ]
-        );
-    }
+        let target = command.target();
+        assert_eq!(target.destination, "10.241.1.0/24".parse().unwrap());
+        assert_eq!(target.interface, "meshlet");
+        assert_eq!(target.gateway, Some("10.240.0.4".parse().unwrap()));
+        assert_eq!(command.operation(), "route add");
+        assert!(!command.is_delete());
 
-    /// An on-link route (no gateway) produces no nexthop= token.
-    #[test]
-    fn add_route_without_gateway_is_on_link() {
-        let command = NetshRouteCommand::Add {
-            route: route("meshlet", None),
-        };
-        let args = command.args();
-        assert_eq!(
-            args[..4],
-            [
-                "interface".to_string(),
-                "ipv4".into(),
-                "add".into(),
-                "route".into()
-            ]
-        );
-        assert!(!args.iter().any(|a| a.starts_with("nexthop=")));
-        assert_eq!(args.last().unwrap(), "store=active");
-    }
-
-    /// Delete and add share the same named-argument form (only the verb
-    /// differs).
-    #[test]
-    fn delete_route_renders_named_netsh_form() {
-        let command = NetshRouteCommand::Delete {
+        let delete = RouteCommand::Delete {
             destination: "10.241.1.0/24".parse().unwrap(),
             interface: "meshlet".into(),
-            gateway: Some("10.240.0.4".parse().unwrap()),
+            gateway: None,
         };
-        assert_eq!(
-            command.args(),
-            vec![
-                "interface",
-                "ipv4",
-                "delete",
-                "route",
-                "prefix=10.241.1.0/24",
-                "interface=meshlet",
-                "nexthop=10.240.0.4",
-                "store=active",
-            ]
-        );
-        assert_eq!(command.operation(), "route delete");
-        assert!(command.is_delete());
+        let target = delete.target();
+        assert_eq!(target.gateway, None);
+        assert_eq!(delete.operation(), "route delete");
+        assert!(delete.is_delete());
+        assert_eq!(delete.interface(), "meshlet");
     }
 
-    /// When the interface name contains spaces (allowed for WireGuard tunnel
-    /// names), the **key-value pair stays a single token with no embedded
-    /// quotes** — command-line quoting is added by the process builder; netsh's
-    /// tokenizer does not understand `\"` escapes
-    /// (see the named_value note for the runner field-test message).
+    /// An on-link route carries no gateway (next hop 0.0.0.0 at the API
+    /// boundary) — the old `nexthop=` omission, in tuple form.
     #[test]
-    fn interface_names_with_spaces_stay_one_unquoted_arg() {
-        let command = NetshRouteCommand::Add {
-            route: route("Meshlet Office", None),
-        };
-        let args = command.args();
-        assert!(args.contains(&"interface=Meshlet Office".to_string()));
-        assert!(!args.iter().any(|a| a.contains('"')));
-        let plain = NetshRouteCommand::Add {
+    fn on_link_route_has_no_gateway() {
+        let command = RouteCommand::Add {
             route: route("meshlet", None),
         };
-        assert!(plain.args().contains(&"interface=meshlet".to_string()));
+        assert_eq!(command.target().gateway, None);
+    }
+
+    /// An interface name containing spaces (allowed for WireGuard tunnel
+    /// names) stays one value in the target tuple — there is no command line
+    /// left to quote (the netsh-era `named_value` note, retired with the
+    /// argv).
+    #[test]
+    fn interface_names_with_spaces_stay_one_value() {
+        let command = RouteCommand::Add {
+            route: route("Meshlet Office", None),
+        };
+        assert_eq!(command.target().interface, "Meshlet Office");
+        assert_eq!(command.interface(), "Meshlet Office");
     }
 
     /// Modify = delete and rebuild, in a fixed order (delete the old prefix
@@ -389,24 +681,24 @@ mod tests {
         assert_eq!(
             replace_route_commands(&old, &new),
             vec![
-                NetshRouteCommand::Delete {
+                RouteCommand::Delete {
                     destination: old.destination,
                     interface: old.interface.clone(),
                     gateway: old.gateway,
                 },
-                NetshRouteCommand::Add { route: new.clone() },
+                RouteCommand::Add { route: new.clone() },
             ]
         );
     }
 
-    /// "Clear privilege messages": an elevation text -> InsufficientPrivileges,
-    /// with the message naming the operation and the interface and carrying the
-    /// raw netsh text (the administrator hint is actionable).
+    /// "Clear privilege messages": the access-denied code (5) lands in the
+    /// privilege class with a message naming the operation and the interface
+    /// and carrying the Win32 text (the administrator hint is actionable).
     #[test]
-    fn elevation_failure_maps_to_insufficient_privileges_naming_operation_and_interface() {
-        let error = classify_netsh_route_failure(
-            1,
-            "The requested operation requires elevation.",
+    fn access_denied_code_maps_to_insufficient_privileges_naming_operation_and_interface() {
+        let error = classify_route_failure(
+            ERROR_ACCESS_DENIED,
+            "Access is denied.",
             "route add",
             "meshlet",
         );
@@ -415,69 +707,30 @@ mod tests {
                 assert!(detail.contains("route add"), "{detail}");
                 assert!(detail.contains("meshlet"), "{detail}");
                 assert!(detail.contains("administrator"), "{detail}");
-                assert!(detail.contains("requires elevation"), "{detail}");
+                assert!(detail.contains("Access is denied"), "{detail}");
             }
-            other => panic!("elevation must map to InsufficientPrivileges, got {other:?}"),
+            other => panic!("access denied must map to InsufficientPrivileges, got {other:?}"),
         }
     }
 
-    /// Access denied lands in the privilege class together with elevation
-    /// (a case-insensitive broad substring match).
+    /// The elevation code (740) lands in the same class — the code channel
+    /// needs no wording at all.
     #[test]
-    fn access_denied_also_maps_to_insufficient_privileges() {
-        let error = classify_netsh_route_failure(1, "Access is denied.", "route delete", "meshlet");
-        assert!(matches!(error, NetworkError::InsufficientPrivileges(_)));
-    }
-
-    /// An unknown failure text fails closed as ApplyRejected: it carries the
-    /// operation, the interface, the exit code, and the raw netsh line
-    /// (unknown does not mean success, §8.3).
-    #[test]
-    fn unknown_failure_fails_closed_as_rejection_with_raw_line() {
-        let error = classify_netsh_route_failure(
-            1,
-            "\r\nThe parameter is incorrect.\r\n",
-            "route add",
-            "meshlet",
-        );
-        match error {
-            NetworkError::ApplyRejected(detail) => {
-                assert!(detail.contains("route add"), "{detail}");
-                assert!(detail.contains("meshlet"), "{detail}");
-                assert!(detail.contains("exit 1"), "{detail}");
-                assert!(detail.contains("The parameter is incorrect."), "{detail}");
-            }
-            other => panic!("unknown text must fail closed, got {other:?}"),
-        }
-    }
-
-    /// "Cleanable failures": deleting a target that does not exist counts as an
-    /// idempotent success — matched broadly across version wordings.
-    #[test]
-    fn absent_route_output_counts_as_idempotent_delete() {
-        assert!(route_already_absent("Element not found."));
-        assert!(route_already_absent(
-            "The system cannot find the file specified."
+    fn elevation_required_code_maps_to_insufficient_privileges() {
+        assert!(matches!(
+            classify_route_failure(ERROR_ELEVATION_REQUIRED, "", "route add", "meshlet"),
+            NetworkError::InsufficientPrivileges(_)
         ));
-        assert!(!route_already_absent("Ok."));
-        assert!(!route_already_absent(""));
     }
 
-    /// zh-CN real-machine forensics (2026-10-25): the zh-CN Windows absent
-    /// message hits the idempotent judgment as its original text (the
-    /// real-machine failure in the `windows_netsh` integration test went red
-    /// exactly here).
-    #[test]
-    fn localized_absence_output_counts_as_idempotent_delete() {
-        assert!(route_already_absent("找不到元素。"));
-    }
-
-    /// zh-CN real-machine forensics: localized privilege texts land in the
-    /// privilege class and are never misreported as ApplyRejected.
+    /// The localized text channel stays broad (the netsh-era real-machine
+    /// evidence): a privilege worded message lands in the privilege class
+    /// even if the code channel says something else, and never gets
+    /// misreported as ApplyRejected.
     #[test]
     fn localized_privilege_text_maps_to_insufficient_privileges() {
         assert!(matches!(
-            classify_netsh_route_failure(
+            classify_route_failure(
                 1,
                 "请求的操作需要提升(作为管理员运行)。",
                 "route add",
@@ -486,9 +739,86 @@ mod tests {
             NetworkError::InsufficientPrivileges(_)
         ));
         assert!(matches!(
-            classify_netsh_route_failure(1, "拒绝访问。", "route add", "meshlet"),
+            classify_route_failure(1, "拒绝访问。", "route add", "meshlet"),
             NetworkError::InsufficientPrivileges(_)
         ));
+        assert!(matches!(
+            classify_route_failure(
+                1,
+                "The requested operation requires elevation.",
+                "route add",
+                "meshlet"
+            ),
+            NetworkError::InsufficientPrivileges(_)
+        ));
+    }
+
+    /// An unknown failure fails closed as ApplyRejected: it carries the
+    /// operation, the interface, the raw code, and the message (unknown does
+    /// not mean success, §8.3).
+    #[test]
+    fn unknown_failure_fails_closed_as_rejection_with_code_and_text() {
+        let error = classify_route_failure(
+            ERROR_INVALID_PARAMETER,
+            "The parameter is incorrect.",
+            "route add",
+            "meshlet",
+        );
+        match error {
+            NetworkError::ApplyRejected(detail) => {
+                assert!(detail.contains("route add"), "{detail}");
+                assert!(detail.contains("meshlet"), "{detail}");
+                assert!(detail.contains("Win32 error 87"), "{detail}");
+                assert!(detail.contains("The parameter is incorrect."), "{detail}");
+            }
+            other => panic!("unknown code must fail closed, got {other:?}"),
+        }
+    }
+
+    /// `ERROR_NOT_FOUND` (1168) is the documented no-match code of
+    /// DeleteIpForwardEntry2: the idempotent verdict comes from
+    /// [route_already_absent] (the code channel) — the classifier itself
+    /// always returns an error and never lets a delete through on faith
+    /// (the exec layer proves absence against the table first).
+    #[test]
+    fn not_found_code_is_absent_verdict_but_never_a_classifier_success() {
+        assert!(route_already_absent(ERROR_NOT_FOUND, ""));
+        // The same code on an add is a missing interface and fails closed.
+        assert!(matches!(
+            classify_route_failure(ERROR_NOT_FOUND, "", "route add", "meshlet"),
+            NetworkError::ApplyRejected(_)
+        ));
+        // A delete the classifier does see (the exec re-proof said the row
+        // vanished mid-call) still fails closed rather than reporting applied.
+        assert!(matches!(
+            classify_route_failure(ERROR_NOT_FOUND, "", "route delete", "meshlet"),
+            NetworkError::ApplyRejected(_)
+        ));
+    }
+
+    /// "Cleanable failures": a delete whose target is absent counts as an
+    /// idempotent success — the code channel first, the localized text as the
+    /// second channel (the netsh-era wording).
+    #[test]
+    fn absent_route_verdict_covers_code_and_text() {
+        assert!(route_already_absent(ERROR_NOT_FOUND, ""));
+        assert!(route_already_absent(0, "Element not found."));
+        assert!(route_already_absent(
+            0,
+            "The system cannot find the file specified."
+        ));
+        assert!(!route_already_absent(0, "Ok."));
+        assert!(!route_already_absent(0, ""));
+        assert!(!route_already_absent(ERROR_INVALID_PARAMETER, ""));
+    }
+
+    /// zh-CN real-machine forensics (2026-10-25): the zh-CN Windows absent
+    /// message hits the idempotent judgment as its original text (the
+    /// real-machine failure in the `windows_netsh` integration test went red
+    /// exactly here).
+    #[test]
+    fn localized_absence_output_counts_as_idempotent_delete() {
+        assert!(route_already_absent(0, "找不到元素。"));
     }
 
     /// The `show route` tabular output filters prefixes by interface: header /

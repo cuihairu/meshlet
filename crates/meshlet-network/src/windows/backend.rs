@@ -535,10 +535,10 @@ impl WindowsNetworkBackend {
         ensure_conf_file_acl(&conf_path)?;
         self.install_tunnel_reconfigured(&exe, &conf_path)?;
         for route in &plan.routes {
-            let netsh_cmd = crate::windows_routes::NetshRouteCommand::Add {
+            let route_cmd = crate::windows_routes::RouteCommand::Add {
                 route: route.clone(),
             };
-            run_route_command(&netsh_cmd)?;
+            run_route_command(&route_cmd)?;
         }
         // AGENT-FW-1: the mesh reachability firewall (the Private profile plus an
         // ICMPv4 allowance, idempotent).
@@ -617,10 +617,10 @@ impl NetworkBackend for WindowsNetworkBackend {
         }
         let mut errors = Vec::new();
         for route in routes {
-            let netsh_cmd = crate::windows_routes::NetshRouteCommand::Add {
+            let route_cmd = crate::windows_routes::RouteCommand::Add {
                 route: route.clone(),
             };
-            match run_route_command(&netsh_cmd) {
+            match run_route_command(&route_cmd) {
                 Ok(result) => {
                     if let Some(err) = result.error {
                         errors.push(err);

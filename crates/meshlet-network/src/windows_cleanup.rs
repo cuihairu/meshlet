@@ -35,7 +35,7 @@ use std::path::PathBuf;
 use meshlet_domain::Ipv4Cidr;
 
 use crate::windows_firewall::{firewall_rule_already_absent, FirewallRuleCommand};
-use crate::windows_routes::{route_already_absent, NetshRouteCommand};
+use crate::windows_routes::{route_already_absent, RouteCommand};
 use crate::windows_service::{service_absent, ServiceCommand};
 use crate::NetworkError;
 
@@ -75,7 +75,7 @@ impl CleanupPlan {
         ];
 
         for destination in &self.route_prefixes {
-            commands.push(CleanupCommand::Route(NetshRouteCommand::Delete {
+            commands.push(CleanupCommand::Route(RouteCommand::Delete {
                 destination: *destination,
                 interface: self.route_interface.clone(),
                 gateway: None,
@@ -114,9 +114,9 @@ pub enum CleanupCommand {
     /// `sc stop/delete <service>`; skipped as an idempotent success when the
     /// service does not exist.
     Service(ServiceCommand),
-    /// `netsh interface ipv4 delete route ... store=active`; skipped when the
-    /// prefix does not exist.
-    Route(NetshRouteCommand),
+    /// `route delete` (in-process `DeleteIpForwardEntry2` since batch 4);
+    /// skipped when the target tuple does not exist.
+    Route(RouteCommand),
     /// `netsh advfirewall firewall delete rule name=...`; skipped when the rule
     /// does not exist.
     Firewall(FirewallRuleCommand),
@@ -142,11 +142,14 @@ pub struct CleanupFileCommand {
 
 impl CleanupCommand {
     /// Process arguments (reuses the existing modules' `args()`; no program
-    /// name — the execution layer decides that).
+    /// name — the execution layer decides that). The route variant has no
+    /// process arguments since batch 4 (the IpHelper call takes the target
+    /// tuple in-process), so it renders as an empty argv — the route steps
+    /// are asserted through [RouteCommand::target] in the tests instead.
     pub fn args(&self) -> Vec<String> {
         match self {
             CleanupCommand::Service(command) => command.args(),
-            CleanupCommand::Route(command) => command.args(),
+            CleanupCommand::Route(_) => Vec::new(),
             CleanupCommand::Firewall(command) => command.args(),
             CleanupCommand::File(command) => command.args(),
         }
@@ -165,13 +168,15 @@ impl CleanupCommand {
 
     /// Whether a missing target object is skippable on re-entry.
     ///
-    /// This function does no text classification itself: the sc/netsh absent
+    /// This function does no classification itself: the sc/netsh absent
     /// verdicts stay in the three authoritative modules [windows_service] /
-    /// [windows_routes] / [windows_firewall].
-    pub fn absent_is_skippable(&self, output: &str) -> bool {
+    /// [windows_routes] / [windows_firewall] (the route verdict takes the
+    /// Win32 error code plus the message — batch 4's API exec carries codes,
+    /// not netsh exit text).
+    pub fn absent_is_skippable(&self, code: u32, output: &str) -> bool {
         match self {
             CleanupCommand::Service(_) => service_absent(output),
-            CleanupCommand::Route(_) => route_already_absent(output),
+            CleanupCommand::Route(_) => route_already_absent(code, output),
             CleanupCommand::Firewall(_) => firewall_rule_already_absent(output),
             CleanupCommand::File(_) => false,
         }
@@ -250,6 +255,7 @@ pub mod exec {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::windows_routes::RouteTarget;
 
     fn plan() -> CleanupPlan {
         CleanupPlan {
@@ -282,7 +288,20 @@ mod tests {
                 "firewall rule delete",
             ]
         );
-        assert_eq!(commands[2].args(), route_args("10.241.1.0/24"));
+        // The route step carries no argv any more (batch 4: in-process
+        // DeleteIpForwardEntry2) — its shape is the target tuple.
+        assert_eq!(commands[2].args(), Vec::<String>::new());
+        let CleanupCommand::Route(command) = &commands[2] else {
+            panic!("commands[2] must be the route delete");
+        };
+        assert_eq!(
+            command.target(),
+            RouteTarget {
+                destination: "10.241.1.0/24".parse().unwrap(),
+                interface: "Meshlet Office".into(),
+                gateway: None,
+            }
+        );
     }
 
     #[test]
@@ -290,7 +309,7 @@ mod tests {
         let commands = plan().commands();
         assert_eq!(commands[0].args(), vec!["stop", "meshlet"]);
         assert_eq!(commands[1].args(), vec!["delete", "meshlet"]);
-        assert_eq!(commands[2].args(), route_args("10.241.1.0/24"));
+        assert_eq!(commands[2].args(), Vec::<String>::new());
         assert_eq!(
             commands[4].args(),
             vec![
@@ -304,13 +323,17 @@ mod tests {
     }
 
     #[test]
-    fn interface_and_rule_names_with_spaces_are_single_unquoted_args() {
+    fn interface_and_rule_names_with_spaces_are_single_values() {
         let commands = plan().commands();
-        let route_args = commands[2].args();
+        let CleanupCommand::Route(route_command) = &commands[2] else {
+            panic!("commands[2] must be the route delete");
+        };
+        // No command line left to quote: the interface name is one value in
+        // the target tuple (the netsh-era quoting note, retired with argv).
+        assert_eq!(route_command.target().interface, "Meshlet Office");
+        assert_eq!(route_command.target().gateway, None);
         let firewall_args = commands[4].args();
-        assert!(route_args.contains(&"interface=Meshlet Office".to_string()));
         assert!(firewall_args.contains(&"name=Meshlet WireGuard".to_string()));
-        assert!(!route_args.iter().any(|arg| arg.contains('"')));
         assert!(!firewall_args.iter().any(|arg| arg.contains('"')));
     }
 
@@ -337,13 +360,19 @@ mod tests {
     fn absent_outputs_are_skippable_through_existing_classifiers() {
         let commands = plan().commands();
         assert!(
-            commands[0].absent_is_skippable("ERROR 1060: The specified service does not exist.")
+            commands[0].absent_is_skippable(0, "ERROR 1060: The specified service does not exist.")
         );
         assert!(
-            commands[1].absent_is_skippable("ERROR 1060: The specified service does not exist.")
+            commands[1].absent_is_skippable(0, "ERROR 1060: The specified service does not exist.")
         );
-        assert!(commands[2].absent_is_skippable("Cannot find the interface in the table."));
-        assert!(commands[4].absent_is_skippable("No rules match the specified criteria."));
+        // The route verdict takes the Win32 code channel first (1168 =
+        // ERROR_NOT_FOUND, the documented no-match code of
+        // DeleteIpForwardEntry2), then the localized text as the second
+        // channel (the netsh-era wording).
+        assert!(commands[2].absent_is_skippable(1168, ""));
+        assert!(commands[2].absent_is_skippable(0, "Cannot find the interface in the table."));
+        assert!(!commands[2].absent_is_skippable(5, "Access is denied."));
+        assert!(commands[4].absent_is_skippable(0, "No rules match the specified criteria."));
     }
 
     #[test]
@@ -407,17 +436,5 @@ mod tests {
             Err(NetworkError::ApplyRejected(_))
         ));
         std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    fn route_args(prefix: &str) -> Vec<String> {
-        vec![
-            "interface".into(),
-            "ipv4".into(),
-            "delete".into(),
-            "route".into(),
-            format!("prefix={prefix}"),
-            "interface=Meshlet Office".into(),
-            "store=active".into(),
-        ]
     }
 }

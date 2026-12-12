@@ -489,8 +489,8 @@ fn set_interface_metric(interface: &str, metric: u32) -> Result<(), NetworkError
         .output()
         .map_err(|error| NetworkError::Io(format!("spawn netsh: {error}")))?;
     if !out.status.success() {
-        return Err(crate::windows_routes::classify_netsh_route_failure(
-            out.status.code().unwrap_or(1),
+        return Err(crate::windows_routes::classify_route_failure(
+            out.status.code().unwrap_or(1) as u32,
             &crate::windows_console::decode_output(&out.stderr),
             "set interface metric",
             interface,
