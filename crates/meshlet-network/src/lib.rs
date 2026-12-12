@@ -61,6 +61,12 @@ pub mod windows_cleanup;
 pub mod windows_console;
 pub mod windows_elevation;
 pub mod windows_firewall;
+/// Batch 4 COM faces: the network category (Network List Manager) and the
+/// firewall rule store (`INetFwPolicy2`) read/write — the in-process twin
+/// of the netsh/PowerShell spawns. Pure constants/specs/parsers compile
+/// anywhere; the exec submodule is `#[cfg(windows)]` (the `windows` crate
+/// dependency is Windows-only).
+pub mod windows_firewall_com;
 #[cfg(windows)]
 pub mod windows_icmp;
 pub mod windows_privilege;

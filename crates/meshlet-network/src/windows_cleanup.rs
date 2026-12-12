@@ -34,7 +34,7 @@ use std::path::PathBuf;
 
 use meshlet_domain::Ipv4Cidr;
 
-use crate::windows_firewall::{firewall_rule_already_absent, FirewallRuleCommand};
+use crate::windows_firewall::FirewallRuleCommand;
 use crate::windows_routes::{route_already_absent, RouteCommand};
 use crate::windows_service::{service_absent, ServiceCommand};
 use crate::NetworkError;
@@ -168,16 +168,23 @@ impl CleanupCommand {
 
     /// Whether a missing target object is skippable on re-entry.
     ///
-    /// This function does no classification itself: the sc/netsh absent
-    /// verdicts stay in the three authoritative modules [windows_service] /
-    /// [windows_routes] / [windows_firewall] (the route verdict takes the
-    /// Win32 error code plus the message — batch 4's API exec carries codes,
-    /// not netsh exit text).
+    /// This function does no classification itself: the sc absent verdicts
+    /// stay in [windows_service], the route verdict in [windows_routes]
+    /// (the Win32 code plus the message — batch 4's API exec carries codes,
+    /// not netsh exit text), and the firewall verdict is the COM absence
+    /// code — `E_FILE_NOT_FOUND` (`0x80070002`), the documented
+    /// `INetFwRules::Item` no-match HRESULT and the API twin of the "no
+    /// rules match" text this replaced (batch 4: the firewall exec hands
+    /// back HRESULTs; the COM delete loop also returns success for an
+    /// absent name before any code is produced, so this code channel is
+    /// the belt for that path).
     pub fn absent_is_skippable(&self, code: u32, output: &str) -> bool {
         match self {
             CleanupCommand::Service(_) => service_absent(output),
             CleanupCommand::Route(_) => route_already_absent(code, output),
-            CleanupCommand::Firewall(_) => firewall_rule_already_absent(output),
+            CleanupCommand::Firewall(_) => {
+                code as i32 == crate::windows_firewall_com::E_FILE_NOT_FOUND
+            }
             CleanupCommand::File(_) => false,
         }
     }
@@ -372,7 +379,12 @@ mod tests {
         assert!(commands[2].absent_is_skippable(1168, ""));
         assert!(commands[2].absent_is_skippable(0, "Cannot find the interface in the table."));
         assert!(!commands[2].absent_is_skippable(5, "Access is denied."));
-        assert!(commands[4].absent_is_skippable(0, "No rules match the specified criteria."));
+        // The firewall exec hands back HRESULTs since batch 4 (COM): the
+        // documented `INetFwRules::Item` no-match code is the absence
+        // verdict (0x80070002), anything else (0, 5, …) is not.
+        assert!(commands[4].absent_is_skippable(0x80070002, ""));
+        assert!(!commands[4].absent_is_skippable(0, ""));
+        assert!(!commands[4].absent_is_skippable(5, "Access is denied."));
     }
 
     #[test]

@@ -1,31 +1,39 @@
 //! Windows firewall plan layer ([ADR-008](../../../docs/decisions/adr-008-windows-network-backend.md)).
 //!
-//! This module contains **pure planning** plus a `#[cfg(windows)]` execution
-//! layer: argument construction for `netsh advfirewall firewall add/delete
-//! rule`, failure text classification, and controlled execution. Plan-layer
-//! functions compile and unit-test on any platform (the Linux side of this
-//! repo's CI runs green); the execution layer was verified on a real machine
-//! (2026-10-26, Chinese Windows Server): add / show read-back / delete /
-//! idempotent re-delete all ran end to end. Until full acceptance, Windows
-//! still keeps the explicit [crate::unsupported] placeholder and is not wired
+//! This module contains **pure planning**: the rule model
+//! ([FirewallRule] / [FirewallRuleCommand]), the typed COM spec
+//! construction ([spec_from]), the mesh reachability plan
+//! ([mesh_reachability_commands]), and HRESULT classification
+//! ([classify_hresult]). Plan-layer functions compile and unit-test on any
+//! platform (the Linux side of this repo's CI runs green).
+//!
+//! Execution left this module in batch 4: the netsh/PowerShell spawns were
+//! replaced by in-process COM calls —
+//! [windows_firewall_com](crate::windows_firewall_com) (`INetFwPolicy2`
+//! for rule reads/writes, Network List Manager for the network category).
+//! The exec wrappers here only classify those calls' HRESULTs, so there is
+//! no localized output left on the exec path (the 2026-10-26 real-machine
+//! netsh evidence below stays only where this module still consumes text —
+//! the plan-layer `args()` fixtures). Until full acceptance, Windows still
+//! keeps the explicit [crate::unsupported] placeholder and is not wired
 //! into [crate::SystemBackend].
 //!
 //! Same discipline as [windows_routes](../../../crates/meshlet-network/src/windows_routes.rs):
 //!
-//! - **Controlled commands**: only `name=` / `dir=` / `action=` / `protocol=` /
-//!   `localport=` / `remoteport=` / `profile=`-style named arguments are
-//!   constructed; a `key=value` pair stays a single argv token, so a rule
-//!   name containing spaces (such as `Meshlet WireGuard`) is not split into
-//!   words and carries **no embedded quotes** (see the measured notes on
-//!   netsh quoting semantics in [windows_routes]);
+//! - **Controlled operations**: a rule is addressed by its exact name and
+//!   typed fields — never by free text; the plan layer renders the same
+//!   named-value argv ([FirewallRuleCommand::args]) it always did (the
+//!   fixtures below pin it), while the exec path carries typed specs
+//!   (a rule name containing spaces is one value, no quoting, no command
+//!   line);
 //! - **Determinism**: Add field order is fixed; multi-value profile is fixed
 //!   to `domain,private,public`, duplicate values are deduplicated, and `any`
 //!   is used when nothing is supplied explicitly;
-//! - **fail closed**: wide matching on permission text maps to
-//!   [`NetworkError::InsufficientPrivileges`]; the text for deleting a rule
-//!   that no longer exists counts as idempotent success; any other unknown
-//!   failure becomes [`NetworkError::ApplyRejected`] carrying the first line
-//!   of the original netsh output.
+//! - **fail closed**: privilege HRESULTs map to
+//!   [`NetworkError::InsufficientPrivileges`]; an absent rule
+//!   (`E_FILE_NOT_FOUND` from `INetFwRules::Item`) counts as idempotent
+//!   success for deletes; any other unknown failure becomes
+//!   [`NetworkError::ApplyRejected`] carrying the raw HRESULT.
 
 use crate::NetworkError;
 
@@ -135,6 +143,41 @@ pub struct FirewallRule {
     pub local_ip: Option<std::net::Ipv4Addr>,
 }
 
+/// A netsh named argument in `key=value` form: **the whole pair is a single
+/// argv token**, with no embedded quotes; command-line-level quoting is
+/// handled by std's process builder.
+fn named_value(key: &str, value: &str) -> String {
+    format!("{key}={value}")
+}
+
+/// Render multiple profiles in a fixed order; duplicates are kept once, and
+/// `any` is never mixed with concrete profiles.
+fn render_profiles(profiles: Option<&[FirewallProfile]>) -> String {
+    match profiles {
+        None => "any".into(),
+        Some(profiles) => {
+            let mut ordered = [
+                FirewallProfile::Domain,
+                FirewallProfile::Private,
+                FirewallProfile::Public,
+            ]
+            .into_iter()
+            .filter(|profile| profiles.contains(profile))
+            .collect::<Vec<_>>();
+            ordered.dedup();
+            if ordered.is_empty() {
+                "any".into()
+            } else {
+                ordered
+                    .iter()
+                    .map(|profile| profile.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            }
+        }
+    }
+}
+
 /// A controlled netsh firewall command (planned form; execution in [exec]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FirewallRuleCommand {
@@ -222,8 +265,9 @@ pub enum MeshFirewallCommand {
     SetNetworkCategoryPrivate { interface: String },
     /// `netsh advfirewall firewall add rule`: allow inbound ICMP for
     /// `Meshlet-ICMPv4-In`, restricted to the device overlay address (see
-    /// [mesh_icmp_rule]); idempotency comes from the caller probing
-    /// [firewall_rule_present] first and deciding whether to issue it.
+    /// [mesh_icmp_rule]); idempotency comes from the caller probing the
+    /// rule in the `INetFwRules` store first and deciding whether to issue
+    /// it.
     AddIcmpRule { rule: FirewallRule },
     /// `netsh advfirewall firewall delete rule`: delete the ICMP rule with
     /// this name. Leftovers from an address change or a disabled stale rule
@@ -323,146 +367,6 @@ pub fn direct_udp_rule(port: u16) -> FirewallRule {
     }
 }
 
-/// Whether the `netsh … show rule` output contains a `LocalPort` token for
-/// that port. The rule name is fixed while the port is variable (after a
-/// config port change the old rule is still present but the port does not
-/// match): the name being present **does not** mean the port is allowed, so
-/// each `LocalPort: <port>` line must be checked.
-///
-/// Field labels are matched in both en / zh-CN (`LocalPort`, plus the zh-CN localized label),
-/// so localized output on a Chinese system is not missed, which would stack
-/// another rule with the same name on every replay (2026-11-09 audit finding
-/// #2).
-pub fn rule_output_mentions_port(output: &str, port: u16) -> bool {
-    rule_output_ports(output).contains(&port)
-}
-
-/// Every `LocalPort` value appearing in `netsh … show rule` output.
-///
-/// The same fixed rule name can cover several rules (a rule for the old port
-/// lingers after a config port change, audit finding #3); the caller uses
-/// this to detect "name present but port mismatched" and trigger a rebuild.
-pub fn rule_output_ports(output: &str) -> Vec<u16> {
-    let mut ports = Vec::new();
-    for line in output.lines() {
-        let Some((label, value)) = line.trim().split_once(':') else {
-            continue;
-        };
-        if !is_local_port_label(label.trim()) {
-            continue;
-        }
-        if let Ok(port) = value.trim().parse::<u16>() {
-            ports.push(port);
-        }
-    }
-    ports
-}
-
-/// The LocalPort field label in `netsh advfirewall firewall show rule`
-/// output. en `LocalPort`; the zh-CN localized label (localized output, audit
-/// finding #2).
-fn is_local_port_label(label: &str) -> bool {
-    label.eq_ignore_ascii_case("localport") || label.to_ascii_lowercase().contains("本地端口")
-}
-
-/// LocalIP field label: en `LocalIP`; the two zh-CN localized label spellings.
-fn is_local_ip_label(label: &str) -> bool {
-    label.eq_ignore_ascii_case("localip")
-        || label.to_ascii_lowercase().contains("本地ip")
-        || label.to_ascii_lowercase().contains("本地 ip")
-}
-
-/// Enabled field label: en `Enabled`; the zh-CN localized label.
-fn is_enabled_label(label: &str) -> bool {
-    label.eq_ignore_ascii_case("enabled") || label.to_ascii_lowercase().contains("已启用")
-}
-
-/// Boolean field value: en `Yes`; the zh-CN localized value (`true` / `1` also accepted).
-fn is_yes_value(value: &str) -> bool {
-    let v = value.trim();
-    v.eq_ignore_ascii_case("yes") || v.eq_ignore_ascii_case("true") || v == "是" || v == "1"
-}
-
-/// Rule block header label: en `Rule Name`; the zh-CN localized label.
-fn is_rule_name_header(line: &str) -> bool {
-    let t = line.trim();
-    t.eq_ignore_ascii_case("rule name")
-        || t.to_ascii_lowercase().starts_with("rule name:")
-        || t.starts_with("规则名称")
-}
-
-/// Split `netsh … show rule name=<n>` output into rule blocks. Several rules
-/// may share a name (leftover from an address change / a disabled copy, audit
-/// finding #1); when no block header exists, the whole output is treated as
-/// one block.
-fn rule_blocks(output: &str) -> Vec<String> {
-    let lines: Vec<&str> = output.lines().collect();
-    let mut headers: Vec<usize> = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
-        if is_rule_name_header(line) {
-            headers.push(i);
-        }
-    }
-    if headers.is_empty() {
-        return if output.trim().is_empty() {
-            Vec::new()
-        } else {
-            vec![output.to_string()]
-        };
-    }
-    let mut blocks = Vec::new();
-    for (k, &h) in headers.iter().enumerate() {
-        let end = if k + 1 < headers.len() {
-            headers[k + 1]
-        } else {
-            lines.len()
-        };
-        blocks.push(lines[h..end].join("\n"));
-    }
-    blocks
-}
-
-/// Match a LocalIP value against the device address: netsh show normalizes
-/// localip into `ip/netmask` form (`127.0.0.1/255.255.255.255`), with
-/// multiple addresses comma-separated — compare the IP part before `/` in
-/// each token exactly (real-machine evidence in windows_firewall_live; a
-/// bare address is tolerated too).
-fn local_ip_value_matches(value: &str, addr: std::net::Ipv4Addr) -> bool {
-    value.split(',').any(|token| {
-        let ip = token.trim().split('/').next().unwrap_or("").trim();
-        ip.parse::<std::net::Ipv4Addr>() == Ok(addr)
-    })
-}
-
-/// Whether the ICMP rules with this name contain one that is **enabled and
-/// whose localip matches the current device address**.
-///
-/// Audit finding #1: judging presence by name alone reports the rule as
-/// satisfied after an address change or a disable, skipping creation — each
-/// block must be checked for both its enabled state and its address binding.
-pub fn rule_output_has_satisfied_icmp_rule(output: &str, addr: std::net::Ipv4Addr) -> bool {
-    for block in rule_blocks(output) {
-        let mut enabled = false;
-        let mut addr_match = false;
-        for line in block.lines() {
-            let Some((label, value)) = line.trim().split_once(':') else {
-                continue;
-            };
-            let label = label.trim();
-            if is_enabled_label(label) {
-                enabled = is_yes_value(value);
-            }
-            if is_local_ip_label(label) && local_ip_value_matches(value, addr) {
-                addr_match = true;
-            }
-        }
-        if enabled && addr_match {
-            return true;
-        }
-    }
-    false
-}
-
 /// Inbound mesh ICMP allow rule (`Meshlet-ICMPv4-In`): inbound / allow /
 /// `icmpv4:8,any`, with `localip` restricted to the device overlay address —
 /// netsh cannot restrict per interface, and
@@ -537,235 +441,130 @@ pub fn mesh_reachability_commands(
     Ok(commands)
 }
 
-/// Decide whether `netsh advfirewall firewall show rule name=<name>` output
-/// indicates the rule exists. Absence is reported with the zh-CN localized
-/// "no rules match the specified criteria" message (evidenced on a real zh-CN machine) /
-/// the English equivalent text — this
-/// reuses [firewall_rule_already_absent] to detect absence.
-pub fn firewall_rule_present(output: &str) -> bool {
-    !output.trim().is_empty() && !firewall_rule_already_absent(output)
-}
-
-/// Decide whether `Get-NetConnectionProfile` output shows the network
-/// category is already Private.
-///
-/// Trust only the `NetworkCategory` field (PowerShell field names do not
-/// vary with UI language) or a bare-value output (the probe command only
-/// takes `.NetworkCategory`); never search for `private` across the whole
-/// output — a Public connection whose name/alias contains that word would
-/// then be misjudged as Private and the category switch skipped
-/// (2026-11-09 audit finding #4).
-pub fn net_category_is_private(output: &str) -> bool {
-    let mut bare: Option<&str> = None;
-    for line in output.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some((label, value)) = trimmed.split_once(':') {
-            let label = label.trim();
-            if label.eq_ignore_ascii_case("networkcategory") {
-                return value.trim().eq_ignore_ascii_case("private");
-            }
-            // Other fields (Name / InterfaceAlias, etc.) are ignored to
-            // avoid false hits on same-word collisions.
-        } else if bare.is_none() {
-            bare = Some(trimmed);
-        }
-    }
-    bare.is_some_and(|v| v.eq_ignore_ascii_case("private"))
-}
-
-/// A netsh named argument in `key=value` form: **the whole pair is a single
-/// argv token**, with no embedded quotes; command-line-level quoting is
-/// handled by std's process builder.
-fn named_value(key: &str, value: &str) -> String {
-    format!("{key}={value}")
-}
-
-/// Render multiple profiles in a fixed order; duplicates are kept once, and
-/// `any` is never mixed with concrete profiles.
-fn render_profiles(profiles: Option<&[FirewallProfile]>) -> String {
-    match profiles {
-        None => "any".into(),
-        Some(profiles) => {
-            let mut ordered = [
-                FirewallProfile::Domain,
-                FirewallProfile::Private,
-                FirewallProfile::Public,
-            ]
-            .into_iter()
-            .filter(|profile| profiles.contains(profile))
-            .collect::<Vec<_>>();
-            ordered.dedup();
-            if ordered.is_empty() {
-                "any".into()
-            } else {
-                ordered
-                    .iter()
-                    .map(|profile| profile.as_str())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            }
-        }
+/// The typed COM twin of a plan rule — the controlled fields of a rule
+/// write, mapped from the plan model (direction / action / protocol enum →
+/// wire i32, profile list → bitmask, port tokens passed through unchanged).
+/// The exec layer hands the result to
+/// [windows_firewall_com::add_firewall_rule](crate::windows_firewall_com::add_firewall_rule);
+/// the netsh `args()` renderer stays as the plan fixture that pins these
+/// same values on the argv channel.
+pub fn spec_from(rule: &FirewallRule) -> crate::windows_firewall_com::FirewallRuleSpec {
+    use crate::windows_firewall_com::{
+        FirewallRuleSpec, PROTOCOL_ANY, PROTOCOL_ICMPV4, PROTOCOL_TCP, PROTOCOL_UDP,
+    };
+    FirewallRuleSpec {
+        name: rule.name.clone(),
+        direction_in: matches!(rule.direction, FirewallDirection::Inbound),
+        allow: matches!(rule.action, FirewallAction::Allow),
+        protocol: match rule.protocol {
+            FirewallProtocol::Any => PROTOCOL_ANY,
+            FirewallProtocol::Tcp => PROTOCOL_TCP,
+            FirewallProtocol::Udp => PROTOCOL_UDP,
+            FirewallProtocol::IcmpV4 => PROTOCOL_ICMPV4,
+        },
+        local_ports: rule.local_port.clone(),
+        remote_ports: rule.remote_port.clone(),
+        profiles: crate::windows_firewall_com::FirewallRuleSpec::profiles_mask(
+            rule.profiles.as_deref(),
+        ),
+        description: rule.description.clone().unwrap_or_default(),
+        local_ip: rule.local_ip,
+        icmp_type_code: matches!(rule.protocol, FirewallProtocol::IcmpV4)
+            .then(|| (8, "any".to_string())),
     }
 }
 
-/// Decide whether netsh delete output means "no matching rule"; wide
-/// substring matching covers the differences in idempotent delete text
-/// across Windows versions and languages.
-pub fn firewall_rule_already_absent(output: &str) -> bool {
-    let lowered = output.to_lowercase();
-    lowered.contains("no rules match the specified criteria")
-        || lowered.contains("rule does not exist")
-        || lowered.contains("cannot find")
-        // Evidenced on a real zh-CN machine (2026-10-25, after CP936
-        // decoding): the full message from netsh firewall when deleting a
-        // nonexistent rule is the zh-CN localized "no rules match the specified criteria".
-        || output.contains("没有与指定标准相匹配的规则")
-}
-
-/// Classify netsh firewall failures: an idempotent successful delete, an
-/// explicit elevation demand for privilege failures, and fail closed for
-/// anything else.
-///
-/// `requires elevation` / `access is denied` use wide substring matching
-/// (case-insensitive) to cover differences in Windows versions and
-/// redirected output; the error message names the operation and the rule.
-pub fn classify_netsh_firewall_failure(
-    exit_code: i32,
-    output: &str,
-    operation: &str,
-    name: &str,
-) -> Result<(), NetworkError> {
-    if operation == "firewall rule delete" && firewall_rule_already_absent(output) {
+/// Classify a firewall HRESULT: an absent rule on a delete is idempotent
+/// success (`E_FILE_NOT_FOUND`, the documented `INetFwRules::Item`
+/// no-match code — the API twin of the netsh "no rules match" text this
+/// replaced); privilege HRESULTs land in
+/// [`NetworkError::InsufficientPrivileges`]; anything else fails closed as
+/// [`NetworkError::ApplyRejected`] carrying the operation, the subject name
+/// and the raw code (unknown does not mean success, §8.3). The code channel
+/// is authoritative — locale-independent, unlike the netsh text matching.
+pub fn classify_hresult(code: i32, operation: &str, subject: &str) -> Result<(), NetworkError> {
+    if code == crate::windows_firewall_com::E_FILE_NOT_FOUND && operation.ends_with("delete") {
         return Ok(());
     }
-
-    let lowered = output.to_lowercase();
-    if lowered.contains("requires elevation")
-        || lowered.contains("access is denied")
-        // Evidenced on a real zh-CN machine: the standard zh-CN wording of
-        // ERROR_ELEVATION_REQUIRED and ERROR_ACCESS_DENIED. The wide-match
-        // discipline is unchanged.
-        || output.contains("需要提升")
-        || output.contains("拒绝访问")
+    if code == crate::windows_firewall_com::E_ACCESSDENIED
+        || code == crate::windows_firewall_com::E_ELEVATION_REQUIRED
     {
         return Err(NetworkError::InsufficientPrivileges(format!(
-            "netsh {operation} for rule `{name}` requires administrator \
-             privileges (run from an elevated shell); netsh said: {}",
-            first_nonempty_line(output)
+            "{operation} for `{subject}` requires administrator privileges \
+             (run from an elevated shell); HRESULT {code:#010x}"
         )));
     }
-
     Err(NetworkError::ApplyRejected(format!(
-        "netsh {operation} for rule `{name}` failed (exit {exit_code}): {}",
-        first_nonempty_line(output)
+        "{operation} for `{subject}` failed (HRESULT {code:#010x})"
     )))
 }
 
-/// The first non-empty line of the output (error messages carry the original
-/// netsh text to ease diagnostics).
-fn first_nonempty_line(output: &str) -> &str {
-    output
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("(no output)")
-}
-
-/// Execution layer (`#[cfg(windows)]`): it only hands the arguments built by
-/// the plan functions to netsh and hands the output back to the plan layer
-/// for classification — there is no other logic.
+/// Execution layer (`#[cfg(windows)]`): in-process COM through
+/// [windows_firewall_com](crate::windows_firewall_com) — no netsh/PowerShell
+/// spawn, no active-code-page output, no localized-text parsing. A failure
+/// arrives as an HRESULT and goes straight to [classify_hresult] (the same
+/// "exec hands back raw codes, the plan layer classifies" discipline as
+/// [crate::windows_routes::exec]).
 ///
-/// Verified on a real machine (2026-10-26, Chinese Windows Server): add /
-/// show read-back / delete / idempotent re-delete (the zh-CN localized
-/// absence text, classified after decoding through
-/// [crate::windows_console]) all ran end to end. TODO #52 stays unchecked:
-/// wiring into [crate::SystemBackend] still awaits full acceptance.
+/// Real-machine provenance of the chain these wrappers carry: 2026-10-26
+/// Chinese Windows Server ran add / show read-back / delete / idempotent
+/// re-delete end to end through netsh; the e2e tests re-walk the same chain
+/// through the COM exec on the CI's administrator machine (TODO #123 real-
+/// machine acceptance). TODO #52 stays unchecked: wiring into
+/// [crate::SystemBackend] still awaits full acceptance.
 #[cfg(target_os = "windows")]
 pub mod exec {
-    use super::{classify_netsh_firewall_failure, FirewallRuleCommand};
-    use crate::windows_console::NoWindowCommand;
+    use super::{classify_hresult, spec_from, FirewallRuleCommand, MeshFirewallCommand};
+    use crate::windows_firewall_com::{
+        add_firewall_rule, remove_firewall_rule, set_network_category_private,
+    };
     use crate::{ApplyResult, NetworkError};
 
-    /// Execute one controlled netsh firewall command: success / idempotent
-    /// success / classified failure.
+    /// Execute one controlled firewall command: success / idempotent
+    /// success / classified failure. The add is fully specified by the typed
+    /// spec (batch 4 COM); the delete drains every same-name rule and treats
+    /// an absent name as idempotent success — driving the cleanup path to an
+    /// empty state is not a failure (§10.3).
     pub fn run_firewall_command(
         command: &FirewallRuleCommand,
     ) -> Result<ApplyResult, NetworkError> {
-        let output = std::process::Command::new("netsh")
-            .args(command.args())
-            .no_window()
-            .output()
-            .map_err(|error| NetworkError::Io(format!("spawn netsh: {error}")))?;
-        // netsh's redirected output is encoded in the active code page
-        // (evidenced as GBK on a real zh-CN machine); prefer UTF-8 with a
-        // CP_ACP fallback decode, see [windows_console].
-        let text = format!(
-            "{}{}",
-            crate::windows_console::decode_output(&output.stdout),
-            crate::windows_console::decode_output(&output.stderr),
-        );
-        if output.status.success() {
-            return Ok(ApplyResult::ok());
+        let result = match command {
+            FirewallRuleCommand::Add { rule } => add_firewall_rule(&spec_from(rule)),
+            FirewallRuleCommand::Delete { name } => remove_firewall_rule(name),
+        };
+        if let Err(code) = result {
+            classify_hresult(code, command.operation(), command.name())?;
         }
-        // Deleting an already-absent rule = idempotent success (driving the
-        // cleanup path to an empty state is not a failure).
-        if command.is_delete() && super::firewall_rule_already_absent(&text) {
-            return Ok(ApplyResult::ok());
-        }
-        classify_netsh_firewall_failure(
-            output.status.code().unwrap_or(-1),
-            &text,
-            command.operation(),
-            command.name(),
-        )?;
         Ok(ApplyResult::ok())
     }
 
-    /// Execute one mesh reachability command (AGENT-FW-1): per variant it
-    /// goes through netsh or PowerShell, with success / classified failure
-    /// states (the category set semantics are naturally idempotent, so no
-    /// absent branch is needed).
+    /// Execute one mesh reachability command (AGENT-FW-1): the network
+    /// category set through NLM (`INetwork::SetCategory(Private)` —
+    /// naturally idempotent, so no absent branch) and the ICMP rule through
+    /// `INetFwPolicy2`, each with success / classified failure states.
     ///
-    /// Real-machine verification runs together with the apply chain after
-    /// #52 is wired (the R-05 gate); this function only hands the planned
-    /// command to the system and hands the output back to the plan layer
-    /// for classification.
+    /// The interface name is injection-validated by the plan layer
+    /// (MeshFirewallCommand::set_network_category_private) and resolved to
+    /// an interface GUID by GetIfTable2 inside
+    /// [crate::windows_firewall_com] — there is no command line left.
     pub fn run_mesh_firewall_command(
-        command: &super::MeshFirewallCommand,
+        command: &MeshFirewallCommand,
     ) -> Result<ApplyResult, NetworkError> {
-        let (program, args) = if command.uses_netsh() {
-            ("netsh", command.args())
-        } else {
-            ("powershell", command.args())
+        let result = match command {
+            MeshFirewallCommand::SetNetworkCategoryPrivate { interface } => {
+                set_network_category_private(interface)
+            }
+            MeshFirewallCommand::AddIcmpRule { rule } => add_firewall_rule(&spec_from(rule)),
+            MeshFirewallCommand::DeleteIcmpRule { name } => remove_firewall_rule(name),
         };
-        let output = std::process::Command::new(program)
-            .args(&args)
-            .no_window()
-            .output()
-            .map_err(|error| NetworkError::Io(format!("spawn {program}: {error}")))?;
-        let text = format!(
-            "{}{}",
-            crate::windows_console::decode_output(&output.stdout),
-            crate::windows_console::decode_output(&output.stderr),
-        );
-        if output.status.success() {
-            return Ok(ApplyResult::ok());
+        let subject = match command {
+            MeshFirewallCommand::SetNetworkCategoryPrivate { interface } => interface.as_str(),
+            MeshFirewallCommand::AddIcmpRule { rule } => rule.name.as_str(),
+            MeshFirewallCommand::DeleteIcmpRule { name } => name.as_str(),
+        };
+        if let Err(code) = result {
+            classify_hresult(code, command.operation(), subject)?;
         }
-        classify_netsh_firewall_failure(
-            output.status.code().unwrap_or(-1),
-            &text,
-            command.operation(),
-            match command {
-                super::MeshFirewallCommand::SetNetworkCategoryPrivate { interface } => {
-                    interface.as_str()
-                }
-                super::MeshFirewallCommand::AddIcmpRule { rule } => rule.name.as_str(),
-                super::MeshFirewallCommand::DeleteIcmpRule { name } => name.as_str(),
-            },
-        )?;
         Ok(ApplyResult::ok())
     }
 }
@@ -790,145 +589,36 @@ mod tests {
         assert!(joined.contains("localport=51820"), "{joined}");
     }
 
-    #[test]
-    fn rule_output_mentions_port_matches_only_that_port() {
-        let output = "规则名称: Meshlet-Direct-UDP-In\r\nLocalPort:\t20000\r\nRemotePort:\tany\r\n";
-        assert!(rule_output_mentions_port(output, 20000));
-        assert!(!rule_output_mentions_port(output, 51820));
-        assert!(!rule_output_mentions_port("", 51820));
-        // Lines without a colon / malformed lines are treated as
-        // non-matching, without panicking.
-        assert!(!rule_output_mentions_port("LocalPort garbage", 51820));
-    }
-
-    #[test]
-    fn rule_output_mentions_port_matches_zh_cn_label() {
-        // Audit finding #2: netsh output on a Chinese Windows uses the
-        // zh-CN local-port label, so matching only the English label misses
-        // it and every replay stacks another rule with the same name. The
-        // zh label must hit.
-        let zh = "规则名称: Meshlet-Direct-UDP-In\r\n本地端口:\t51820\r\n";
-        assert!(rule_output_mentions_port(zh, 51820));
-        assert!(!rule_output_mentions_port(zh, 20000));
-        assert_eq!(rule_output_ports(zh), vec![51820]);
-    }
-
-    #[test]
-    fn rule_output_ports_enumerates_all_mentioned_ports() {
-        // Audit finding #3: a fixed rule name can cover several rules
-        // (lingering after a config port change), so the full port set must
-        // be enumerated.
-        let both = "Rule Name: Meshlet-Direct-UDP-In\r\nLocalPort: 20000\r\n\
-                    Rule Name: Meshlet-Direct-UDP-In\r\nLocalPort: 51820\r\n";
-        assert_eq!(rule_output_ports(both), vec![20000, 51820]);
-        assert!(rule_output_mentions_port(both, 51820));
-        assert!(rule_output_mentions_port(both, 20000));
-    }
-
-    #[test]
-    fn icmp_rule_satisfaction_checks_enabled_and_local_ip() {
-        // Audit finding #1: judging presence by name alone gives false
-        // positives after an address change or when the rule is disabled.
-        let addr = "10.240.0.7".parse().unwrap();
-        let satisfied_en = format!(
-            "Rule Name:        Meshlet-ICMPv4-In\r\nEnabled:          Yes\r\nLocalIP:         {addr}\r\n"
-        );
-        assert!(rule_output_has_satisfied_icmp_rule(&satisfied_en, addr));
-
-        // Address change: the rule is present but localip is the old
-        // address -> unsatisfied.
-        let stale_addr = "Rule Name:        Meshlet-ICMPv4-In\r\nEnabled:          Yes\r\nLocalIP:         10.240.0.9\r\n".to_string();
-        assert!(!rule_output_has_satisfied_icmp_rule(&stale_addr, addr));
-
-        // A rule with the same name is disabled (Enabled: No) ->
-        // unsatisfied.
-        let disabled = format!(
-            "Rule Name:        Meshlet-ICMPv4-In\r\nEnabled:          No\r\nLocalIP:         {addr}\r\n"
-        );
-        assert!(!rule_output_has_satisfied_icmp_rule(&disabled, addr));
-
-        // zh-CN fields (enabled: yes / local IP) -> satisfied.
-        let zh = format!(
-            "规则名称:      Meshlet-ICMPv4-In\r\n已启用:        是\r\n本地 IP:        {addr}\r\n"
-        );
-        assert!(rule_output_has_satisfied_icmp_rule(&zh, addr));
-    }
-
-    /// netsh show normalizes localip to `ip/netmask` (evidenced in the real-
-    /// machine windows_firewall_live notes: `LocalIP: 127.0.0.1/255.255.255.255`),
-    /// so a bare string equality comparison would misjudge a satisfied rule
-    /// as Stale and delete+add on every apply, never idempotent.
-    #[test]
-    fn icmp_rule_satisfaction_tolerates_netsh_ip_mask_suffix() {
-        let addr = "127.0.0.1".parse().unwrap();
-        // Real-machine shape: ip/netmask plus wide alignment spaces.
-        let real = "Rule Name:                            Meshlet-ICMPv4-In\r\n\
-                    Enabled:                              Yes\r\n\
-                    LocalIP:                              127.0.0.1/255.255.255.255\r\n";
-        assert!(rule_output_has_satisfied_icmp_rule(real, addr));
-        // The CIDR form is compatible too.
-        let cidr = "Enabled: Yes\r\nLocalIP: 127.0.0.1/32\r\n";
-        assert!(rule_output_has_satisfied_icmp_rule(cidr, addr));
-        // Multiple comma-separated addresses including the target ->
-        // satisfied.
-        let multi =
-            "Enabled: Yes\r\nLocalIP: 10.240.0.9/255.255.255.255,127.0.0.1/255.255.255.255\r\n";
-        assert!(rule_output_has_satisfied_icmp_rule(multi, addr));
-        // Well-formed but a different address -> unsatisfied (a shared
-        // prefix is not enough either).
-        let other = "Enabled: Yes\r\nLocalIP: 127.0.0.2/255.255.255.255\r\n";
-        assert!(!rule_output_has_satisfied_icmp_rule(other, addr));
-    }
-
     #[cfg(target_os = "windows")]
     mod exec_tests {
         use super::super::*;
         use super::rule;
         use crate::{ApplyResult, NetworkError};
 
-        /// Compile-time lock on the exec entry point: the signature only
-        /// accepts a planned command and returns a plan-layer result, so the
-        /// test never launches netsh.
+        /// Compile-time lock on the exec entry points: each only accepts a
+        /// planned command and returns a plan-layer result, so the test
+        /// never reaches the COM store (the exec layer runs in the e2e
+        /// integration tests on the administrator machine).
         #[test]
-        fn exec_entrypoint_takes_planned_command_and_returns_planned_result() {
-            fn assert_signature(
+        fn exec_entrypoints_take_planned_commands_and_return_planned_results() {
+            fn assert_firewall(
                 _run: fn(&FirewallRuleCommand) -> Result<ApplyResult, NetworkError>,
             ) {
             }
-            assert_signature(super::super::exec::run_firewall_command);
+            fn assert_mesh(_run: fn(&MeshFirewallCommand) -> Result<ApplyResult, NetworkError>) {}
+            assert_firewall(super::super::exec::run_firewall_command);
+            assert_mesh(super::super::exec::run_mesh_firewall_command);
         }
 
-        /// exec's delete branch depends on the plan-layer decision: the
-        /// absence text = idempotent success.
+        /// The exec layer's classification stays pinned to the plan-layer
+        /// classifier the signature above returns (privilege HRESULTs →
+        /// InsufficientPrivileges, unknown → fail closed).
         #[test]
-        fn exec_delete_absence_classifier_is_idempotent_success() {
-            assert!(firewall_rule_already_absent(
-                "No rules match the specified criteria."
-            ));
-            assert!(classify_netsh_firewall_failure(
-                1,
-                "No rules match the specified criteria.",
-                FirewallRuleCommand::Delete {
-                    name: "Meshlet WireGuard".into(),
-                }
-                .operation(),
-                FirewallRuleCommand::Delete {
-                    name: "Meshlet WireGuard".into(),
-                }
-                .name()
-            )
-            .is_ok());
-        }
-
-        /// exec hands non-zero exit codes back to the plan layer: a
-        /// privilege-class failure must still land as a privilege error.
-        #[test]
-        fn exec_failure_classification_preserves_privilege_mapping() {
+        fn exec_classification_preserves_privilege_mapping() {
             let command = FirewallRuleCommand::Add { rule: rule() };
             assert!(matches!(
-                classify_netsh_firewall_failure(
-                    1,
-                    "Access is denied.",
+                classify_hresult(
+                    crate::windows_firewall_com::E_ACCESSDENIED,
                     command.operation(),
                     command.name()
                 ),
@@ -1008,10 +698,14 @@ mod tests {
     }
 
     #[test]
-    fn absence_output_is_idempotent_success_for_delete() {
-        assert!(classify_netsh_firewall_failure(
-            1,
-            "No rules match the specified criteria.",
+    fn absent_rule_on_delete_is_idempotent_success() {
+        // The documented `INetFwRules::Item` no-match code — the API twin
+        // of the netsh "no rules match" text this replaced (the exec loop
+        // only reaches the classifier with an absence code from a Remove
+        // that lost a race against a vanished rule; a plainly absent name
+        // returns Ok before any error).
+        assert!(classify_hresult(
+            crate::windows_firewall_com::E_FILE_NOT_FOUND,
             "firewall rule delete",
             "Meshlet WireGuard"
         )
@@ -1019,55 +713,29 @@ mod tests {
     }
 
     #[test]
-    fn absence_output_does_not_succeed_for_add() {
+    fn absence_code_does_not_succeed_for_add() {
         assert!(matches!(
-            classify_netsh_firewall_failure(
-                1,
-                "No rules match the specified criteria.",
+            classify_hresult(
+                crate::windows_firewall_com::E_FILE_NOT_FOUND,
                 "firewall rule add",
                 "Meshlet WireGuard"
             ),
-            Err(NetworkError::ApplyRejected(detail)) if detail.contains("exit 1")
+            Err(NetworkError::ApplyRejected(detail)) if detail.contains("80070002")
         ));
     }
 
-    /// Evidenced on a real zh-CN machine (2026-10-25): the Chinese absence
-    /// message, verbatim, hits the idempotent delete decision.
+    /// Privilege HRESULTs land in the privilege class with the subject
+    /// named — the locale-independent code channel replaces the localized
+    /// elevation wording the netsh classifier matched (both privilege
+    /// spellings map to these two codes).
     #[test]
-    fn localized_absence_output_is_idempotent_success_for_delete() {
-        assert!(firewall_rule_already_absent("没有与指定标准相匹配的规则。"));
-        assert!(classify_netsh_firewall_failure(
-            1,
-            "没有与指定标准相匹配的规则。",
-            "firewall rule delete",
-            "Meshlet WireGuard"
-        )
-        .is_ok());
-    }
-
-    /// Evidenced on a real zh-CN machine: the localized elevation text
-    /// classifies as a privilege error.
-    #[test]
-    fn localized_privilege_output_maps_to_privileges() {
-        assert!(matches!(
-            classify_netsh_firewall_failure(
-                1,
-                "请求的操作需要提升(作为管理员运行)。",
-                "firewall rule add",
-                "Meshlet WireGuard"
-            ),
-            Err(NetworkError::InsufficientPrivileges(_))
-        ));
-    }
-
-    #[test]
-    fn elevation_and_denied_output_map_to_privileges() {
-        for output in [
-            "The requested operation requires elevation.",
-            "Access is denied.",
+    fn privilege_hresult_maps_to_privileges() {
+        for code in [
+            crate::windows_firewall_com::E_ACCESSDENIED,
+            crate::windows_firewall_com::E_ELEVATION_REQUIRED,
         ] {
             assert!(matches!(
-                classify_netsh_firewall_failure(1, output, "firewall rule add", "Meshlet WireGuard"),
+                classify_hresult(code, "firewall rule add", "Meshlet WireGuard"),
                 Err(NetworkError::InsufficientPrivileges(detail))
                     if detail.contains("`Meshlet WireGuard`")
             ));
@@ -1075,16 +743,19 @@ mod tests {
     }
 
     #[test]
-    fn unknown_failure_fails_closed_with_original_text() {
+    fn unknown_hresult_fails_closed_with_the_raw_code() {
+        // E_INVALIDARG: fail closed carrying the operation, the subject and
+        // the raw HRESULT (unknown does not mean success, §8.3).
         assert!(matches!(
-            classify_netsh_firewall_failure(
-                2,
-                "\n  The parameter is incorrect.\n",
+            classify_hresult(
+                crate::windows_firewall_com::E_INVALIDARG,
                 "firewall rule add",
                 "Meshlet WireGuard"
             ),
             Err(NetworkError::ApplyRejected(detail))
-                if detail.contains("exit 2") && detail.contains("The parameter is incorrect.")
+                if detail.contains("firewall rule add")
+                    && detail.contains("`Meshlet WireGuard`")
+                    && detail.contains("80070057")
         ));
     }
 
@@ -1215,46 +886,32 @@ mod tests {
         }
     }
 
+    /// The typed COM spec mirrors the plan rule exactly — the fields the
+    /// `args()` fixtures above pin on the argv channel are the same fields
+    /// `windows_firewall_com::add_firewall_rule` writes through INetFw
+    /// (protocol enum → wire i32, profile list → bitmask, ICMP echo type
+    /// code `8:*`).
     #[test]
-    fn firewall_rule_present_distinguishes_show_output() {
-        // en-US / zh-CN real-machine messages (after CP936 decoding).
-        assert!(firewall_rule_present(
-            "Rule Name:        Meshlet-ICMPv4-In\r\nEnabled:          Yes"
-        ));
-        assert!(firewall_rule_present(
-            "规则名称:      Meshlet-ICMPv4-In\r\n已启用:        是"
-        ));
-        assert!(!firewall_rule_present(
-            "No rules match the specified criteria."
-        ));
-        assert!(!firewall_rule_present("没有与指定标准相匹配的规则。"));
-        assert!(!firewall_rule_present(""));
-    }
+    fn spec_from_maps_the_plan_rule_to_the_com_spec() {
+        let spec = spec_from(&rule());
+        assert_eq!(spec.name, "Meshlet WireGuard");
+        assert!(spec.direction_in);
+        assert!(spec.allow);
+        assert_eq!(spec.protocol, crate::windows_firewall_com::PROTOCOL_UDP);
+        assert_eq!(spec.local_ports, "51820");
+        assert_eq!(spec.remote_ports, "any");
+        // profiles [Public, Domain, Public] → domain|public (deduplicated,
+        // fixed order), the COM twin of `profile=domain,public`.
+        assert_eq!(spec.profiles, 1 | 4);
+        assert_eq!(spec.description.as_str(), "Meshlet managed inbound tunnel");
+        assert_eq!(spec.local_ip, None);
+        assert_eq!(spec.icmp_type_code, None);
 
-    #[test]
-    fn net_category_probe_matches_private_only() {
-        assert!(net_category_is_private("NetworkCategory : Private"));
-        assert!(!net_category_is_private("NetworkCategory : Public"));
-        assert!(!net_category_is_private(
-            "Get-NetConnectionProfile : No matching MSFT_NetConnectionProfile"
-        ));
-    }
-
-    #[test]
-    fn net_category_probe_ignores_name_collisions() {
-        // Audit finding #4: a connection name/alias containing private but
-        // the category is Public -> must judge non-Private.
-        assert!(!net_category_is_private(
-            "Name       : Private LAN\nNetworkCategory : Public"
-        ));
-        assert!(net_category_is_private(
-            "Name       : Private LAN\nNetworkCategory : Private"
-        ));
-        // Bare-value output when the probe command takes only
-        // `.NetworkCategory`.
-        assert!(net_category_is_private("Private"));
-        assert!(!net_category_is_private("Public"));
-        assert!(!net_category_is_private("DomainAuthenticated"));
-        assert!(!net_category_is_private(""));
+        let icmp = spec_from(&mesh_icmp_rule(DEVICE_ADDR));
+        assert_eq!(icmp.protocol, crate::windows_firewall_com::PROTOCOL_ICMPV4);
+        assert_eq!(icmp.profiles, 1 | 2 | 4); // profile=any
+        assert_eq!(icmp.local_ip, Some(DEVICE_ADDR));
+        assert_eq!(icmp.icmp_type_code, Some((8, "any".to_string())));
+        assert_eq!(icmp.local_ports, "any");
     }
 }

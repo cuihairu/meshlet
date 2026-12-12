@@ -1,5 +1,8 @@
 use super::backend::WindowsNetworkBackend;
-use crate::windows_console::NoWindowCommand;
+use crate::windows_firewall_com::{
+    firewall_rule_ports_allow, firewall_rule_satisfied, firewall_rule_state,
+    network_category_is_private,
+};
 use crate::NetworkError;
 
 impl WindowsNetworkBackend {
@@ -72,100 +75,65 @@ impl WindowsNetworkBackend {
         Ok(())
     }
 
-    /// `(Get-NetConnectionProfile -InterfaceAlias <if>).NetworkCategory` probe:
-    /// exit 0 with a Private value → already satisfied; interface not found /
-    /// command failure → not satisfied (prefer setting it over missing it —
-    /// the category set is naturally idempotent). Only the category value is
-    /// read, never searching for `private` anywhere in the whole output —
-    /// otherwise a Public profile whose connection name contains that word
-    /// would be misjudged (review finding #4). `interface` is the OS-layer
-    /// alias the caller has already resolved (see
+    /// Whether the network profile the interface is connected to is already
+    /// Private — since batch ④ read in-process through the Network List
+    /// Manager COM API (`network_category_is_private`), the twin of the old
+    /// `Get-NetConnectionProfile -InterfaceAlias …` spawn. Only this one
+    /// interface's network category is read, never a substring scan over a
+    /// whole console dump — otherwise a Public profile whose connection name
+    /// contains "private" would be misjudged (review finding #4). Interface
+    /// not resolvable / COM failure → not satisfied (prefer setting it over
+    /// missing it — the category set is naturally idempotent). `interface` is
+    /// the OS-layer alias the caller has already resolved (see
     /// [Self::effective_interface_alias]).
     pub(super) fn probe_net_category_is_private(&self, interface: &str) -> bool {
-        let Ok(output) = std::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                &format!(
-                    "(Get-NetConnectionProfile -InterfaceAlias '{}').NetworkCategory",
-                    interface
-                ),
-            ])
-            .no_window()
-            .output()
-        else {
-            return false;
-        };
-        if !output.status.success() {
-            return false;
-        }
-        crate::windows_firewall::net_category_is_private(&String::from_utf8_lossy(&output.stdout))
+        network_category_is_private(interface).unwrap_or(false)
     }
 
-    /// Presence state of
-    /// `netsh advfirewall firewall show rule name=Meshlet-ICMPv4-In`.
+    /// Presence state of the managed `Meshlet-ICMPv4-In` rule, read through
+    /// the `INetFwRules` store since batch ④ (no child process, no code-page
+    /// decode of `netsh show` text).
     ///
     /// Judging presence by name alone misreports satisfied after an address
     /// change or after a same-named rule gets disabled (review finding #1):
-    /// each block must be checked for "enabled and localip matching the current
-    /// device address". netsh output is encoded in the active code page, so this
-    /// uses the GBK fallback decode.
+    /// satisfied requires the rule to be **enabled** with the current device
+    /// address among its local addresses (`firewall_rule_satisfied`), not just
+    /// for the name to exist — otherwise an address change or a disabled
+    /// same-named rule reports Satisfied when it is only Stale.
     pub(super) fn probe_icmp_rule_state(
         &self,
         device_addr: std::net::Ipv4Addr,
     ) -> crate::windows_firewall::IcmpRuleState {
-        let Ok(output) = std::process::Command::new("netsh")
-            .args([
-                "advfirewall",
-                "firewall",
-                "show",
-                "rule",
-                "name=Meshlet-ICMPv4-In",
-            ])
-            .no_window()
-            .output()
-        else {
-            return crate::windows_firewall::IcmpRuleState::Absent;
-        };
-        if !output.status.success() {
-            return crate::windows_firewall::IcmpRuleState::Absent;
-        }
-        let text = format!(
-            "{}{}",
-            crate::windows_console::decode_output(&output.stdout),
-            crate::windows_console::decode_output(&output.stderr),
-        );
-        if !crate::windows_firewall::firewall_rule_present(&text) {
-            return crate::windows_firewall::IcmpRuleState::Absent;
-        }
-        if crate::windows_firewall::rule_output_has_satisfied_icmp_rule(&text, device_addr) {
+        let name = crate::windows_firewall::mesh_icmp_rule(device_addr).name;
+        if firewall_rule_satisfied(&name, device_addr) {
             crate::windows_firewall::IcmpRuleState::Satisfied
-        } else {
+        } else if firewall_rule_state(&name).exists {
             crate::windows_firewall::IcmpRuleState::Stale
+        } else {
+            crate::windows_firewall::IcmpRuleState::Absent
         }
     }
 
     /// Inbound allowance for the direct-connect UDP port (batch ④ Windows
     /// wiring): the `Meshlet-Direct-UDP-In` rule (protocol=udp /
     /// localport=<port> / profile=any). Present with a matching port → skip;
-    /// present but the port has changed (review finding #3) → first
-    /// `delete name=<rule>` to clear all old-port rules of the same name, then
-    /// add — netsh stacking duplicate entries on repeated same-name adds means
-    /// adding without clearing would allow both the old and the new port after
-    /// port drift.
+    /// present but the port has changed (review finding #3) → first delete the
+    /// same-named rule to clear every old-port variant, then add — stacking
+    /// same-name adds without clearing would allow both the old and the new
+    /// port after port drift. Both the presence and the port cross-check read
+    /// the `INetFwRules` store in-process (`firewall_rule_state` /
+    /// `firewall_rule_ports_allow`), replacing the netsh `show` text probe.
     pub(super) fn ensure_direct_udp_firewall_sync(&self, port: u16) -> Result<(), NetworkError> {
-        let output = self.direct_udp_rule_output();
-        if crate::windows_firewall::firewall_rule_present(&output) {
-            if crate::windows_firewall::rule_output_mentions_port(&output, port) {
+        let name = crate::windows_firewall::DIRECT_UDP_RULE_NAME;
+        if firewall_rule_state(name).exists {
+            if firewall_rule_ports_allow(name, std::slice::from_ref(&port)) {
                 return Ok(());
             }
             // Port drift: clear the same-named rule (delete by name removes all
             // same-named entries, idempotent), then fall through to the add
             // below to rebuild the rule for the current port.
-            let cleanup = crate::windows_firewall::FirewallRuleCommand::Delete {
-                name: crate::windows_firewall::DIRECT_UDP_RULE_NAME.into(),
-            };
+            let cleanup =
+                crate::windows_firewall::FirewallRuleCommand::Delete { name: name.into() };
             let result = crate::windows_firewall::exec::run_firewall_command(&cleanup)?;
             if !result.applied {
                 return Err(NetworkError::ApplyRejected(format!(
@@ -185,30 +153,5 @@ impl WindowsNetworkBackend {
             "direct UDP firewall rule not applied: {}",
             result.error.as_deref().unwrap_or("unknown")
         )))
-    }
-
-    /// Output of
-    /// `netsh advfirewall firewall show rule name=Meshlet-Direct-UDP-In`
-    /// (GBK fallback decode; command failure / spawn failure → empty text,
-    /// treated as absent).
-    fn direct_udp_rule_output(&self) -> String {
-        std::process::Command::new("netsh")
-            .args([
-                "advfirewall",
-                "firewall",
-                "show",
-                "rule",
-                &format!("name={}", crate::windows_firewall::DIRECT_UDP_RULE_NAME),
-            ])
-            .no_window()
-            .output()
-            .map(|out| {
-                format!(
-                    "{}{}",
-                    crate::windows_console::decode_output(&out.stdout),
-                    crate::windows_console::decode_output(&out.stderr),
-                )
-            })
-            .unwrap_or_default()
     }
 }

@@ -1027,6 +1027,31 @@ pub mod exec {
         found.filter(|alias| !alias.is_empty())
     }
 
+    /// The interface GUID of the interface whose **alias** equals
+    /// `interface` (case-insensitive, the same lookup as [luid_of_alias]) —
+    /// the reverse of [alias_of_guid]. NLM identifies connections by the
+    /// adapter GUID `GetIfTable2` reports, so the COM network-category face
+    /// ([crate::windows_firewall_com]) resolves the managed interface name
+    /// through this function. `None` = the alias does not exist (a failed
+    /// resolve the caller reports instead of fabricating a reading).
+    pub fn alias_guid(interface: &str) -> Option<windows_sys::core::GUID> {
+        let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        if unsafe { GetIfTable2(&mut table) } != ERROR_SUCCESS {
+            return None;
+        }
+        let found = (0..unsafe { (*table).NumEntries }).find_map(|i| {
+            // SAFETY: `table` is a valid GetIfTable2 allocation with
+            // NumEntries rows; i < NumEntries by the range.
+            let row: *const MIB_IF_ROW2 = unsafe { (*table).Table.as_ptr().add(i as usize) };
+            let alias = from_utf16_z(unsafe { &(*row).Alias });
+            alias
+                .eq_ignore_ascii_case(interface)
+                .then(|| unsafe { (*row).InterfaceGuid })
+        });
+        unsafe { FreeMibTable(table.cast::<c_void>()) };
+        found
+    }
+
     /// The alias of an interface by index.
     fn alias_of_index(index: u32) -> Option<String> {
         let luid = luid_of_index(index).ok()?;

@@ -1,8 +1,9 @@
 //! Real-machine integration tests for the Windows uninstall chain (evidence for ADR-008 TODO #52):
 //! the full loop on a real machine (service operations through the `windows-service` library — no
-//! `sc.exe` subprocess since 2026-12-11 batch ①; netsh for the rule) -- service create -> stop (1062
+//! `sc.exe` subprocess since 2026-12-11 batch ①; firewall rules through the `INetFwPolicy2` COM
+//! store since batch ④) -- service create -> stop (1062
 //! idempotent when never started) -> delete -> re-delete (1060 idempotent) -- and firewall add ->
-//! delete -> re-delete (idempotent on localized "not found" wording), closing with a re-entry into an
+//! delete -> re-delete (idempotent on the `E_FILE_NOT_FOUND` HRESULT), closing with a re-entry into an
 //! empty-state CleanupPlan to verify that "cleaning down to an empty state does not count as a
 //! failure" (§10.3).
 //!
@@ -109,12 +110,12 @@ fn uninstall_chain_is_reentrant_from_partial_states() {
         .expect("re-delete of absent service must be idempotent success");
     assert!(result.applied);
 
-    // 5) Firewall add -> delete -> re-delete: the localized "missing" wording, once decoded by
-    //    windows_console, hits the idempotence verdict.
+    // 5) Firewall add -> delete -> re-delete: an absent rule reports `E_FILE_NOT_FOUND` from
+    //    `INetFwRules::Item`, which hits the idempotence verdict.
     let result = run_firewall_command(&FirewallRuleCommand::Add { rule: probe_rule() })
-        .expect("netsh add probe rule");
+        .expect("add probe rule");
     assert!(result.applied);
-    let result = run_firewall_command(&delete_probe_rule()).expect("netsh delete probe rule");
+    let result = run_firewall_command(&delete_probe_rule()).expect("delete probe rule");
     assert!(result.applied);
     let result = run_firewall_command(&delete_probe_rule())
         .expect("re-delete of absent rule must be idempotent success");

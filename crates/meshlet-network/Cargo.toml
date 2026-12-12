@@ -61,6 +61,17 @@ windows-sys = { workspace = true, features = [
 # in-process API instead of spawning `sc.exe`: no child process, no active
 # code-page output decoding, no localized-text classification on the exec path.
 windows-service = { workspace = true }
+# The batch-4 firewall faces are COM: INetFwPolicy2 (firewall rules) and
+# the Network List Manager (network category) have no bindings in
+# windows-sys, so they come from the `windows` crate — see
+# src/windows_firewall_com.rs (both faces live in that one module).
+windows = { workspace = true, features = [
+    "Win32_NetworkManagement_WindowsFirewall",
+    "Win32_Networking_NetworkListManager",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+] }
 wireguard-nt = "0.5.0"
 # wireguard-nt's SetInterface.allowed_ips/address assembly uses the ipnet types;
 # pinned to the same 2.12 line that wireguard-nt 0.5.0 resolves, so no second version is pulled in.
