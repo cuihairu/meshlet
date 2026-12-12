@@ -1,5 +1,4 @@
 use super::backend::WindowsNetworkBackend;
-use super::parsing::parse_ping_rtt_ms_windows;
 use crate::windows_console::NoWindowCommand;
 use crate::{NetworkDiagnostics, NetworkError, WgPeerDiagnostic};
 use meshlet_netdriver::{
@@ -178,17 +177,13 @@ impl WindowsNetworkBackend {
             .collect())
     }
 
-    /// Measure the direct path RTT (milliseconds) with `ping -n 1`. Windows
-    /// prints `Reply from 10.0.0.2: bytes=32 time=12ms TTL=64` (Chinese output
-    /// uses the localized `time=` label; both the `time` form and the localized
-    /// label are matched); failure → `None`.
+    /// Measure the direct path RTT (milliseconds) with one in-process ICMP
+    /// echo (batch 4; was `ping -n 1 -w 2000`, whose localized reply text
+    /// had to be parsed). No reply → `None`.
     pub fn ping_rtt_ms(&self, target: Ipv4Addr) -> Option<u128> {
-        let out = std::process::Command::new("ping")
-            .args(["-n", "1", "-w", "2000", &target.to_string()])
-            .no_window()
-            .output()
-            .ok()?;
-        parse_ping_rtt_ms_windows(&crate::windows_console::decode_output(&out.stdout))
+        crate::windows_icmp::echo(target, 2000)?
+            .rtt()
+            .map(u128::from)
     }
 }
 

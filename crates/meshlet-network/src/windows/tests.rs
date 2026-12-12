@@ -1,8 +1,7 @@
 use super::backend::WindowsNetworkBackend;
 use super::parsing::{
     is_windows_lan_interface, mask_to_prefix, parse_ip_enable_router, parse_lan_ip_json,
-    parse_netsh_interface_ipv4_address, parse_ping_rtt_ms_windows,
-    parse_route_print_default_routes,
+    parse_netsh_interface_ipv4_address, parse_route_print_default_routes,
 };
 use std::net::Ipv4Addr;
 
@@ -55,19 +54,6 @@ fn windows_lan_interface_filter_keeps_lan_drops_virtual_and_foreign_overlay() {
     // Physical LAN → kept (candidate criterion matches Linux).
     assert!(is_windows_lan_interface("WLAN 7", "wg-meshlet"));
     assert!(is_windows_lan_interface("以太网 2", "wg-meshlet"));
-}
-
-#[test]
-fn parse_ping_rtt_windows_supports_english_and_chinese() {
-    assert_eq!(
-        parse_ping_rtt_ms_windows("Reply from 10.0.0.2: bytes=32 time=12ms TTL=64"),
-        Some(12)
-    );
-    assert_eq!(
-        parse_ping_rtt_ms_windows("来自 10.0.0.2 的回复: 字节=32 时间=1ms TTL=64"),
-        Some(1)
-    );
-    assert_eq!(parse_ping_rtt_ms_windows("Request timed out."), None);
 }
 
 /// netsh interface address parsing (BUG② reading side): both en/zh labels hit

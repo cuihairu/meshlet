@@ -555,16 +555,15 @@ impl super::backend::WindowsNetworkBackend {
         parse_interface_ipv4_json(value)
     }
 
-    /// One interface-pinned probe (`ping -S <interface-ip> <gateway>`);
+    /// One interface-pinned probe (`ping -S <interface-ip> <gateway>`,
+    /// batch 4 in process through `IcmpSendEcho2Ex`'s `sourceaddress`);
     /// `None` = no reply (or no source address to pin).
     pub fn probe_outlet_sync(&self, gateway: Ipv4Addr, interface: &str) -> Option<u128> {
         let source = self.interface_ipv4_sync(interface)?;
-        let out = Command::new("ping")
-            .args(["-S", &source, "-n", "1", "-w", "1000", &gateway.to_string()])
-            .no_window()
-            .output()
-            .ok()?;
-        crate::windows_probe::parse_ping_rtt_ms(&crate::windows_console::decode_output(&out.stdout))
+        let source: Ipv4Addr = source.parse().ok()?;
+        crate::windows_icmp::echo_from(source, gateway, 1000)?
+            .rtt()
+            .map(u128::from)
     }
 }
 

@@ -61,6 +61,8 @@ pub mod windows_cleanup;
 pub mod windows_console;
 pub mod windows_elevation;
 pub mod windows_firewall;
+#[cfg(windows)]
+pub mod windows_icmp;
 pub mod windows_privilege;
 pub mod windows_probe;
 pub mod windows_routes;

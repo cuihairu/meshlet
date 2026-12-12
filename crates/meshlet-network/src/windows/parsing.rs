@@ -57,27 +57,6 @@ pub(super) fn mask_to_prefix(mask: &str) -> u8 {
     octets.iter().map(|b| b.count_ones() as u8).sum()
 }
 
-/// Parse the first RTT (milliseconds) from Windows `ping` output, supporting
-/// both the English `time=1ms` and the Chinese `time=<ms>` (localized label)
-/// forms; returns `None` when there is no reading.
-pub(super) fn parse_ping_rtt_ms_windows(text: &str) -> Option<u128> {
-    let marker = if text.contains("time") {
-        "time"
-    } else if text.contains("时间") {
-        "时间"
-    } else {
-        return None;
-    };
-    let start = text.find(marker)?;
-    let rest = &text[start + marker.len()..];
-    let start = rest.find(|c: char| c.is_ascii_digit())?;
-    let rest = &rest[start..];
-    let end = rest
-        .find(|c: char| !c.is_ascii_digit() && c != '.')
-        .unwrap_or(rest.len());
-    rest[..end].parse::<f64>().ok().map(|v| v.round() as u128)
-}
-
 /// Parse the IPv4 default routes out of `route print` output.
 ///
 /// The IPv4 table prints one row per route:

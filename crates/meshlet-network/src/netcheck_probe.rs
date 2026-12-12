@@ -54,9 +54,25 @@ pub fn probe_connectivity(diag: &NetworkDiagnostics) -> ProbeOutcomes {
     }
 }
 
-/// One ICMP echo, `Some(true)` = at least one reply within the timeout (the
-/// platform ping's exit code), `Some(false)` = timed out / unreachable,
-/// `None` = the probe could not run (no ping binary / spawn failure).
+/// One ICMP echo, `Some(true)` = a reply arrived within the timeout,
+/// `Some(false)` = timed out / unreachable, `None` = the probe could not run
+/// (no ping binary / spawn failure / no IPv4 stack).
+#[cfg(target_os = "windows")]
+pub fn ping_host(target: &str) -> Option<bool> {
+    // Windows runs the echo in process (batch 4): resolve the target the way
+    // ping.exe would (an IP literal parses directly, a name goes through the
+    // system resolver), then one `IcmpSendEcho` with the platform timeout.
+    let addr: std::net::IpAddr = match target.parse() {
+        Ok(addr) => addr,
+        Err(_) => (target, 0u16).to_socket_addrs().ok()?.next()?.ip(),
+    };
+    let std::net::IpAddr::V4(target) = addr else {
+        return None;
+    };
+    Some(crate::windows_icmp::echo(target, PING_TIMEOUT_MS)?.is_reply())
+}
+
+#[cfg(not(target_os = "windows"))]
 pub fn ping_host(target: &str) -> Option<bool> {
     let mut command = ping_command(target)?;
     crate::windows_console::NoWindowCommand::no_window(&mut command);
@@ -64,19 +80,12 @@ pub fn ping_host(target: &str) -> Option<bool> {
     Some(output.status.success())
 }
 
-/// The platform ping invocation. Windows: `ping -n 1 -w <ms> <target>`
-/// (exit 0 = reply, 1 = loss). Linux: `ping -c 1 -W <s> <target>`.
+/// The platform ping invocation. Linux: `ping -c 1 -W <s> <target>`.
 /// macOS: `ping -c 1 -W <ms> <target>` (its `-W` is milliseconds, unlike
-/// Linux). Unknown platforms return `None` (not probed, honestly).
+/// Linux). Windows uses the in-process echo above; unknown platforms return
+/// `None` (not probed, honestly).
+#[cfg(not(target_os = "windows"))]
 fn ping_command(target: &str) -> Option<std::process::Command> {
-    #[cfg(target_os = "windows")]
-    {
-        let mut command = std::process::Command::new("ping");
-        command
-            .args(["-n", "1", "-w", &PING_TIMEOUT_MS.to_string()])
-            .arg(target);
-        Some(command)
-    }
     #[cfg(target_os = "linux")]
     {
         let mut command = std::process::Command::new("ping");
@@ -91,7 +100,7 @@ fn ping_command(target: &str) -> Option<std::process::Command> {
             .arg(target);
         Some(command)
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = target;
         None

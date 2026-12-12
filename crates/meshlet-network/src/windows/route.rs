@@ -1,5 +1,4 @@
 use super::backend::WindowsNetworkBackend;
-use crate::windows_console::NoWindowCommand;
 use crate::{ApplyResult, NetworkError, RouteConfig};
 
 impl WindowsNetworkBackend {
@@ -10,20 +9,16 @@ impl WindowsNetworkBackend {
         Ok(ApplyResult::ok())
     }
 
+    /// Path-MTU probe (`ping -f -l <payload> <target>`, batch 4 in process):
+    /// one Don't-Fragment echo of `payload` bytes — a reply means the payload
+    /// fits the path, anything else means it does not (the DF bit is what
+    /// `IcmpSendEcho` carries through `IP_OPTION_INFORMATION.Flags`).
     pub fn mtu_probe_sync(&self, target: std::net::Ipv4Addr, payload: u32) -> bool {
-        std::process::Command::new("ping")
-            .args([
-                "-n",
-                "1",
-                "-f",
-                "-l",
-                &payload.to_string(),
-                &target.to_string(),
-            ])
-            .no_window()
-            .output()
-            .map(|out| out.status.success())
-            .unwrap_or(false)
+        let Ok(payload) = usize::try_from(payload) else {
+            return false;
+        };
+        crate::windows_icmp::echo_sized(target, payload, true, 1000)
+            .is_some_and(|echo| echo.is_reply())
     }
 
     /// Windows has no underlay-MTU reading implementation yet: `None` means
