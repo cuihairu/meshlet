@@ -711,7 +711,7 @@ mod exec {
     /// map to InsufficientPrivileges and the rest to Io — so the agent
     /// side can read out directly whether to elevate or to fix the
     /// environment.
-    fn nt_map_err(op: &str, err: wireguard_nt::Error) -> NetworkError {
+    pub fn nt_map_err(op: &str, err: wireguard_nt::Error) -> NetworkError {
         let denied = match &err {
             wireguard_nt::Error::Driver(e) | wireguard_nt::Error::Windows(_, e) => {
                 e.kind() == std::io::ErrorKind::PermissionDenied
@@ -1082,7 +1082,7 @@ mod exec {
 }
 
 #[cfg(windows)]
-pub use exec::{nt_dll_path, NtRuntime};
+pub use exec::{nt_dll_path, nt_map_err, NtRuntime};
 
 #[cfg(test)]
 mod tests {

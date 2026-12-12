@@ -7562,8 +7562,6 @@ dependencies = [
 [[package]]
 name = "wireguard-nt"
 version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22b4dbcc6c93786cf22e420ef96e8976bfb92a455070282302b74de5848191f4"
 dependencies = [
  "bitflags 2.13.2",
  "getrandom 0.2.17",

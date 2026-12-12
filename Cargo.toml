@@ -83,5 +83,15 @@ meshlet-planner = { path = "crates/meshlet-planner" }
 meshlet-publish = { path = "crates/meshlet-publish" }
 meshlet-agent = { path = "apps/agent" }
 
+# wireguard-nt 0.5.0 vendored with an additive incremental peer API
+# (`Adapter::set_peer` / `remove_peer` / `set_peer_endpoint`): the upstream
+# `set_config` always sets REPLACE_PEERS, which the driver implements as
+# PeerRemoveAll — every peer's rx/tx counters and last-handshake are destroyed
+# on each write. The three helpers send one peer with interface Flags = 0
+# instead, so runtime state survives (see vendor/wireguard-nt/MESHLET-README.md
+# for the exact delta; upstream is untouched otherwise).
+[patch.crates-io]
+wireguard-nt = { path = "vendor/wireguard-nt" }
+
 [profile.release]
 lto = "thin"
