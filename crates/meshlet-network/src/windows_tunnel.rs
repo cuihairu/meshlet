@@ -942,6 +942,11 @@ mod tests {
     /// platforms. Only `ERROR_ACCESS_DENIED` counts; anything else must be
     /// reported as-is instead of triggering the privilege-raising repair
     /// path.
+    ///
+    /// Windows-only: it classifies through the exec layer, which only
+    /// exists on that target — off Windows the `exec` module is compiled
+    /// out, so the assertion set cannot even name it (E0433).
+    #[cfg(target_os = "windows")]
     #[test]
     fn only_access_denied_counts_as_a_locked_dacl() {
         fn error(code: u32) -> NetworkError {
