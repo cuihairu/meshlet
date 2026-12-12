@@ -36,9 +36,11 @@ impl ServiceControl for SystemController {
         // above is the real guarantee that the executable is unlocked.
         #[cfg(windows)]
         {
-            if let Err(error) = run_service(&meshlet_network::windows_service::ServiceCommand::Stop {
-                name: name.to_string(),
-            }) {
+            if let Err(error) =
+                run_service(&meshlet_network::windows_service::ServiceCommand::Stop {
+                    name: name.to_string(),
+                })
+            {
                 eprintln!(
                     "meshlet updater: stop service {name} skipped ({error}); agent already exited"
                 );

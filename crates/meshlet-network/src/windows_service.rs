@@ -432,7 +432,9 @@ pub mod exec {
     pub fn service_state_code(name: &str) -> Option<u32> {
         let manager =
             ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).ok()?;
-        let service = manager.open_service(name, ServiceAccess::QUERY_STATUS).ok()?;
+        let service = manager
+            .open_service(name, ServiceAccess::QUERY_STATUS)
+            .ok()?;
         let status = service.query_status().ok()?;
         Some(status.current_state as u32)
     }
@@ -449,8 +451,9 @@ pub mod exec {
         use std::ptr;
         use windows_sys::Win32::Foundation::{GetLastError, ERROR_MORE_DATA, ERROR_SUCCESS};
         use windows_sys::Win32::System::Services::{
-            CloseServiceHandle, EnumServicesStatusExW, OpenSCManagerW, ENUM_SERVICE_STATUS_PROCESSW,
-            SC_ENUM_PROCESS_INFO, SC_MANAGER_CONNECT, SERVICE_ACTIVE, SERVICE_WIN32,
+            CloseServiceHandle, EnumServicesStatusExW, OpenSCManagerW,
+            ENUM_SERVICE_STATUS_PROCESSW, SC_ENUM_PROCESS_INFO, SC_MANAGER_CONNECT, SERVICE_ACTIVE,
+            SERVICE_WIN32,
         };
 
         // SAFETY: null pointers are the documented "machine-local database"
@@ -483,7 +486,11 @@ pub mod exec {
                     &mut resume,
                     ptr::null(),
                 );
-                let error = if ok == 0 { GetLastError() } else { ERROR_SUCCESS };
+                let error = if ok == 0 {
+                    GetLastError()
+                } else {
+                    ERROR_SUCCESS
+                };
                 let entries = buffer.as_ptr() as *const ENUM_SERVICE_STATUS_PROCESSW;
                 for index in 0..returned as usize {
                     let name_ptr = (*entries.add(index)).lpServiceName;
