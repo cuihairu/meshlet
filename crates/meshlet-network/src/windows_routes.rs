@@ -998,10 +998,33 @@ pub mod exec {
 
     /// A NUL-padded fixed-size UTF-16 buffer (the `MIB_IF_ROW2` name fields)
     /// as a `String` — the NULs are padding, not content.
-    fn from_utf16_z<const N: usize>(buffer: &[u16; N]) -> String {
+    pub fn from_utf16_z<const N: usize>(buffer: &[u16; N]) -> String {
         String::from_utf16_lossy(buffer)
             .trim_end_matches('\0')
             .to_string()
+    }
+
+    /// The alias of an interface by its GUID (the WLAN API identifies
+    /// interfaces by GUID, `GetIfTable2` carries both). `None` when the GUID
+    /// is unknown or the alias is empty.
+    pub fn alias_of_guid(guid: &windows_sys::core::GUID) -> Option<String> {
+        let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        if unsafe { GetIfTable2(&mut table) } != ERROR_SUCCESS {
+            return None;
+        }
+        let found = (0..unsafe { (*table).NumEntries }).find_map(|i| {
+            // SAFETY: `table` is a valid GetIfTable2 allocation with
+            // NumEntries rows; i < NumEntries by the range.
+            let row: *const MIB_IF_ROW2 = unsafe { (*table).Table.as_ptr().add(i as usize) };
+            let row_guid = unsafe { (*row).InterfaceGuid };
+            let matches = row_guid.data1 == guid.data1
+                && row_guid.data2 == guid.data2
+                && row_guid.data3 == guid.data3
+                && row_guid.data4 == guid.data4;
+            matches.then(|| from_utf16_z(unsafe { &(*row).Alias }))
+        });
+        unsafe { FreeMibTable(table.cast::<c_void>()) };
+        found.filter(|alias| !alias.is_empty())
     }
 
     /// The alias of an interface by index.

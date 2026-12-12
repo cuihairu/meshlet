@@ -69,6 +69,8 @@ pub mod windows_routes;
 pub mod windows_service;
 pub mod windows_tunnel;
 pub mod windows_wireguard_nt;
+#[cfg(windows)]
+pub mod windows_wlan;
 
 #[cfg(target_os = "windows")]
 pub mod windows;

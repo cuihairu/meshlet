@@ -1,9 +1,6 @@
 use super::backend::WindowsNetworkBackend;
-use crate::windows_console::NoWindowCommand;
 use crate::{NetworkDiagnostics, NetworkError, WgPeerDiagnostic};
-use meshlet_netdriver::{
-    classify_media, detect_tunnels, parse_wifi_interfaces, InterfaceMedia, LinkDiagnostics,
-};
+use meshlet_netdriver::{classify_media, detect_tunnels, InterfaceMedia, LinkDiagnostics};
 use std::net::Ipv4Addr;
 
 impl WindowsNetworkBackend {
@@ -96,14 +93,10 @@ impl WindowsNetworkBackend {
             })
             .collect();
 
-        // Wi-Fi readings: zh-CN and en-US both handled by the pure parser.
-        let wifi_text = std::process::Command::new("netsh")
-            .args(["wlan", "show", "interfaces"])
-            .no_window()
-            .output()
-            .map(|out| crate::windows_console::decode_output(&out.stdout))
-            .unwrap_or_default();
-        let wifi = parse_wifi_interfaces(&wifi_text);
+        // Wi-Fi readings: one `WlanQueryInterface` per interface (batch 4:
+        // was `netsh wlan show interfaces` text through the zh/en pure
+        // parser, which stays in meshlet-netdriver for its fixtures).
+        let wifi = crate::windows_wlan::wifi_links();
 
         // Error/discard counters are no longer collected. Their only sources
         // were PowerShell `Get-NetAdapterStatistics` and CIM, and pulling either
