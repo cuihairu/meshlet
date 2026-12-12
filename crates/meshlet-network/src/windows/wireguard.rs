@@ -4,8 +4,9 @@ use crate::windows_console::NoWindowCommand;
 use crate::windows_tunnel::exec::run_wireguard_command;
 use crate::windows_wireguard_nt::{nt_adapter_handle, nt_adapter_name};
 use crate::{NetworkError, PeerObserved};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use meshlet_domain::Ipv4Cidr;
-use std::path::PathBuf;
 
 impl WindowsNetworkBackend {
     /// Tunnel service install (reconfiguration correctness, BUG fix): existing →
@@ -69,33 +70,95 @@ impl WindowsNetworkBackend {
         )))
     }
 
-    pub(super) fn read_tunnel_peers(&self, tunnel_name: &str) -> Vec<PeerObserved> {
-        // Drift probe: read back the peers actually in effect from
-        // `wg.exe show <name> dump`. Always return empty when it cannot be read
-        // (wg.exe missing / tunnel not running / malformed output) — the caller
-        // treats absence as "does not match expectations" and prefers reinstalling
-        // to converge; never pretend to be consistent just because a reading is
-        // missing.
-        match self.read_tunnel_dump(tunnel_name) {
-            Some(text) => crate::windows_tunnel::parse_wg_dump_peers(&text),
-            None => Vec::new(),
+    /// A session for reading/writing the managed tunnel through wireguard-nt
+    /// (no `wg.exe`, no child process): the dll is loaded through the shared
+    /// candidate order ([crate::windows_wireguard_nt::nt_dll_path]) and the
+    /// existing adapter is opened by name — **open only**, never create
+    /// (a missing adapter is an error, never a silently fabricated tunnel).
+    ///
+    /// Adapter name resolution, both models:
+    /// - the **service model** adapter carries `DEVPKEY_WireGuard_Name =
+    ///   wg-meshlet` (the tunnel name, real-machine evidence 2026-12-12), so
+    ///   `Adapter::open(name = self.interface)` matches directly;
+    /// - the **nt model** adapter is named `wg-mlt-<handle>`
+    ///   ([nt_adapter_name]).
+    ///
+    /// Opening requires an administrator token (the driver's device
+    /// installation mutex is private to LocalSystem/Administrators) — the
+    /// agent service qualifies; a non-elevated caller gets
+    /// `InsufficientPrivileges` through [crate::windows_wireguard_nt::nt_map_err].
+    pub(super) fn nt_session(&self) -> Result<wireguard_nt::Adapter, NetworkError> {
+        if self.nt.is_some() {
+            let adapter_name = nt_adapter_name(&nt_adapter_handle(&self.interface))?;
+            return self.open_nt_adapter(&adapter_name);
         }
+        self.open_nt_adapter(&self.interface)
     }
 
-    /// Raw text of `wg.exe show <name> dump` (interface line + peer lines; decoding
-    /// uses the [windows_console] active code page fallback). Unreadable → None.
-    pub(super) fn read_tunnel_dump(&self, tunnel_name: &str) -> Option<String> {
-        let exe = self.find_wg_exe()?;
-        let out = std::process::Command::new(&exe)
-            .args(["show", tunnel_name, "dump"])
-            .no_window()
-            .output()
-            .ok()?;
-        Some(format!(
-            "{}{}",
-            crate::windows_console::decode_output(&out.stdout),
-            crate::windows_console::decode_output(&out.stderr),
-        ))
+    /// `load_from_path` + `Adapter::open` for one adapter name (the dll
+    /// resolution failure carries the full candidate list; see
+    /// [crate::windows_wireguard_nt::nt_dll_path]).
+    fn open_nt_adapter(&self, adapter_name: &str) -> Result<wireguard_nt::Adapter, NetworkError> {
+        let dll_path = crate::windows_wireguard_nt::nt_dll_path().ok_or_else(|| {
+            let env_value = std::env::var(crate::windows_wireguard_nt::NT_DLL_ENV).ok();
+            let exe_dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+            let searched = crate::windows_wireguard_nt::nt_dll_candidates(
+                env_value.as_deref(),
+                exe_dir.as_deref(),
+            )
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("; ");
+            NetworkError::Io(format!(
+                "wireguard.dll not found (ship it beside the agent exe or set \
+                 {}); searched: {searched}",
+                crate::windows_wireguard_nt::NT_DLL_ENV
+            ))
+        })?;
+        // SAFETY: the path comes from the fixed candidate order or a
+        // controlled environment variable (the dll shipping discipline in
+        // [crate::windows_wireguard_nt]), loaded the same way as NtRuntime.
+        let wireguard = unsafe { wireguard_nt::load_from_path(&dll_path) }
+            .map_err(|error| NetworkError::Io(format!("load wireguard.dll: {error}")))?;
+        wireguard_nt::Adapter::open(&wireguard, adapter_name)
+            .map_err(|error| crate::windows_wireguard_nt::nt_map_err("open adapter", error))
+    }
+
+    /// `get_config` read-back for one freshly opened session. A failed read
+    /// is an error (fail closed) — the caller never judges on a partial
+    /// snapshot.
+    fn nt_config(
+        adapter: &wireguard_nt::Adapter,
+    ) -> Result<wireguard_nt::WireguardInterface, NetworkError> {
+        adapter
+            .try_get_config()
+            .map_err(|error| NetworkError::Io(format!("read tunnel config: {error}")))
+    }
+
+    /// Drift probe: read back the peers actually in effect from the
+    /// wireguard-nt driver (`get_config`, no `wg.exe`). Always return empty
+    /// when it cannot be read (dll missing / adapter absent / not elevated /
+    /// malformed config) — the caller treats absence as "does not match
+    /// expectations" and prefers reinstalling to converge; never pretend to
+    /// be consistent just because a reading is missing.
+    pub(super) fn read_tunnel_peers(&self, _tunnel_name: &str) -> Vec<PeerObserved> {
+        let Ok(adapter) = self.nt_session() else {
+            return Vec::new();
+        };
+        let Ok(config) = Self::nt_config(&adapter) else {
+            return Vec::new();
+        };
+        config
+            .peers
+            .iter()
+            .map(|peer| PeerObserved {
+                public_key: BASE64.encode(peer.public_key),
+                allowed_ips: peer.allowed_ips.iter().filter_map(ipnet_v4_cidr).collect(),
+            })
+            .collect()
     }
 
     /// Actual IPv4 address of the managed interface adapter (parsed from
@@ -115,27 +178,14 @@ impl WindowsNetworkBackend {
         parse_netsh_interface_ipv4_address(&text)
     }
 
-    /// Resolve the `wg.exe` path (same discipline as [Self::find_wireguard_exe]:
-    /// WireGuard for Windows installs wg.exe and wireguard.exe in the same
-    /// directory, so prefer reusing that directory).
-    pub(super) fn find_wg_exe(&self) -> Option<PathBuf> {
-        if let Some(wireguard) = self.find_wireguard_exe() {
-            if let Some(dir) = wireguard.parent() {
-                let candidate = dir.join("wg.exe");
-                if candidate.exists() {
-                    return Some(candidate);
-                }
-            }
-        }
-        if let Ok(path_var) = std::env::var("PATH") {
-            for dir in std::env::split_paths(&path_var) {
-                let candidate = dir.join("wg.exe");
-                if candidate.exists() {
-                    return Some(candidate);
-                }
-            }
-        }
-        None
+    /// The tunnel's identity read-back in one driver round trip: local
+    /// public key (base64) and listen port from the `get_config` interface
+    /// line (the former `wg.exe show dump` columns 2/3). Unreadable → `None`
+    /// (missing evidence is never judged).
+    pub(super) fn read_tunnel_identity(&self) -> Option<(String, u16)> {
+        let adapter = self.nt_session().ok()?;
+        let config = Self::nt_config(&adapter).ok()?;
+        Some((BASE64.encode(config.public_key), config.listen_port))
     }
 
     /// Private key → public key (pure Curve25519, x25519-dalek RFC 7748
@@ -151,53 +201,41 @@ impl WindowsNetworkBackend {
         crate::keys::public_from_private(private_key).map_err(NetworkError::Io)
     }
 
-    /// P2P direct connect execution layer (§12): `wg.exe show <if>
-    /// latest-handshakes` → public key → age in seconds. Same parser as Linux
-    /// ([crate::parse_handshake_ages]).
+    /// P2P direct connect evidence: public key → seconds since the last
+    /// handshake, read from the driver (`get_config` `LastHandshake`, same
+    /// semantics as `wg show <if> latest-handshakes` — rows that never
+    /// handshook are dropped, missing evidence is not invented).
+    ///
+    /// Replaces the `wg.exe` spawn for both models: the nt model and the
+    /// service model are both WireGuardNT adapters, so one driver read
+    /// covers them ([Self::nt_session] resolves the name per model).
     pub fn handshake_ages_sync(
         &self,
     ) -> Result<std::collections::BTreeMap<String, u64>, NetworkError> {
-        // nt model: handshake ages come from the driver get_config
-        // last_handshake (no wg.exe needed; the service model uses
-        // `wg show <if> latest-handshakes` with the same semantics).
-        if let Some(nt) = &self.nt {
-            let adapter_name = nt_adapter_name(&nt_adapter_handle(&self.interface))?;
-            return nt.handshake_ages(&adapter_name);
-        }
-        let exe = self.find_wg_exe().ok_or_else(|| {
-            NetworkError::Unsupported(
-                "wg.exe not found. Install WireGuard for Windows.".to_string(),
-            )
-        })?;
-        let out = std::process::Command::new(&exe)
-            .args(["show", &self.interface, "latest-handshakes"])
-            .no_window()
-            .output()
-            .map_err(|error| NetworkError::Io(format!("spawn wg.exe: {error}")))?;
-        if !out.status.success() {
-            return Err(NetworkError::ApplyRejected(format!(
-                "wg show {} latest-handshakes: {}",
-                self.interface,
-                crate::windows_console::decode_output(&out.stderr)
-            )));
-        }
-        let now_secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        Ok(crate::parse_handshake_ages(
-            &crate::windows_console::decode_output(&out.stdout),
-            now_secs,
-        ))
+        let adapter = self.nt_session()?;
+        let config = Self::nt_config(&adapter)?;
+        let now = std::time::SystemTime::now();
+        Ok(config
+            .peers
+            .iter()
+            .filter_map(|peer| {
+                let last = peer.last_handshake?;
+                let age = now.duration_since(last).ok()?.as_secs();
+                Some((BASE64.encode(peer.public_key), age))
+            })
+            .collect())
     }
 
-    /// P2P direct connect peer push (§12): `wg.exe set <if> peer …` — same
-    /// parameter shape as Linux
+    /// P2P direct connect peer push (§12): driver-side single-peer patch —
+    /// same parameter shape as Linux
     /// [`crate::linux::LinuxNetworkBackend::set_direct_peer_sync`]
     /// (allowed-ips peer overlay /32 + endpoint + persistent-keepalive).
-    /// WireGuardNT adapters support runtime `wg set` (equally applicable to
-    /// adapters created by the wireguard.exe tunnel service), so no tunnel
-    /// reinstall is needed; writing requires elevation (the agent runs as admin).
+    ///
+    /// Goes through the vendored wireguard-nt incremental API
+    /// (`Adapter::set_peer`, interface `Flags = 0` — **no** `REPLACE_PEERS`,
+    /// so handshake/byte counters of every other peer survive the write;
+    /// see `vendor/wireguard-nt/MESHLET-README.md`). No tunnel reinstall is
+    /// needed; writing requires elevation (the agent runs as admin).
     /// Idempotent: repeated calls yield the same result.
     ///
     /// Note: reinstalling the tunnel (apply) resets runtime peers — the caller
@@ -209,34 +247,44 @@ impl WindowsNetworkBackend {
         endpoint: std::net::SocketAddrV4,
         persistent_keepalive_secs: u32,
     ) -> Result<(), NetworkError> {
+        let key = nt_public_key(public_key)?;
         let allowed = allowed_ips
             .iter()
-            .map(|c| c.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
-        let endpoint = endpoint.to_string();
-        let keepalive = persistent_keepalive_secs.to_string();
-        self.run_wg_set(&[
-            "peer",
-            public_key,
-            "allowed-ips",
-            &allowed,
-            "endpoint",
-            &endpoint,
-            "persistent-keepalive",
-            &keepalive,
-        ])
+            .map(|cidr| {
+                ipnet::Ipv4Net::new(cidr.network(), cidr.prefix_len())
+                    .map(ipnet::IpNet::V4)
+                    .map_err(|error| {
+                        NetworkError::ApplyRejected(format!(
+                            "direct peer allowed-ips {cidr}: {error}"
+                        ))
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let keepalive: u16 = persistent_keepalive_secs.try_into().map_err(|_| {
+            NetworkError::ApplyRejected(format!(
+                "persistent keepalive {persistent_keepalive_secs} exceeds u16 range"
+            ))
+        })?;
+        let adapter = self.nt_session()?;
+        adapter
+            .set_peer(&key, endpoint.into(), &allowed, Some(keepalive))
+            .map_err(|error| crate::windows_wireguard_nt::nt_map_err("set peer", error))
     }
 
     /// P2P direct connect peer removal (fall back to hub, §12):
-    /// `wg.exe set <if> peer <key> remove`. Idempotent: succeeds even when absent
-    /// (WireGuard treats removing a missing peer as a no-op).
+    /// driver-side `Adapter::remove_peer`. Idempotent: succeeds even when
+    /// absent (the driver returns success for `REMOVE` on a missing peer —
+    /// same semantics as `wg set peer <key> remove`).
     pub fn remove_peer_sync(&self, public_key: &str) -> Result<(), NetworkError> {
-        self.run_wg_set(&["peer", public_key, "remove"])
+        let key = nt_public_key(public_key)?;
+        let adapter = self.nt_session()?;
+        adapter
+            .remove_peer(&key)
+            .map_err(|error| crate::windows_wireguard_nt::nt_map_err("remove peer", error))
     }
 
     /// SEL-002 direct connect endpoint roaming:
-    /// `wg.exe set <if> peer <key> endpoint <ip:port>`. WireGuard changes a
+    /// driver-side `Adapter::set_peer_endpoint`. WireGuard changes a
     /// peer's endpoint seamlessly (existing handshakes are not dropped).
     /// Idempotent.
     pub fn set_direct_endpoint_sync(
@@ -244,45 +292,36 @@ impl WindowsNetworkBackend {
         public_key: &str,
         endpoint: std::net::SocketAddrV4,
     ) -> Result<(), NetworkError> {
-        let endpoint = endpoint.to_string();
-        self.run_wg_set(&["peer", public_key, "endpoint", &endpoint])
+        let key = nt_public_key(public_key)?;
+        let adapter = self.nt_session()?;
+        adapter
+            .set_peer_endpoint(&key, endpoint.into())
+            .map_err(|error| crate::windows_wireguard_nt::nt_map_err("set peer endpoint", error))
     }
+}
 
-    /// `wg.exe set <if> <args>`: mutate the managed adapter at runtime (silent on
-    /// success; on failure carries wg.exe stderr text — insufficient privileges /
-    /// missing adapter are all readable there).
-    ///
-    /// The interface name must go through [Self::effective_interface_alias]:
-    /// service model = `self.interface`; nt model = OS alias (`WireGuard`).
-    /// **Never use `self.interface` directly** — under the nt model it is the
-    /// config value `wg-meshlet`, while `wg.exe set` addresses adapters by OS
-    /// alias, and `wg-meshlet` does not exist → every call ends in
-    /// `wg set wg-meshlet: Unable to modify interface: No such file or
-    /// directory`, so the direct fast path can never be established under the nt
-    /// model (wgnt-seven-item 2026-11-22 adjacent finding ①; the nt adapter
-    /// itself supports runtime `wg set`, see the `set_direct_peer_sync` docs in
-    /// this module).
-    fn run_wg_set(&self, args: &[&str]) -> Result<(), NetworkError> {
-        let interface = self.effective_interface_alias()?;
-        let exe = self.find_wg_exe().ok_or_else(|| {
-            NetworkError::Unsupported(
-                "wg.exe not found. Install WireGuard for Windows.".to_string(),
-            )
+/// base64 peer public key → 32 bytes. A decode failure or wrong length is
+/// rejected outright (never silently truncated or zero-padded) — the same
+/// guard as the plan layer's key decoding.
+fn nt_public_key(public_key: &str) -> Result<[u8; 32], NetworkError> {
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(public_key.trim())
+        .map_err(|error| {
+            NetworkError::ApplyRejected(format!("peer public key base64 decode failed: {error}"))
         })?;
-        let out = std::process::Command::new(&exe)
-            .arg("set")
-            .arg(&interface)
-            .args(args)
-            .no_window()
-            .output()
-            .map_err(|error| NetworkError::Io(format!("spawn wg.exe: {error}")))?;
-        if out.status.success() {
-            return Ok(());
-        }
-        Err(NetworkError::ApplyRejected(format!(
-            "wg set {}: {}",
-            interface,
-            crate::windows_console::decode_output(&out.stderr)
-        )))
+    decoded.try_into().map_err(|value: Vec<u8>| {
+        NetworkError::ApplyRejected(format!(
+            "peer public key decoded to {} bytes, expected 32",
+            value.len()
+        ))
+    })
+}
+
+/// `ipnet::IpNet` → canonical [Ipv4Cidr] (meshlet is IPv4-only for now: V6
+/// allowed-ips do not appear on the Windows path, so filter them directly).
+fn ipnet_v4_cidr(net: &ipnet::IpNet) -> Option<Ipv4Cidr> {
+    match net {
+        ipnet::IpNet::V4(v4) => Ipv4Cidr::from_host_address(v4.network(), v4.prefix_len()).ok(),
+        ipnet::IpNet::V6(_) => None,
     }
 }

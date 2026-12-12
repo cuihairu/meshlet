@@ -123,6 +123,11 @@ impl WindowsNetworkBackend {
         })?;
         let tunnel_exists = self.tunnel_service_exists(&self.interface);
         let forwarding_enabled = self.forwarding_enabled();
+        // Peer / identity / port readings all come from one wireguard-nt
+        // driver read each ([Self::read_tunnel_peers] /
+        // [Self::read_tunnel_identity], no `wg.exe`): unreadable -> empty /
+        // None (missing evidence is never judged; the caller prefers
+        // reinstalling to converge).
         let peers = if tunnel_exists {
             self.read_tunnel_peers(&self.interface)
         } else {
@@ -139,28 +144,22 @@ impl WindowsNetworkBackend {
             None
         };
         // The local identity reading (a drift-verdict input from the BUG② fix):
-        // column 2 of the dump interface line is the local public key
+        // the local public key from the driver's interface read-back
         // (unreadable -> None; missing evidence is never judged); the adapter
         // address is read from netsh.
-        let local_public_key = if tunnel_exists {
-            self.read_tunnel_dump(&self.interface)
-                .as_deref()
-                .and_then(crate::parse_wg_dump_local_public_key)
+        // The actual listen port (a drift-verdict input for the direct-connect
+        // pinned port) comes from the same read-back.
+        let identity = if tunnel_exists {
+            self.read_tunnel_identity()
         } else {
             None
+        };
+        let (local_public_key, tunnel_listen_port) = match identity {
+            Some((public_key, listen_port)) => (Some(public_key), Some(listen_port)),
+            None => (None, None),
         };
         let tunnel_address = if tunnel_exists {
             self.interface_address()
-        } else {
-            None
-        };
-        // The actual listen port (a drift-verdict input for the direct-connect
-        // pinned port): column 3 of the same dump interface line
-        // (unreadable -> None; missing evidence is never judged).
-        let tunnel_listen_port = if tunnel_exists {
-            self.read_tunnel_dump(&self.interface)
-                .as_deref()
-                .and_then(crate::parse_wg_dump_listen_port)
         } else {
             None
         };

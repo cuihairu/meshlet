@@ -43,8 +43,21 @@ registry-generated files such as `Cargo.lock` removed):
 - private `write_peer_patch` — shared serialization helper, a single-peer
   transcription of `set_config`'s writer (same layout: 80-byte interface,
   136-byte peer, 24-byte allowed-IP entries, network-byte-order port).
+- `GetConfigError` + `Adapter::try_get_config()` — a fallible twin of
+  `get_config()`. Upstream `get_config` panics on every driver failure
+  (four `assert_*`) and on any address family it does not recognise; the
+  driver (`driver/ioctl.c`, `Get`) only sets `WG_IOCTL_PEER_HAS_ENDPOINT`
+  and copies the endpoint when the peer actually has one, and the reader
+  does **not** zero the caller's buffer — so a peer without an endpoint
+  fed the crate an uninitialised `si_family` and tripped
+  `panic!("Illegal address family …")` on real machines. `try_get_config`
+  returns those as errors, and a peer without the `HAS_ENDPOINT` flag now
+  parses as the documented sentinel `0.0.0.0:0` (matching
+  `peer_diagnostic`'s port-0 handling). `get_config` keeps its signature
+  and panics with the same messages (`{error}` renders the context
+  string) — it is now a thin wrapper over `try_get_config`.
 
-`set_config`, `get_config`, and every other public item are unchanged.
+`set_config` and every other public item are unchanged.
 
 ## Updating
 

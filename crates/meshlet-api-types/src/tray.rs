@@ -96,7 +96,9 @@ pub enum StatusSource {
     Socket,
     /// Read from the state files (the agent is stopped or unreachable).
     Files,
-    /// Peer fallback: parsed from `wg show all dump` because the socket failed.
+    /// Peer fallback: read directly from the WireGuardNT driver (the tray
+    /// backend's `wg_peer_diagnostics_sync`, no `wg.exe`) because the socket
+    /// failed. The variant name stays `wireguard` for wire compatibility.
     Wireguard,
     /// Not recorded.
     Unknown,

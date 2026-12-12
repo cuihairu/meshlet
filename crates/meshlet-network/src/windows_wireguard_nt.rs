@@ -912,7 +912,9 @@ mod exec {
                 address = %addr_net,
                 "nt: address and routes assigned"
             );
-            let readback = adapter.get_config();
+            let readback = adapter.try_get_config().map_err(|error| {
+                NetworkError::Io(format!("adapter get_config read-back failed: {error}"))
+            })?;
             tracing::info!(
                 adapter = %plan.adapter_name,
                 listen_port = readback.listen_port,
@@ -952,7 +954,10 @@ mod exec {
         /// handle, and `tunnel_exists=false` lets reconcile replay it).
         pub fn inspect(&self, adapter_name: &str) -> Option<NtAdapterSnapshot> {
             let adapters = self.adapters.lock().unwrap_or_else(|p| p.into_inner());
-            let config = adapters.get(adapter_name)?.get_config();
+            // A failed read is reported as "no snapshot" (same as a dead
+            // handle): fail closed to an empty snapshot, never a panic on the
+            // reconcile thread.
+            let config = adapters.get(adapter_name)?.try_get_config().ok()?;
             Some(NtAdapterSnapshot {
                 listen_port: config.listen_port,
                 public_key: config.public_key,
@@ -980,12 +985,12 @@ mod exec {
             let adapter = adapters.get(adapter_name).ok_or_else(|| {
                 NetworkError::Io(format!("no held wireguard-nt adapter {adapter_name}"))
             })?;
-            // The driver wrapper asserts on read failures; return an IPC error if it cannot produce a snapshot.
-            let config =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| adapter.get_config()))
-                    .map_err(|_| {
-                        NetworkError::Io(format!("cannot read wireguard-nt adapter {adapter_name}"))
-                    })?;
+            // The driver wrapper fails closed on read errors; return an IPC error if it cannot produce a snapshot.
+            let config = adapter.try_get_config().map_err(|error| {
+                NetworkError::Io(format!(
+                    "cannot read wireguard-nt adapter {adapter_name}: {error}"
+                ))
+            })?;
             Ok(config.peers.iter().map(peer_diagnostic).collect())
         }
 
@@ -1019,7 +1024,10 @@ mod exec {
         }
     }
 
-    fn peer_diagnostic(peer: &wireguard_nt::WireguardPeer) -> crate::WgPeerDiagnostic {
+    /// `WireguardPeer` → [crate::WgPeerDiagnostic] (base64 key, comma-joined
+    /// allowed-ips, epoch-seconds handshake; a port-0 endpoint — the driver's
+    /// "no endpoint" sentinel — reads as an empty string).
+    pub fn peer_diagnostic(peer: &wireguard_nt::WireguardPeer) -> crate::WgPeerDiagnostic {
         crate::WgPeerDiagnostic {
             public_key: BASE64.encode(peer.public_key),
             endpoint: if peer.endpoint.port() == 0 {
@@ -1082,7 +1090,7 @@ mod exec {
 }
 
 #[cfg(windows)]
-pub use exec::{nt_dll_path, nt_map_err, NtRuntime};
+pub use exec::{nt_dll_path, nt_map_err, peer_diagnostic, NtRuntime};
 
 #[cfg(test)]
 mod tests {

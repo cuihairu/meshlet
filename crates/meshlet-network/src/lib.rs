@@ -36,8 +36,9 @@ pub use meshlet_netdriver::plan::{
 };
 #[cfg(target_os = "windows")]
 pub(crate) use meshlet_netdriver::reconcile::device_plan_matches;
-#[cfg(target_os = "windows")]
-pub(crate) use meshlet_netdriver::reconcile::parse_handshake_ages;
+// The Windows handshake-age and dump-column readers were replaced by the
+// wireguard-nt driver read (windows/wireguard.rs); the re-exported parsers
+// remain available for external callers but are no longer used in-crate.
 pub use meshlet_netdriver::reconcile::{parse_wg_dump_listen_port, parse_wg_dump_local_public_key};
 pub use meshlet_netdriver::types::{InterfaceDiagnostic, NetworkDiagnostics, WgPeerDiagnostic};
 pub use meshlet_netdriver::NetworkError;

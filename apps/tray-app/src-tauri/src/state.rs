@@ -60,9 +60,13 @@ pub(crate) fn take_pending_goto() -> Option<String> {
     PENDING_GOTO.lock().unwrap().take()
 }
 
-pub(crate) fn is_tunnel_interface(name: &str) -> bool {
-    name == "wg-meshlet" || name == "meshlet"
-}
+/// Managed-tunnel interface names the local peer fallback may open — the
+/// install conventions: the service model's tunnel name (`wg-meshlet`, also
+/// the adapter's `DEVPKEY_WireGuard_Name`) and the nt model's interface
+/// base (`meshlet`, from which the adapter handle derives). The old
+/// `show all dump` row filter (`is_tunnel_interface`) is gone with the
+/// `wg.exe` spawn: the backend opens one adapter by name instead.
+const TUNNEL_INTERFACE_CANDIDATES: &[&str] = &["wg-meshlet", "meshlet"];
 
 pub(crate) fn get_status() -> serde_json::Value {
     // Matches the installer state-dir convention (scripts/install.ps1): status
@@ -78,69 +82,47 @@ pub(crate) fn get_status() -> serde_json::Value {
         .unwrap_or(serde_json::json!({"state": "unknown", "tooltip": "Meshlet"}))
 }
 
+/// Local (agent-IPC-unavailable) peer fallback: read the tunnel through the
+/// platform backend's WireGuardNT driver path
+/// ([`meshlet_network::SystemBackend::wg_peer_diagnostics_sync`]) instead of
+/// spawning `wg.exe show all dump`.
+///
+/// Tried once per install-name candidate (service model `wg-meshlet`, nt
+/// model `meshlet`); the first adapter that opens wins. A missing adapter /
+/// missing wireguard.dll / non-elevated token all surface as an error —
+/// the same "not obtained" contract as before (the primary path is the
+/// agent IPC read; this only runs when the agent is unreachable).
 pub(crate) fn get_peers() -> Result<Vec<meshlet_api_types::PeerRow>, String> {
-    let wg_path = "C:\\Program Files\\WireGuard\\wg.exe";
-    let mut command = std::process::Command::new(wg_path);
-    command.args(["show", "all", "dump"]);
-    // CREATE_NO_WINDOW: the tray is a GUI-subsystem process, and spawning the
-    // console tool wg.exe directly would flash a terminal window on every poll (2026-11-20 imac report).
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    let output = command
-        .output()
-        .map_err(|error| format!("read WireGuard peers: {error}"))?;
-    if !output.status.success() {
-        return Err(format!("read WireGuard peers: {}", output.status));
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    parse_peer_snapshot(&text)
-}
-
-fn parse_peer_snapshot(text: &str) -> Result<Vec<meshlet_api_types::PeerRow>, String> {
-    let mut peers = Vec::new();
-    let mut found_interface = false;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-
-    for line in text.lines() {
-        let columns: Vec<&str> = line.split('\t').collect();
-        // `wg show all dump` prefixes interface and peer rows with the interface name.
-        if !is_tunnel_interface(columns[0]) {
-            continue;
-        }
-        if columns.len() == 5 {
-            found_interface = true;
-        } else if columns.len() == 9 {
-            let public_key = columns[1];
-            let endpoint = columns[3];
-            let allowed_ips = columns[4];
-            let handshake: u64 = columns[5].parse().unwrap_or(0);
-            let rx: u64 = columns[6].parse().unwrap_or(0);
-            let tx: u64 = columns[7].parse().unwrap_or(0);
-
-            let short_key: String = public_key.chars().take(16).collect();
-            peers.push(meshlet_api_types::PeerRow {
-                public_key: format!("{short_key}…"),
-                endpoint: endpoint.to_string(),
-                allowed_ips: allowed_ips.to_string(),
-                last_handshake: handshake,
-                rx_bytes: rx,
-                tx_bytes: tx,
-                connected: handshake > 0 && now.saturating_sub(handshake) < 180,
-            });
-        } else {
-            return Err("invalid WireGuard dump for Meshlet interface".into());
+    let mut last_error = String::new();
+    for name in TUNNEL_INTERFACE_CANDIDATES {
+        let backend = meshlet_network::SystemBackend::new().with_interface(*name);
+        match backend.wg_peer_diagnostics_sync() {
+            Ok(wg) => {
+                return Ok(wg
+                    .into_iter()
+                    .map(|peer| {
+                        let short_key: String = peer.public_key.chars().take(16).collect();
+                        let handshake = peer.last_handshake;
+                        meshlet_api_types::PeerRow {
+                            public_key: format!("{short_key}…"),
+                            endpoint: peer.endpoint,
+                            allowed_ips: peer.allowed_ips,
+                            last_handshake: handshake,
+                            rx_bytes: peer.rx_bytes,
+                            tx_bytes: peer.tx_bytes,
+                            connected: handshake > 0 && now.saturating_sub(handshake) < 180,
+                        }
+                    })
+                    .collect());
+            }
+            Err(error) => last_error = format!("{name}: {error}"),
         }
     }
-    if !found_interface {
-        return Err("Meshlet interface missing from WireGuard dump".into());
-    }
-    Ok(peers)
+    Err(format!("read WireGuard peers: {last_error}"))
 }
 
 #[cfg(test)]
@@ -148,20 +130,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tunnel_interface_matches_install_conventions() {
-        assert!(is_tunnel_interface("wg-meshlet"));
-        assert!(is_tunnel_interface("meshlet"));
-        assert!(!is_tunnel_interface("WireGuard"));
-        assert!(!is_tunnel_interface("eth0"));
-    }
-
-    #[test]
-    fn peer_snapshot_distinguishes_empty_meshlet_interface_from_missing_interface() {
-        assert!(parse_peer_snapshot("").is_err());
-        assert!(parse_peer_snapshot("wg-other\t(none)\tpub\t1234\toff").is_err());
-        assert!(parse_peer_snapshot("wg-meshlet\t(none)\tpub\t1234\toff")
-            .unwrap()
-            .is_empty());
+    fn tunnel_interface_candidates_cover_both_install_models() {
+        // The fallback opens one adapter per candidate: the service model's
+        // tunnel name (also the adapter's DEVPKEY_WireGuard_Name) and the nt
+        // model's interface base. Neither may drift from the install
+        // conventions the agent uses (windows/wireguard.rs nt_session).
+        assert!(TUNNEL_INTERFACE_CANDIDATES.contains(&"wg-meshlet"));
+        assert!(TUNNEL_INTERFACE_CANDIDATES.contains(&"meshlet"));
+        assert!(!TUNNEL_INTERFACE_CANDIDATES.contains(&"WireGuard"));
     }
 
     #[test]

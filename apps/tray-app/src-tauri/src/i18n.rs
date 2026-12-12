@@ -61,7 +61,8 @@ pub(crate) fn menu_texts(lang: &str) -> MenuTexts {
 }
 
 /// Menu first-row status summary (disabled row): `Meshlet · {tier} · {online}/{total}`.
-/// Peer counts are appended only when peers were actually read (no 0/0 when wg.exe is missing or there is no tunnel).
+/// Peer counts are appended only when peers were actually read (no 0/0 when the
+/// tunnel adapter cannot be opened or there is no tunnel).
 pub(crate) fn summary_line(tier: Tier, online: usize, total: usize, lang: &str) -> String {
     let label = tier_label(tier, lang);
     if total > 0 {
@@ -120,7 +121,8 @@ mod tests {
     // ── Menu summary line ─────────────────────────────────────────────────────
     #[test]
     fn summary_line_appends_peer_counts_only_when_known() {
-        // Append the count only when peers were actually read; no 0/0 while wg.exe is missing.
+        // Append the count only when peers were actually read; no 0/0 while the
+        // tunnel adapter cannot be opened.
         assert_eq!(
             summary_line(Tier::Online, 3, 4, "zh"),
             "Meshlet · 在线 · 直连 3/4"

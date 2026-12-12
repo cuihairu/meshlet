@@ -1,4 +1,4 @@
-use crate::{DefaultRoute, NetworkError, WgPeerDiagnostic};
+use crate::{DefaultRoute, NetworkError};
 use std::net::Ipv4Addr;
 
 /// Parse `reg query IPEnableRouter` output into a boolean (`0x1` → true,
@@ -76,41 +76,6 @@ pub(super) fn parse_ping_rtt_ms_windows(text: &str) -> Option<u128> {
         .find(|c: char| !c.is_ascii_digit() && c != '.')
         .unwrap_or(rest.len());
     rest[..end].parse::<f64>().ok().map(|v| v.round() as u128)
-}
-
-/// Parse a peer line of `wg.exe show <name> dump` into diagnostic readings
-/// (pure function, unit-tested on any platform). The official format is
-/// tab-separated: the first line is the interface, then one line per peer as
-/// `pubkey preshared endpoint allowed-ips latest-handshake transfer-rx
-/// transfer-tx keepalive`. Missing columns are padded with 0/empty.
-pub(super) fn parse_wg_dump_diag_line_windows(line: &str) -> Option<WgPeerDiagnostic> {
-    let fields: Vec<&str> = line.split('\t').collect();
-    let public_key = fields.first()?.trim();
-    if public_key.is_empty() {
-        return None;
-    }
-    let endpoint = fields.get(2).unwrap_or(&"").trim().to_string();
-    let allowed_ips = fields.get(3).unwrap_or(&"").trim().to_string();
-    let last_handshake: u64 = fields
-        .get(4)
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(0);
-    let rx_bytes: u64 = fields
-        .get(5)
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(0);
-    let tx_bytes: u64 = fields
-        .get(6)
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(0);
-    Some(WgPeerDiagnostic {
-        public_key: public_key.to_string(),
-        endpoint,
-        allowed_ips,
-        last_handshake,
-        rx_bytes,
-        tx_bytes,
-    })
 }
 
 /// Parse the IPv4 default routes out of `route print` output.

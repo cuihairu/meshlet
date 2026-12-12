@@ -125,6 +125,45 @@ const WG_PEER_HAS_ENDPOINT: i32 = 1 << 3;
 const WG_PEER_REPLACE_ALLOWED_IPS: i32 = 1 << 5;
 const WG_PEER_REMOVE: i32 = 1 << 6;
 
+/// Error raised by [`Adapter::try_get_config`] instead of panicking: the size
+/// dance with `WireGuardGetConfiguration` failed, the driver returned an
+/// invalid data family, or the configuration buffer is inconsistent with the
+/// counts the driver reported (defensive against a corrupt read).
+#[derive(Debug)]
+pub struct GetConfigError {
+    /// What failed, in one phrase (asserted strings upstream used verbatim).
+    pub context: &'static str,
+    /// Underlying driver/win32 error, when there is one.
+    pub source: Option<std::io::Error>,
+}
+
+impl std::fmt::Display for GetConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "wireguard get_config failed: {}", self.context)?;
+        if let Some(source) = &self.source {
+            write!(f, " ({source})")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for GetConfigError {}
+
+/// The driver sets `WG_IOCTL_PEER_HAS_ENDPOINT` only when the peer actually
+/// has an endpoint (`driver/ioctl.c`, `Get`); without the flag the endpoint
+/// field of the caller's buffer is left untouched (the reader does not zero
+/// it), so it must never be interpreted as an address.
+fn endpoint_is_present(flags: i32) -> bool {
+    flags & WG_PEER_HAS_ENDPOINT != 0
+}
+
+fn invalid_address_family(context: &'static str) -> GetConfigError {
+    GetConfigError {
+        context,
+        source: None,
+    }
+}
+
 impl Adapter {
     //TODO: Call get last error for error information on failure and improve error types
 
@@ -657,7 +696,26 @@ impl Adapter {
     }
 
     /// Gets the current configuration of this adapter
+    ///
+    /// Panics when the driver read fails (upstream behaviour). Prefer
+    /// [`Adapter::try_get_config`] on paths where a failed read must surface
+    /// as an error instead of taking the thread down.
     pub fn get_config(&self) -> WireguardInterface {
+        match self.try_get_config() {
+            Ok(config) => config,
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    /// Fallible variant of [`Adapter::get_config`]: identical parsing, but
+    /// every driver failure (size dance, `ERROR_MORE_DATA` mismatch, invalid
+    /// address family, inconsistent counts) is returned as a
+    /// [`GetConfigError`] instead of panicking.
+    ///
+    /// Peers without an endpoint (the driver only sets `HAS_ENDPOINT` when an
+    /// endpoint exists) parse as `0.0.0.0:0` — the documented "no endpoint"
+    /// sentinel, matching `peer_diagnostic`'s port-0 handling.
+    pub fn try_get_config(&self) -> std::result::Result<WireguardInterface, GetConfigError> {
         // calling wireguard.WireGuardGetConfiguration with Bytes = 0 returns ERROR_MORE_DATA
         // and updates Bytes to the correct value
         let mut size = 0u32;
@@ -666,13 +724,25 @@ impl Adapter {
                 .WireGuardGetConfiguration(self.adapter.0, ptr::null_mut(), &mut size)
         };
         // Should never fail since we
-        assert_eq!(res, 0, "Failed to query size of wireguard configuration");
-        assert_eq!(
-            unsafe { GetLastError() },
-            ERROR_MORE_DATA,
-            "WireGuardGetConfiguration returned invalid error for size request"
-        );
-        assert_ne!(size, 0, "Wireguard config is zero bytes"); // size has been updated
+        if res != 0 {
+            return Err(GetConfigError {
+                context: "Failed to query size of wireguard configuration",
+                source: Some(std::io::Error::last_os_error()),
+            });
+        }
+        let size_error = unsafe { GetLastError() };
+        if size_error != ERROR_MORE_DATA {
+            return Err(GetConfigError {
+                context: "WireGuardGetConfiguration returned invalid error for size request",
+                source: Some(std::io::Error::from_raw_os_error(size_error as i32)),
+            });
+        }
+        if size == 0 {
+            return Err(GetConfigError {
+                context: "Wireguard config is zero bytes",
+                source: None,
+            });
+        }
         let align = align_of::<WIREGUARD_INTERFACE>();
         let mut reader = StructReader::new(size as usize, align);
         let res = unsafe {
@@ -682,7 +752,12 @@ impl Adapter {
                 &mut size,
             )
         };
-        assert_ne!(res, 0);
+        if res == 0 {
+            return Err(GetConfigError {
+                context: "WireGuardGetConfiguration failed",
+                source: Some(std::io::Error::last_os_error()),
+            });
+        }
 
         // # Safety:
         // 1. `WireGuardGetConfiguration` writes a `WIREGUARD_INTERFACE` at offset 0 to the buffer we give it.
@@ -706,26 +781,34 @@ impl Adapter {
             let peer = unsafe { reader.read::<WIREGUARD_PEER>() };
             let endpoint = peer.Endpoint;
             let address_family = unsafe { endpoint.si_family };
-            let endpoint = match address_family {
-                AF_INET => {
-                    // #Safety
-                    // This enum is valid to access because the address is a [u8; 4] which is set properly by the call above,
-                    // and it can have any value.
-                    let octets = unsafe { endpoint.Ipv4.sin_addr.S_un.S_un_b };
-                    let address = Ipv4Addr::new(octets.s_b1, octets.s_b2, octets.s_b3, octets.s_b4);
-                    let port = u16::from_be(unsafe { endpoint.Ipv4.sin_port });
-                    SocketAddr::V4(SocketAddrV4::new(address, port))
-                }
-                AF_INET6 => {
-                    let octets = unsafe { endpoint.Ipv6.sin6_addr.u.Byte };
-                    let address = Ipv6Addr::from(octets);
-                    let port = u16::from_be(unsafe { endpoint.Ipv6.sin6_port });
-                    let flow_info = unsafe { endpoint.Ipv6.sin6_flowinfo };
-                    let scope_id = unsafe { endpoint.Ipv6.__bindgen_anon_1.sin6_scope_id };
-                    SocketAddr::V6(SocketAddrV6::new(address, port, flow_info, scope_id))
-                }
-                _ => {
-                    panic!("Illegal address family {}", address_family);
+            // The driver only sets HAS_ENDPOINT (and copies the address) when
+            // the peer actually has one; without the flag the union holds
+            // whatever was in the caller's buffer, so never decode it.
+            let endpoint = if !endpoint_is_present(peer.Flags) {
+                SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0))
+            } else {
+                match address_family {
+                    AF_INET => {
+                        // #Safety
+                        // This enum is valid to access because the address is a [u8; 4] which is set properly by the call above,
+                        // and it can have any value.
+                        let octets = unsafe { endpoint.Ipv4.sin_addr.S_un.S_un_b };
+                        let address =
+                            Ipv4Addr::new(octets.s_b1, octets.s_b2, octets.s_b3, octets.s_b4);
+                        let port = u16::from_be(unsafe { endpoint.Ipv4.sin_port });
+                        SocketAddr::V4(SocketAddrV4::new(address, port))
+                    }
+                    AF_INET6 => {
+                        let octets = unsafe { endpoint.Ipv6.sin6_addr.u.Byte };
+                        let address = Ipv6Addr::from(octets);
+                        let port = u16::from_be(unsafe { endpoint.Ipv6.sin6_port });
+                        let flow_info = unsafe { endpoint.Ipv6.sin6_flowinfo };
+                        let scope_id = unsafe { endpoint.Ipv6.__bindgen_anon_1.sin6_scope_id };
+                        SocketAddr::V6(SocketAddrV6::new(address, port, flow_info, scope_id))
+                    }
+                    _ => {
+                        return Err(invalid_address_family("Illegal peer address family"));
+                    }
                 }
             };
             let last_handshake = if peer.LastHandshake == 0 {
@@ -760,22 +843,32 @@ impl Adapter {
                         let octets = unsafe { allowed_ip.Address.V4.S_un.S_un_b };
                         let address =
                             Ipv4Addr::new(octets.s_b1, octets.s_b2, octets.s_b3, octets.s_b4);
-                        IpNet::V4(Ipv4Net::new(address, prefix_length).expect("prefix is valid"))
+                        IpNet::V4(Ipv4Net::new(address, prefix_length).map_err(|_| {
+                            GetConfigError {
+                                context: "allowed-ip prefix out of range",
+                                source: None,
+                            }
+                        })?)
                     }
                     AF_INET6 => {
                         let octets = unsafe { allowed_ip.Address.V6.u.Byte };
                         let address = Ipv6Addr::from(octets);
-                        IpNet::V6(Ipv6Net::new(address, prefix_length).expect("prefix is valid"))
+                        IpNet::V6(Ipv6Net::new(address, prefix_length).map_err(|_| {
+                            GetConfigError {
+                                context: "allowed-ip prefix out of range",
+                                source: None,
+                            }
+                        })?)
                     }
                     _ => {
-                        panic!("Illegal address family {}", allowed_ip.AddressFamily);
+                        return Err(invalid_address_family("Illegal allowed-ip address family"));
                     }
                 };
                 wg_peer.allowed_ips.push(allowed_ip);
             }
             wg_interface.peers.push(wg_peer);
         }
-        wg_interface
+        Ok(wg_interface)
     }
 }
 

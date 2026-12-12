@@ -2,7 +2,7 @@ use super::backend::WindowsNetworkBackend;
 use super::parsing::{
     is_windows_lan_interface, mask_to_prefix, parse_ip_enable_router, parse_lan_ip_json,
     parse_netsh_interface_ipv4_address, parse_ping_rtt_ms_windows,
-    parse_route_print_default_routes, parse_wg_dump_diag_line_windows,
+    parse_route_print_default_routes,
 };
 use std::net::Ipv4Addr;
 
@@ -68,21 +68,6 @@ fn parse_ping_rtt_windows_supports_english_and_chinese() {
         Some(1)
     );
     assert_eq!(parse_ping_rtt_ms_windows("Request timed out."), None);
-}
-
-#[test]
-fn wg_dump_diag_line_windows_reads_all_columns() {
-    let line = "PUB-KEY\t(preshared)\t198.51.100.10:51820\t10.240.0.1/32\t1234567\t1024\t2048\t25";
-    let diag = parse_wg_dump_diag_line_windows(line).expect("valid");
-    assert_eq!(diag.public_key, "PUB-KEY");
-    assert_eq!(diag.endpoint, "198.51.100.10:51820");
-    assert_eq!(diag.allowed_ips, "10.240.0.1/32");
-    assert_eq!(diag.last_handshake, 1234567);
-    assert_eq!(diag.rx_bytes, 1024);
-    assert_eq!(diag.tx_bytes, 2048);
-    // Empty line / empty public key → None.
-    assert!(parse_wg_dump_diag_line_windows("").is_none());
-    assert!(parse_wg_dump_diag_line_windows("\t\t\t").is_none());
 }
 
 /// netsh interface address parsing (BUG② reading side): both en/zh labels hit

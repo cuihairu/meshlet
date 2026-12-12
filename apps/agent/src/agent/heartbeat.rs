@@ -297,23 +297,23 @@ impl super::Agent {
         }
     }
 
-    /// `wg show <if> latest-handshakes` -> the latest handshake time (ISO-8601); omitted when unavailable
-    /// (the server treats that as "not obtained" and never fabricates online evidence).
+    /// Latest handshake time (ISO-8601) across all tunnel peers, read through
+    /// the backend's `handshake_ages_sync` (wireguard-nt driver on Windows,
+    /// `wg show` on Linux — one platform-neutral interface, no hardcoded
+    /// `wg` spawn); omitted when unavailable (the server treats that as
+    /// "not obtained" and never fabricates online evidence). The reported
+    /// time is derived from the newest handshake's age (`now - min(age)`),
+    /// matching the old `wg show latest-handshakes` max-timestamp semantics.
     pub(super) fn last_handshake(&self) -> Option<String> {
-        let out = std::process::Command::new("wg")
-            .args(["show", &self.dataplane.interface, "latest-handshakes"])
-            .output()
-            .ok()?;
-        if !out.status.success() {
+        let ages = self.backend.handshake_ages_sync().ok()?;
+        // The newest handshake = the smallest age; `now - min(age)` is the
+        // newest timestamp, matching `wg show latest-handshakes`' max output.
+        let newest = ages.values().copied().min()?;
+        let ts = now_secs().saturating_sub(newest);
+        if ts == 0 {
             return None;
         }
-        let text = String::from_utf8_lossy(&out.stdout);
-        let ts: i64 = text
-            .split_whitespace()
-            .filter_map(|t| t.parse().ok())
-            .filter(|t| *t > 0)
-            .max()?;
-        chrono::DateTime::from_timestamp(ts, 0).map(|d| d.to_rfc3339())
+        chrono::DateTime::from_timestamp(i64::try_from(ts).ok()?, 0).map(|d| d.to_rfc3339())
     }
 }
 

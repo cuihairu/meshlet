@@ -1,5 +1,5 @@
 use super::backend::WindowsNetworkBackend;
-use super::parsing::{parse_ping_rtt_ms_windows, parse_wg_dump_diag_line_windows};
+use super::parsing::parse_ping_rtt_ms_windows;
 use crate::windows_console::NoWindowCommand;
 use crate::{NetworkDiagnostics, NetworkError, WgPeerDiagnostic};
 use meshlet_netdriver::{
@@ -29,9 +29,9 @@ impl WindowsNetworkBackend {
     /// - route table: `route print` (raw full IPv4 table);
     /// - interface list: `Get-NetIPConfiguration` (Name / IPv4 / Prefix / IP-layer
     ///   MTU from `Get-NetIPInterface.NlMtu` / InterfaceOperationalStatus);
-    /// - wg-mlt readings: parsed from `wg.exe show <if> dump` (same source as
-    ///   [parse_wg_dump_peers] but keeping the endpoint / handshake / transfer
-    ///   columns, [WgPeerDiagnostic]).
+    /// - wg-mlt readings: endpoint / handshake / transfer per peer from the
+    ///   wireguard-nt driver `get_config` ([WgPeerDiagnostic]; both tunnel
+    ///   models — see [Self::wg_peer_diagnostics_sync], no `wg.exe`).
     ///
     /// Collection is read-only; a failing item is reported as empty/missing
     /// (the diagnostic surface faithfully shows "not fetched").
@@ -155,39 +155,27 @@ impl WindowsNetworkBackend {
     }
 
     /// Read endpoint, handshake and transfer data from the active tunnel backend.
+    ///
+    /// Both models read through wireguard-nt (the service model's adapter is a
+    /// WireGuardNT adapter too — `Adapter::open` matches it by the tunnel
+    /// name, see `WindowsNetworkBackend::nt_session`); no `wg.exe` anywhere
+    /// on this path. A failed read surfaces as an error (the diagnostic
+    /// surface faithfully shows "not fetched", never fabricated rows).
     pub fn wg_peer_diagnostics_sync(&self) -> Result<Vec<WgPeerDiagnostic>, NetworkError> {
         if let Some(nt) = &self.nt {
             use crate::windows_wireguard_nt::{nt_adapter_handle, nt_adapter_name};
             let adapter_name = nt_adapter_name(&nt_adapter_handle(&self.interface))?;
             return nt.peer_diagnostics(&adapter_name);
         }
-        let exe = self
-            .find_wg_exe()
-            .ok_or_else(|| NetworkError::Io("wg.exe not found".into()))?;
-        let out = std::process::Command::new(exe)
-            .args(["show", &self.interface, "dump"])
-            .no_window()
-            .output()
+        let adapter = self.nt_session()?;
+        let config = adapter
+            .try_get_config()
             .map_err(|error| NetworkError::Io(format!("read WireGuard peers: {error}")))?;
-        if !out.status.success() {
-            return Err(NetworkError::Io(format!(
-                "read WireGuard peers: {}",
-                out.status
-            )));
-        }
-        let text = crate::windows_console::decode_output(&out.stdout);
-        let mut lines = text.lines();
-        if lines.next().is_none() {
-            return Err(NetworkError::Io(
-                "WireGuard dump missing interface header".into(),
-            ));
-        }
-        lines
-            .map(|line| {
-                parse_wg_dump_diag_line_windows(line)
-                    .ok_or_else(|| NetworkError::Io("invalid WireGuard peer row".into()))
-            })
-            .collect()
+        Ok(config
+            .peers
+            .iter()
+            .map(crate::windows_wireguard_nt::peer_diagnostic)
+            .collect())
     }
 
     /// Measure the direct path RTT (milliseconds) with `ping -n 1`. Windows
