@@ -89,7 +89,6 @@
 //!   `SetIpInterfaceEntry` yourself, which is work for a later batch and
 //!   out of scope here.
 
-use crate::windows_console::NoWindowCommand;
 use crate::NetworkError;
 use crate::TunnelConfig;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -599,19 +598,19 @@ pub fn nt_dll_candidates(
 // it).
 // ---------------------------------------------------------------------------
 
-/// Look up the OS interface name (Name) from
-/// `Get-NetAdapter | Select Name,InterfaceDescription | ConvertTo-Json`
-/// output by matching InterfaceDescription.
+/// Look up the OS interface name (Name) from an interface enumeration's
+/// JSON (`Name` + `InterfaceDescription` pairs) by matching
+/// InterfaceDescription.
 ///
 /// Matching rule: InterfaceDescription is an **ASCII case-insensitive**
 /// exact match for `"<adapter_name> Tunnel"` (the wireguard-nt naming
 /// convention; evidence in the module header). Returns the matching
 /// `Name`; malformed JSON / no match -> `None` (the caller handles it
 /// under fail-closed semantics, never silently falling through).
-/// PowerShell emits a single object as an object and multiple as an
-/// array — both are normalized via `Value` (the same pattern as
-/// `parse_lan_ip_json`); malformed entries are skipped without blocking
-/// later matches.
+/// The caller (batch 4) builds the JSON from the in-process `GetIfTable2`
+/// enumeration; the single-object / array normalization stays (the same
+/// pattern as the other pure parsers) so fixtures keep working; malformed
+/// entries are skipped without blocking later matches.
 pub fn os_alias_from_adapter_enum_json(json: &str, adapter_name: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
     let entries: Vec<&serde_json::Value> = match &value {
@@ -635,38 +634,37 @@ pub fn os_alias_from_adapter_enum_json(json: &str, adapter_name: &str) -> Option
 }
 
 /// Resolve the nt adapter's OS interface name on a real machine: enumerate
-/// via `Get-NetAdapter` (field names are English and locale-independent)
-/// then look up by InterfaceDescription
+/// the interfaces in process via `GetIfTable2`
+/// ([crate::windows_routes::exec::interface_aliases], batch 4: was a
+/// PowerShell `Get-NetAdapter` spawn) then look up by InterfaceDescription
 /// ([os_alias_from_adapter_enum_json]).
 ///
-/// Fail closed: command failure / adapter missing / malformed JSON ->
-/// `Err(ApplyRejected)` (the caller never continues with a wrong name;
+/// Fail closed: an empty enumeration (table read failed) / adapter missing
+/// -> `Err(ApplyRejected)` (the caller never continues with a wrong name;
 /// failing the whole apply is preferable). Effective only on a real
-/// Windows machine; compiles cross-platform (the host CI runs windows-gnu
-/// cross validation).
+/// Windows machine; the callers ([`super::windows::backend`]) are
+/// cfg(windows) too, so the in-process enumeration keeps this fn behind
+/// the same gate (the host CI runs windows-gnu cross validation).
+#[cfg(target_os = "windows")]
 pub fn resolve_nt_os_alias(adapter_name: &str) -> Result<String, NetworkError> {
-    let output = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Get-NetAdapter | Select-Object Name,InterfaceDescription | \
-             ConvertTo-Json -Compress",
-        ])
-        .no_window()
-        .output()
-        .map_err(|error| NetworkError::Io(format!("spawn powershell (Get-NetAdapter): {error}")))?;
-    if !output.status.success() {
-        return Err(NetworkError::ApplyRejected(format!(
-            "Get-NetAdapter failed: {}",
-            crate::windows_console::decode_output(&output.stderr)
-        )));
+    let aliases = crate::windows_routes::exec::interface_aliases();
+    if aliases.is_empty() {
+        return Err(NetworkError::ApplyRejected(
+            "cannot enumerate interfaces (GetIfTable2) for the nt adapter OS alias".to_string(),
+        ));
     }
-    let json = crate::windows_console::decode_output(&output.stdout);
-    os_alias_from_adapter_enum_json(&json, adapter_name).ok_or_else(|| {
+    let enum_json = serde_json::Value::Array(
+        aliases
+            .into_iter()
+            .map(|(name, description)| {
+                serde_json::json!({"Name": name, "InterfaceDescription": description})
+            })
+            .collect(),
+    );
+    os_alias_from_adapter_enum_json(&enum_json.to_string(), adapter_name).ok_or_else(|| {
         NetworkError::ApplyRejected(format!(
             "no nt adapter with InterfaceDescription '{adapter_name} Tunnel' in \
-             Get-NetAdapter output (is the wireguard-nt adapter up?)"
+             GetIfTable2 output (is the wireguard-nt adapter up?)"
         ))
     })
 }

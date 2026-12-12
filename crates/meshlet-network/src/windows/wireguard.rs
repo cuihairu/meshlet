@@ -1,6 +1,4 @@
 use super::backend::WindowsNetworkBackend;
-use super::parsing::parse_netsh_interface_ipv4_address;
-use crate::windows_console::NoWindowCommand;
 use crate::windows_tunnel::exec::run_wireguard_command;
 use crate::windows_wireguard_nt::{nt_adapter_handle, nt_adapter_name};
 use crate::{NetworkError, PeerObserved};
@@ -161,21 +159,11 @@ impl WindowsNetworkBackend {
             .collect()
     }
 
-    /// Actual IPv4 address of the managed interface adapter (parsed from
-    /// `netsh interface ipv4 show addresses name=<if>`; the adapter-address
-    /// reading used for drift detection, BUG②). Unreadable → None.
+    /// Actual IPv4 address of the managed interface adapter (the
+    /// adapter-address reading used for drift detection, BUG②). Unreadable →
+    /// None (batch 4: was `netsh interface ipv4 show addresses` text parsing).
     pub(super) fn interface_address(&self) -> Option<std::net::Ipv4Addr> {
-        let output = std::process::Command::new("netsh")
-            .args(["interface", "ipv4", "show", "addresses", &self.interface])
-            .no_window()
-            .output()
-            .ok()?;
-        let text = format!(
-            "{}{}",
-            crate::windows_console::decode_output(&output.stdout),
-            crate::windows_console::decode_output(&output.stderr),
-        );
-        parse_netsh_interface_ipv4_address(&text)
+        crate::windows_routes::exec::interface_ipv4(&self.interface)
     }
 
     /// The tunnel's identity read-back in one driver round trip: local

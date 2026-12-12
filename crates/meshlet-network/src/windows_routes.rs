@@ -965,15 +965,43 @@ pub mod exec {
             // SAFETY: `table` is a valid GetIfTable2 allocation with
             // NumEntries rows; i < NumEntries by the range.
             let row: *const MIB_IF_ROW2 = unsafe { (*table).Table.as_ptr().add(i as usize) };
-            (unsafe { (*row).InterfaceLuid.Value } == luid).then(|| {
-                let wide = unsafe { std::slice::from_raw_parts((*row).Alias.as_ptr(), 257) };
-                String::from_utf16_lossy(wide)
-                    .trim_end_matches('\0')
-                    .to_string()
-            })
+            let matched = unsafe { (*row).InterfaceLuid.Value } == luid;
+            matched.then(|| from_utf16_z(unsafe { &(*row).Alias }))
         });
         unsafe { FreeMibTable(table.cast::<c_void>()) };
         found.unwrap_or_default()
+    }
+
+    /// `(alias, description)` of every interface — the wireguard-nt OS-alias
+    /// lookup reads `Description` here (was: spawn PowerShell `Get-NetAdapter`
+    /// and parse its `InterfaceDescription` JSON). An empty list means the
+    /// table read failed (callers distinguish "no match" from "no reading").
+    pub fn interface_aliases() -> Vec<(String, String)> {
+        let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        if unsafe { GetIfTable2(&mut table) } != ERROR_SUCCESS {
+            return Vec::new();
+        }
+        let mut aliases = Vec::new();
+        for i in 0..unsafe { (*table).NumEntries } {
+            // SAFETY: `table` is a valid GetIfTable2 allocation with
+            // NumEntries rows; i < NumEntries by the range.
+            let row: *const MIB_IF_ROW2 = unsafe { (*table).Table.as_ptr().add(i as usize) };
+            let alias = from_utf16_z(unsafe { &(*row).Alias });
+            if alias.is_empty() {
+                continue;
+            }
+            aliases.push((alias, from_utf16_z(unsafe { &(*row).Description })));
+        }
+        unsafe { FreeMibTable(table.cast::<c_void>()) };
+        aliases
+    }
+
+    /// A NUL-padded fixed-size UTF-16 buffer (the `MIB_IF_ROW2` name fields)
+    /// as a `String` — the NULs are padding, not content.
+    fn from_utf16_z<const N: usize>(buffer: &[u16; N]) -> String {
+        String::from_utf16_lossy(buffer)
+            .trim_end_matches('\0')
+            .to_string()
     }
 
     /// The alias of an interface by index.

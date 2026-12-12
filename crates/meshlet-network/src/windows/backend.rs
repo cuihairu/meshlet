@@ -1,6 +1,5 @@
-use super::parsing::{is_windows_lan_interface, parse_lan_ip_json};
+use super::parsing::is_windows_lan_interface;
 use crate::nat::NatRule;
-use crate::windows_console::NoWindowCommand;
 use crate::windows_routes::exec::run_route_command;
 use crate::windows_tunnel::exec::run_wireguard_command;
 use crate::windows_tunnel::exec::{ensure_conf_dir_acl, ensure_conf_file_acl, write_tunnel_conf};
@@ -341,9 +340,9 @@ impl WindowsNetworkBackend {
     }
 
     /// This host's RFC1918 LAN addresses (reported as the §12 P2P candidate
-    /// endpoints). Windows readings go through the `Get-NetIPAddress` JSON
-    /// (English field names, locale-independent; netsh output is localized to the
-    /// active code page and fragile to parse). Excludes this managed interface /
+    /// endpoints). Windows readings come from the in-process unicast address
+    /// table (`GetUnicastIpAddressTable`, batch 4: was PowerShell
+    /// `Get-NetIPAddress` JSON). Excludes this managed interface /
     /// loopback / Hyper-V vEthernet / Tailscale / other wg interfaces; the
     /// RFC1918 filter drops APIPA (169.254) and CGNAT (100.64/10, Tailscale
     /// addresses), while private segments such as ZeroTier are **kept** (the same
@@ -412,29 +411,11 @@ impl WindowsNetworkBackend {
         Ok(addrs)
     }
 
-    /// The `Get-NetIPAddress` JSON reading (locale-independent): a list of
-    /// `(alias, address, prefix)`. PowerShell outputs an object for a single
-    /// result and an array for many — normalized uniformly as a `Value`.
+    /// The unicast-address reading (in process, no child process): a list of
+    /// `(alias, address, prefix)` from `GetUnicastIpAddressTable` (batch 4:
+    /// was a PowerShell `Get-NetIPAddress` spawn plus JSON parsing).
     fn lan_ip_entries(&self) -> Result<Vec<(String, Ipv4Addr, u8)>, NetworkError> {
-        let output = std::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Get-NetIPAddress -AddressFamily IPv4 | \
-                 Select-Object IPAddress,InterfaceAlias,PrefixLength | \
-                 ConvertTo-Json -Compress",
-            ])
-            .no_window()
-            .output()
-            .map_err(|error| NetworkError::Io(format!("spawn powershell: {error}")))?;
-        if !output.status.success() {
-            return Err(NetworkError::ApplyRejected(format!(
-                "Get-NetIPAddress failed: {}",
-                crate::windows_console::decode_output(&output.stderr)
-            )));
-        }
-        parse_lan_ip_json(&crate::windows_console::decode_output(&output.stdout))
+        crate::windows_routes::exec::ipv4_unicast_addresses()
     }
 
     // The server side's revision.rs / device_plan.rs calls this set of
