@@ -6,26 +6,14 @@ use meshlet_netdriver::{
 };
 use std::net::Ipv4Addr;
 
-/// Run a PowerShell expression and parse its compact JSON output. Failure or
-/// invalid JSON yields `None` (missing evidence, never fabricated).
-pub(super) fn powershell_json(expr: &str) -> Option<serde_json::Value> {
-    let out = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-Command", expr])
-        .no_window()
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = crate::windows_console::decode_output(&out.stdout);
-    serde_json::from_str(text.trim()).ok()
-}
-
 impl WindowsNetworkBackend {
     /// R-DIAG network diagnostics information surface collection (Windows,
     /// ordered by the user 2026-11-01): three kinds of snapshots.
     ///
-    /// - route table: `route print` (raw full IPv4 table);
+    /// - route table: `GetIpForwardTable2` rendered as `route print`-shaped
+    ///   lines (batch 4: was a `route print` child process + code-page
+    ///   decoding; the lines keep the contract `agent diag` prints and
+    ///   `diag::parse_route_print` parses);
     /// - interface list: `Get-NetIPConfiguration` (Name / IPv4 / Prefix / IP-layer
     ///   MTU from `Get-NetIPInterface.NlMtu` / InterfaceOperationalStatus);
     /// - wg-mlt readings: endpoint / handshake / transfer per peer from the
@@ -37,31 +25,16 @@ impl WindowsNetworkBackend {
     pub fn diagnostics_sync(&self) -> Result<NetworkDiagnostics, NetworkError> {
         // No PowerShell and no CIM in this path any more. The inventory comes
         // from `netdev` (one in-process native call per platform) and the
-        // default routes are parsed out of the `route print` text this function
-        // already captures. What is left — `route print` (~0.25s, a plain Win32
-        // console tool) and the wg/NT peer read — runs concurrently, so the
-        // total tracks the slowest source instead of their sum. Three PowerShell
-        // cold starts (~2.9s each on this machine) used to dominate this call
-        // and made `get_diag` take 5-11s.
+        // route table is read straight from `GetIpForwardTable2` (batch 4:
+        // was a `route print` child process — ~0.25s plus an OEM code-page
+        // decode; the rendering keeps the raw-lines contract). Both run
+        // concurrently with the wg/NT peer read, so the total tracks the
+        // slowest source instead of the sum. Three PowerShell cold starts
+        // (~2.9s each on this machine) used to dominate this call and made
+        // `get_diag` take 5-11s.
         let (route_table, interfaces, wg) = std::thread::scope(|scope| {
-            let route = scope.spawn(|| {
-                std::process::Command::new("route")
-                    .args(["print"])
-                    .no_window()
-                    .output()
-                    .map(|out| {
-                        // Console tools emit redirected output as OEM/ANSI code
-                        // page bytes (GBK/936 on zh-CN); a raw from_utf8_lossy
-                        // would turn Chinese interface names / gateway
-                        // descriptions into U+FFFD garbage (pinned down on the
-                        // imac real machine).
-                        crate::windows_console::decode_output(&out.stdout)
-                            .lines()
-                            .map(str::to_string)
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default()
-            });
+            let route = scope
+                .spawn(|| crate::windows_routes::exec::route_print_lines().unwrap_or_default());
             let ifaces = scope.spawn(crate::iface::collect_interfaces);
             let peers = scope.spawn(|| {
                 if self.nt.is_some() || self.tunnel_service_exists(&self.interface) {
@@ -77,7 +50,7 @@ impl WindowsNetworkBackend {
             )
         });
 
-        let link = self.collect_link_diagnostics(&interfaces, &route_table);
+        let link = self.collect_link_diagnostics(&interfaces);
 
         Ok(NetworkDiagnostics {
             collected_at: Some(now_iso_utc()),
@@ -96,20 +69,21 @@ impl WindowsNetworkBackend {
     fn collect_link_diagnostics(
         &self,
         interfaces: &[crate::InterfaceDiagnostic],
-        route_table: &[String],
     ) -> LinkDiagnostics {
         // Default routes: one entry per 0.0.0.0/0 route. Multiple rows are the
-        // drift signal (task #84). Parsed from the `route print` text already in
-        // hand, so this no longer starts a PowerShell/`Get-NetRoute` round trip
-        // (~2.8s). `route print` reports the interface *address*, so it is
-        // mapped back to the alias the egress layer compares against.
-        let alias_by_ip: std::collections::BTreeMap<String, String> = interfaces
-            .iter()
-            .filter(|i| !i.ipv4.is_empty())
-            .map(|i| (i.ipv4.clone(), i.name.clone()))
+        // drift signal (task #84). Read straight from `GetIpForwardTable2`
+        // (batch 4: was `Get-NetRoute` PowerShell JSON, then the `route print`
+        // text) — the interface is carried as the alias directly, so no
+        // address → alias back-mapping is needed any more.
+        let default_routes = crate::windows_routes::exec::ipv4_default_routes()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(via, interface, metric)| meshlet_netdriver::DefaultRoute {
+                via,
+                interface,
+                metric,
+            })
             .collect();
-        let default_routes =
-            super::parsing::parse_route_print_default_routes(&route_table.join("\n"), &alias_by_ip);
 
         // Media classification: reuse the interface inventory already collected
         // (no second query). Wi-Fi interfaces get the MediaType::Wifi kind here;

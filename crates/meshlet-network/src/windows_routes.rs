@@ -340,8 +340,10 @@ pub mod exec {
     };
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         CreateIpForwardEntry2, DeleteIpForwardEntry2, FreeMibTable, GetIfTable2,
-        GetIpForwardTable2, InitializeIpForwardEntry, MIB_IF_ROW2, MIB_IF_TABLE2,
-        MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2,
+        GetIpForwardTable2, GetIpInterfaceEntry, GetUnicastIpAddressTable,
+        InitializeIpForwardEntry, InitializeIpInterfaceEntry, SetIpInterfaceEntry, MIB_IF_ROW2,
+        MIB_IF_TABLE2, MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2, MIB_IPINTERFACE_ROW,
+        MIB_UNICASTIPADDRESS_ROW, MIB_UNICASTIPADDRESS_TABLE,
     };
     use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
     use windows_sys::Win32::Networking::WinSock::{
@@ -525,8 +527,434 @@ pub mod exec {
         luid_of_alias(alias)
     }
 
+    /// The interface's kernel LUID by **index** (the column `route print`
+    /// reports as `Idx`).
+    pub fn luid_of_index(index: u32) -> Result<u64, NetworkError> {
+        let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        let code = unsafe { GetIfTable2(&mut table) };
+        if code != ERROR_SUCCESS {
+            return Err(NetworkError::Io(format!(
+                "read the interface table failed (Win32 error {code}): {}",
+                crate::windows_routes::win32_error_text(code)
+            )));
+        }
+        let found = (0..unsafe { (*table).NumEntries }).find_map(|i| {
+            // SAFETY: `table` is a valid GetIfTable2 allocation with
+            // NumEntries rows; i < NumEntries by the range.
+            let row: *const MIB_IF_ROW2 = unsafe { (*table).Table.as_ptr().add(i as usize) };
+            (unsafe { (*row).InterfaceIndex } == index)
+                .then(|| unsafe { (*row).InterfaceLuid.Value })
+        });
+        unsafe { FreeMibTable(table.cast::<c_void>()) };
+        found.ok_or_else(|| {
+            NetworkError::Io(format!(
+                "route table row names interface index {index}, which is not in the interface table"
+            ))
+        })
+    }
+
+    /// One IPv4 route-table row, read straight from `GetIpForwardTable2` —
+    /// the in-process twin of the `route print` active-routes section (which
+    /// the diagnostics `route_table` contract renders).
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Ipv4RouteRow {
+        /// Network address (`0.0.0.0` = default route).
+        pub destination: Ipv4Addr,
+        pub prefix_len: u8,
+        /// Next hop; `None` = on-link (`route print` prints `0.0.0.0` /
+        /// `On-link`).
+        pub gateway: Option<Ipv4Addr>,
+        /// The **primary address** on the interface (the column `route print`
+        /// shows as `Interface` — `alias_by_ip` maps it back to the alias).
+        pub interface_address: Option<Ipv4Addr>,
+        /// Route metric offset + interface metric — the complete metric, the
+        /// same composition `route print` reports.
+        pub metric: u32,
+        pub interface_index: u32,
+    }
+
+    /// Every IPv4 route in the kernel table (active store), read through one
+    /// `GetIpForwardTable2` call — the reading source of the diagnostics
+    /// `route_table` (was: spawn `route print` and decode its code page).
+    pub fn ipv4_route_rows() -> Result<Vec<Ipv4RouteRow>, NetworkError> {
+        let mut table: *mut MIB_IPFORWARD_TABLE2 = std::ptr::null_mut();
+        let code = unsafe { GetIpForwardTable2(AF_INET, &mut table) };
+        if code != ERROR_SUCCESS {
+            return Err(NetworkError::Io(format!(
+                "read the IPv4 route table failed (Win32 error {code}): {}",
+                crate::windows_routes::win32_error_text(code)
+            )));
+        }
+        let interface_metrics = interface_metrics_by_index();
+        let interface_addresses = primary_addresses_by_index();
+        let mut rows = Vec::new();
+        for i in 0..unsafe { (*table).NumEntries } {
+            // SAFETY: `table` is a valid GetIpForwardTable2 allocation with
+            // NumEntries rows; i < NumEntries by the range.
+            let row: *const MIB_IPFORWARD_ROW2 = unsafe { (*table).Table.as_ptr().add(i as usize) };
+            let destination = unsafe { (*row).DestinationPrefix.Prefix };
+            let prefix_len = unsafe { (*row).DestinationPrefix.PrefixLength };
+            let next_hop = unsafe { (*row).NextHop };
+            let next_hop = ipv4_addr_of(next_hop);
+            let interface_index = unsafe { (*row).InterfaceIndex };
+            rows.push(Ipv4RouteRow {
+                destination: ipv4_addr_of(destination),
+                prefix_len,
+                gateway: (next_hop != Ipv4Addr::UNSPECIFIED).then_some(next_hop),
+                interface_address: interface_addresses.get(&interface_index).copied(),
+                metric: unsafe { (*row).Metric }
+                    + interface_metrics
+                        .get(&interface_index)
+                        .copied()
+                        .unwrap_or(0),
+                interface_index,
+            });
+        }
+        unsafe { FreeMibTable(table.cast::<c_void>()) };
+        Ok(rows)
+    }
+
+    /// Rendered `route print`-shaped lines for the diagnostics `route_table`
+    /// contract — the raw surface `agent diag` prints and
+    /// `diag::parse_route_print` parses. The header and column layout follow
+    /// the en-US `route print -4` stable layout (the parser splits five
+    /// columns on whitespace and keys the section on `Active Routes:` +
+    /// `Network Destination`/`Netmask`/`Gateway`, so localized `route print`
+    /// output parsed through the same function is byte-shape compatible);
+    /// interface names come from the `Idx` column of `route print`, resolved
+    /// back to the alias through the interface table.
+    pub fn route_print_lines() -> Result<Vec<String>, NetworkError> {
+        let rows = ipv4_route_rows()?;
+        let mut lines = vec![
+            "======================================================================".to_string(),
+            "Interface List".to_string(),
+            "======================================================================".to_string(),
+            String::new(),
+            "IPv4 Route Table".to_string(),
+            "======================================================================".to_string(),
+            "Active Routes:".to_string(),
+            format!(
+                "{:>24} {:>16} {:>15} {:>15} {:>9}",
+                "Network Destination", "Netmask", "Gateway", "Interface", "Metric"
+            ),
+        ];
+        for row in rows {
+            let via = row
+                .gateway
+                .map_or_else(|| "On-link".to_string(), |gateway| gateway.to_string());
+            let dev = row
+                .interface_address
+                .map(|address| address.to_string())
+                .unwrap_or_else(|| format!("#{}", row.interface_index));
+            lines.push(format!(
+                "{:>15} {:>15} {:>15} {:>15} {:>9}",
+                row.destination,
+                netmask_of(row.prefix_len),
+                via,
+                dev,
+                row.metric
+            ));
+        }
+        lines.push(
+            "=======================================================================".to_string(),
+        );
+        lines.push("Persistent Routes:".to_string());
+        lines.push("  None".to_string());
+        Ok(lines)
+    }
+
+    /// A prefix length as dotted-decimal netmask (the `route print` netmask
+    /// column); an out-of-range length renders as a sensible endpoint rather
+    /// than panicking — a rendering path must never abort.
+    fn netmask_of(prefix_len: u8) -> Ipv4Addr {
+        match prefix_len {
+            0 => Ipv4Addr::UNSPECIFIED,
+            length if length >= 32 => Ipv4Addr::BROADCAST,
+            length => Ipv4Addr::from(u32::MAX ^ (u32::MAX >> length)),
+        }
+    }
+
+    /// `netsh interface ipv4 show subinterfaces`' MTU column, straight from
+    /// `GetIfTable2.Mtu` — the interface MTU reading (was: spawn netsh and
+    /// parse the tabular text). `None` when the alias cannot be resolved
+    /// (interface not present), preserving the old "nothing readable → None"
+    /// contract the drift verdict relies on.
+    pub fn interface_mtu(interface: &str) -> Option<u32> {
+        let luid = luid_of_alias(interface).ok()?;
+        let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        let code = unsafe { GetIfTable2(&mut table) };
+        if code != ERROR_SUCCESS {
+            return None;
+        }
+        let found = (0..unsafe { (*table).NumEntries }).find_map(|i| {
+            // SAFETY: `table` is a valid GetIfTable2 allocation with
+            // NumEntries rows; i < NumEntries by the range.
+            let row: *const MIB_IF_ROW2 = unsafe { (*table).Table.as_ptr().add(i as usize) };
+            (unsafe { (*row).InterfaceLuid.Value } == luid).then(|| unsafe { (*row).Mtu })
+        });
+        unsafe { FreeMibTable(table.cast::<c_void>()) };
+        found
+    }
+
+    /// The IPv4 default routes (destination 0.0.0.0/0), one per kernel row:
+    /// the next hop as a string (the egress layer's `parse_gateway` decides
+    /// on-link/empty), the interface alias, and the complete effective metric
+    /// (route offset + interface metric) — the reading source of
+    /// `egress_outlets_sync` (was: spawn PowerShell `Get-NetRoute` and parse
+    /// its JSON).
+    pub fn ipv4_default_routes() -> Result<Vec<(String, String, u32)>, NetworkError> {
+        let rows = ipv4_route_rows()?;
+        Ok(rows
+            .into_iter()
+            .filter(|row| row.destination == Ipv4Addr::UNSPECIFIED && row.prefix_len == 0)
+            .map(|row| {
+                let interface = alias_of_index(row.interface_index).unwrap_or_default();
+                (
+                    row.gateway
+                        .map(|gateway| gateway.to_string())
+                        .unwrap_or_default(),
+                    interface,
+                    row.metric,
+                )
+            })
+            .collect())
+    }
+
+    /// `(alias, address, prefix)` of every IPv4 unicast address on the
+    /// machine — the reading source of the backend's LAN inventory (was:
+    /// spawn PowerShell `Get-NetIPAddress` and parse its JSON).
+    pub fn ipv4_unicast_addresses() -> Result<Vec<(String, Ipv4Addr, u8)>, NetworkError> {
+        let mut table: *mut MIB_UNICASTIPADDRESS_TABLE = std::ptr::null_mut();
+        let code = unsafe { GetUnicastIpAddressTable(AF_INET, &mut table) };
+        if code != ERROR_SUCCESS {
+            return Err(NetworkError::Io(format!(
+                "read the IPv4 address table failed (Win32 error {code}): {}",
+                crate::windows_routes::win32_error_text(code)
+            )));
+        }
+        let mut entries = Vec::new();
+        for i in 0..unsafe { (*table).NumEntries } {
+            // SAFETY: `table` is a valid GetUnicastIpAddressTable allocation
+            // with NumEntries rows; i < NumEntries by the range.
+            let row: *const MIB_UNICASTIPADDRESS_ROW =
+                unsafe { (*table).Table.as_ptr().add(i as usize) };
+            let address = ipv4_addr_of(unsafe { (*row).Address });
+            if address.is_loopback() || address.is_unspecified() {
+                continue;
+            }
+            let interface_index = unsafe { (*row).InterfaceIndex };
+            let alias = alias_of_index(interface_index).unwrap_or_default();
+            entries.push((alias, address, unsafe { (*row).OnLinkPrefixLength }));
+        }
+        unsafe { FreeMibTable(table.cast::<c_void>()) };
+        Ok(entries)
+    }
+
+    /// The complete metric (interface `Metric`) of one interface by index —
+    /// the read-back gate of the egress re-weight (the plan's `verify_ordering`
+    /// demands a real number; 0 stays "unreadable").
+    pub fn interface_metric(index: u32) -> Result<u32, NetworkError> {
+        let luid = luid_of_index(index)?;
+        metric_of_luid(luid, index)
+    }
+
+    /// `(alias, interface metric)` of every interface — the reading the egress
+    /// re-weight plans against (was: spawn PowerShell `Get-NetIPInterface`
+    /// and parse its JSON).
+    pub fn ipv4_interface_metrics() -> Vec<(String, u32)> {
+        let mut metrics = Vec::new();
+        let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        if unsafe { GetIfTable2(&mut table) } != ERROR_SUCCESS {
+            return metrics;
+        }
+        for i in 0..unsafe { (*table).NumEntries } {
+            // SAFETY: `table` is a valid GetIfTable2 allocation with
+            // NumEntries rows; i < NumEntries by the range.
+            let row: *const MIB_IF_ROW2 = unsafe { (*table).Table.as_ptr().add(i as usize) };
+            let luid = unsafe { (*row).InterfaceLuid.Value };
+            let index = unsafe { (*row).InterfaceIndex };
+            let alias = alias_of_luid(luid);
+            if alias.is_empty() {
+                continue;
+            }
+            // An unreadable metric skips the row (the old JSON reading simply
+            // had no row for it either).
+            if let Ok(metric) = metric_of_luid(luid, index) {
+                metrics.push((alias, metric));
+            }
+        }
+        unsafe { FreeMibTable(table.cast::<c_void>()) };
+        metrics
+    }
+
+    /// The first non-loopback IPv4 address on `interface` — the `-S` source
+    /// for the interface-pinned probe (was: spawn PowerShell
+    /// `Get-NetIPAddress` and parse its JSON). `None` when the alias cannot
+    /// be resolved or the interface carries no usable address (the probe then
+    /// degrades to probeless, exactly as the old reading did).
+    pub fn interface_ipv4(interface: &str) -> Option<Ipv4Addr> {
+        let luid = luid_of_alias(interface).ok()?;
+        interface_primary_address(luid)
+    }
+
+    /// `(alias, NDIS physical medium)` of every interface — the reading the
+    /// egress media join uses (was: spawn PowerShell `Get-NetAdapter` and
+    /// parse its `PhysicalMediaType` text). The raw NDIS value keeps the
+    /// mapping discipline in the plan layer ([media_from_ndis] analog lives
+    /// in egress), never a guessed string.
+    pub fn interface_media() -> Vec<(String, i32)> {
+        let mut media = Vec::new();
+        let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        if unsafe { GetIfTable2(&mut table) } != ERROR_SUCCESS {
+            return media;
+        }
+        for i in 0..unsafe { (*table).NumEntries } {
+            // SAFETY: `table` is a valid GetIfTable2 allocation with
+            // NumEntries rows; i < NumEntries by the range.
+            let row: *const MIB_IF_ROW2 = unsafe { (*table).Table.as_ptr().add(i as usize) };
+            let alias = alias_of_luid(unsafe { (*row).InterfaceLuid.Value });
+            if alias.is_empty() {
+                continue;
+            }
+            media.push((alias, unsafe { (*row).PhysicalMediumType }));
+        }
+        unsafe { FreeMibTable(table.cast::<c_void>()) };
+        media
+    }
+
+    /// Set one interface's IPv4 metric through `SetIpInterfaceEntry`
+    /// (`UseAutomaticMetric = 0` + `Metric = N` — the exact sequence the
+    /// vendor wireguard-nt bindings use; was: spawn
+    /// `netsh interface ipv4 set interface … metric=N store=active`).
+    /// `SetIpInterfaceEntry` writes the active NSI store only (NtDoc:
+    /// `InternalSetIpInterfaceEntry: NsiSetAllParameters(NsiActive, …)`), so
+    /// the ADR-009 non-persistence of `store=active` is preserved.
+    pub fn set_interface_metric(interface: &str, metric: u32) -> Result<(), NetworkError> {
+        let luid = luid_of_alias(interface)?;
+        let mut row = std::mem::MaybeUninit::<MIB_IPINTERFACE_ROW>::zeroed();
+        let code = unsafe {
+            InitializeIpInterfaceEntry(row.as_mut_ptr());
+            let row_ptr = row.as_mut_ptr();
+            (*row_ptr).Family = AF_INET;
+            (*row_ptr).InterfaceLuid = std::mem::transmute::<u64, NET_LUID_LH>(luid);
+            let code = GetIpInterfaceEntry(row_ptr);
+            if code != ERROR_SUCCESS {
+                return Err(classify_route_failure(
+                    code,
+                    &crate::windows_routes::win32_error_text(code),
+                    "set interface metric",
+                    interface,
+                ));
+            }
+            (*row_ptr).UseAutomaticMetric = 0;
+            (*row_ptr).Metric = metric;
+            SetIpInterfaceEntry(row_ptr)
+        };
+        if code != ERROR_SUCCESS {
+            return Err(classify_route_failure(
+                code,
+                &crate::windows_routes::win32_error_text(code),
+                "set interface metric",
+                interface,
+            ));
+        }
+        Ok(())
+    }
+
+    /// The primary IPv4 address on an interface (the column `route print`
+    /// shows as `Interface`), or `None` when the interface carries none.
+    pub fn interface_primary_address(luid: u64) -> Option<Ipv4Addr> {
+        let mut table: *mut MIB_UNICASTIPADDRESS_TABLE = std::ptr::null_mut();
+        let code = unsafe { GetUnicastIpAddressTable(AF_INET, &mut table) };
+        if code != ERROR_SUCCESS {
+            return None;
+        }
+        let mut found = None;
+        for i in 0..unsafe { (*table).NumEntries } {
+            // SAFETY: `table` is a valid GetUnicastIpAddressTable allocation
+            // with NumEntries rows; i < NumEntries by the range.
+            let row: *const MIB_UNICASTIPADDRESS_ROW =
+                unsafe { (*table).Table.as_ptr().add(i as usize) };
+            if unsafe { (*row).InterfaceLuid.Value } != luid {
+                continue;
+            }
+            let address = ipv4_addr_of(unsafe { (*row).Address });
+            if !address.is_loopback() && !address.is_unspecified() {
+                found = Some(address);
+                break;
+            }
+        }
+        unsafe { FreeMibTable(table.cast::<c_void>()) };
+        found
+    }
+
+    /// The interface metric table by index (`GetIpInterfaceEntry` per
+    /// interface — cheap in-process calls; a failure skips that interface's
+    /// metric, i.e. the effective metric falls back to the route offset,
+    /// exactly what an unreadable metric means).
+    fn interface_metrics_by_index() -> std::collections::HashMap<u32, u32> {
+        let mut metrics = std::collections::HashMap::new();
+        let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        if unsafe { GetIfTable2(&mut table) } != ERROR_SUCCESS {
+            return metrics;
+        }
+        for i in 0..unsafe { (*table).NumEntries } {
+            // SAFETY: `table` is a valid GetIfTable2 allocation with
+            // NumEntries rows; i < NumEntries by the range.
+            let row: *const MIB_IF_ROW2 = unsafe { (*table).Table.as_ptr().add(i as usize) };
+            let index = unsafe { (*row).InterfaceIndex };
+            let luid = unsafe { (*row).InterfaceLuid.Value };
+            if let Ok(metric) = metric_of_luid(luid, index) {
+                metrics.insert(index, metric);
+            }
+        }
+        unsafe { FreeMibTable(table.cast::<c_void>()) };
+        metrics
+    }
+
+    /// The primary address of every interface by index (for the `route print`
+    /// `Interface` column and the alias-by-IP mapping).
+    fn primary_addresses_by_index() -> std::collections::HashMap<u32, Ipv4Addr> {
+        let mut addresses = std::collections::HashMap::new();
+        let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        if unsafe { GetIfTable2(&mut table) } != ERROR_SUCCESS {
+            return addresses;
+        }
+        for i in 0..unsafe { (*table).NumEntries } {
+            // SAFETY: `table` is a valid GetIfTable2 allocation with
+            // NumEntries rows; i < NumEntries by the range.
+            let row: *const MIB_IF_ROW2 = unsafe { (*table).Table.as_ptr().add(i as usize) };
+            let index = unsafe { (*row).InterfaceIndex };
+            let luid = unsafe { (*row).InterfaceLuid.Value };
+            if let Some(address) = interface_primary_address(luid) {
+                addresses.insert(index, address);
+            }
+        }
+        unsafe { FreeMibTable(table.cast::<c_void>()) };
+        addresses
+    }
+
+    /// `GetIpInterfaceEntry` for one interface by LUID (the family pinned to
+    /// IPv4); the caller supplies the index for error messages.
+    fn metric_of_luid(luid: u64, index: u32) -> Result<u32, NetworkError> {
+        let mut row = std::mem::MaybeUninit::<MIB_IPINTERFACE_ROW>::zeroed();
+        unsafe {
+            InitializeIpInterfaceEntry(row.as_mut_ptr());
+            let row_ptr = row.as_mut_ptr();
+            (*row_ptr).Family = AF_INET;
+            (*row_ptr).InterfaceLuid = std::mem::transmute::<u64, NET_LUID_LH>(luid);
+            let code = GetIpInterfaceEntry(row_ptr);
+            if code != ERROR_SUCCESS {
+                return Err(NetworkError::Io(format!(
+                    "read the interface metric of index {index} failed (Win32 error {code}): {}",
+                    crate::windows_routes::win32_error_text(code)
+                )));
+            }
+            Ok((*row_ptr).Metric)
+        }
+    }
+
     /// The alias of an interface LUID (empty when the LUID is unknown).
-    #[allow(dead_code)] // read-back helper for the egress/netsh faces (batch 4 later steps)
     pub fn alias_of_luid(luid: u64) -> String {
         let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
         let code = unsafe { GetIfTable2(&mut table) };
@@ -546,6 +974,13 @@ pub mod exec {
         });
         unsafe { FreeMibTable(table.cast::<c_void>()) };
         found.unwrap_or_default()
+    }
+
+    /// The alias of an interface by index.
+    fn alias_of_index(index: u32) -> Option<String> {
+        let luid = luid_of_index(index).ok()?;
+        let alias = alias_of_luid(luid);
+        (!alias.is_empty()).then_some(alias)
     }
 
     /// An IPv4 address as the `IN_ADDR` union the SOCKADDR_INET rows carry

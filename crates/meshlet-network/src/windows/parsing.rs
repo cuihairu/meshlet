@@ -1,4 +1,4 @@
-use crate::{DefaultRoute, NetworkError};
+use crate::NetworkError;
 use std::net::Ipv4Addr;
 
 /// Parse `reg query IPEnableRouter` output into a boolean (`0x1` → true,
@@ -47,108 +47,6 @@ pub(super) fn parse_netsh_interface_ipv4_address(text: &str) -> Option<std::net:
         }
     }
     None
-}
-
-pub(super) fn mask_to_prefix(mask: &str) -> u8 {
-    let octets: Vec<u8> = mask.split('.').filter_map(|s| s.parse().ok()).collect();
-    if octets.len() != 4 {
-        return 0;
-    }
-    octets.iter().map(|b| b.count_ones() as u8).sum()
-}
-
-/// Parse the IPv4 default routes out of `route print` output.
-///
-/// The IPv4 table prints one row per route:
-/// ```text
-/// Network Destination        Netmask          Gateway       Interface  Metric
-///           0.0.0.0          0.0.0.0     192.168.88.1  192.168.88.117    100
-/// ```
-/// Rows are matched on their five whitespace-separated fields rather than on
-/// column offsets, because the widths shift with the longest value.
-///
-/// **Section headers are localized** (`IPv4 Route Table` / `IPv4 路由表`), so
-/// the section is delimited by the *rule* line (`====`) sequence instead of by
-/// header text: the IPv4 table is the section that contains the
-/// `0.0.0.0 0.0.0.0 <gateway> <iface> <metric>` rows at all. A row is accepted
-/// only when all five fields parse as the expected kinds, which the IPv6 table
-/// (3 columns) and the interface list can never satisfy — so no localization
-/// assumption is needed and the parse survives any OS language.
-///
-/// `route print` reports the interface **address**, not its alias, so
-/// `alias_by_ip` maps it back to the name the egress layer compares against
-/// (`WLAN 7`). When it cannot be resolved the address is kept, which still
-/// identifies the outlet.
-pub(super) fn parse_route_print_default_routes(
-    text: &str,
-    alias_by_ip: &std::collections::BTreeMap<String, String>,
-) -> Vec<DefaultRoute> {
-    // Walk one section at a time, delimited by the `====` rule lines. The
-    // section is classified by what it contains, not by its (localized) title:
-    // only the IPv4 route table has 5-column rows whose gateway and interface
-    // are both IPv4 literals. IPv6 rows have 3 columns and are skipped by the
-    // shape check below, and the interface list never parses as such a row.
-    let mut routes = Vec::new();
-    let mut section: Vec<&str> = Vec::new();
-    let mut sections: Vec<Vec<&str>> = Vec::new();
-    for line in text.lines() {
-        if line.trim().starts_with("====") {
-            if !section.is_empty() {
-                sections.push(std::mem::take(&mut section));
-            }
-            continue;
-        }
-        section.push(line);
-    }
-    if !section.is_empty() {
-        sections.push(section);
-    }
-    for section in sections {
-        // Classify the section by evidence: the IPv4 route table is the one
-        // containing the `Network Destination`/`网络目标` header plus
-        // `Netmask`; only there may a default route be read. This keeps an
-        // IPv6 row that happens to start with `0.0.0.0 0.0.0.0` out.
-        let is_ipv4_table = section.iter().any(|line| {
-            let t = line.trim();
-            // Header markers are localized; both spellings are accepted, and
-            // the Netmask column is IPv4-only (the IPv6 table has no netmask).
-            (t.contains("Netmask") || t.contains("网络掩码"))
-                && (t.contains("Gateway") || t.contains("网关"))
-                && (t.contains("Destination") || t.contains("网络目标"))
-        });
-        if !is_ipv4_table {
-            continue;
-        }
-        for line in section {
-            let trimmed = line.trim();
-            let fields: Vec<&str> = trimmed.split_whitespace().collect();
-            if fields.len() != 5 || fields[0] != "0.0.0.0" || fields[1] != "0.0.0.0" {
-                continue;
-            }
-            // Gateway must be an IPv4 literal, and the interface column must be
-            // an address too.
-            if fields[2].parse::<std::net::Ipv4Addr>().is_err()
-                || fields[3].parse::<std::net::Ipv4Addr>().is_err()
-            {
-                continue;
-            }
-            let Ok(metric) = fields[4].parse::<u32>() else {
-                continue;
-            };
-            let interface = alias_by_ip
-                .get(fields[3])
-                .cloned()
-                .unwrap_or_else(|| fields[3].to_string());
-            routes.push(DefaultRoute {
-                // An on-link default route prints 0.0.0.0 as the gateway; the
-                // raw text is kept so the egress layer's parse_gateway decides.
-                via: fields[2].to_string(),
-                interface,
-                metric,
-            });
-        }
-    }
-    routes
 }
 
 /// Windows LAN interface verdict (§12 P2P candidate criterion, mirroring Linux

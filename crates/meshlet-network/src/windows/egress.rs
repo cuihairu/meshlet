@@ -10,28 +10,28 @@
 //!   InterfaceMetric`, and the route-level metric can never dominate an
 //!   interface whose own metric is 9999+ (e.g. a virtual adapter). The only
 //!   lever that always wins is the **interface metric**, so this module
-//!   re-weights `Get-NetIPInterface` metrics through
-//!   `netsh interface ipv4 set interface ... metric=N store=active`.
+//!   re-weights it through in-process `SetIpInterfaceEntry` calls
+//!   (`UseAutomaticMetric = 0` + `Metric = N`).
 //!
-//! `store=active` keeps the semantics of ADR-009: nothing survives a reboot,
-//! and the agent replay re-arms the configured order.
+//! `SetIpInterfaceEntry` writes the active store only (NtDoc:
+//! `InternalSetIpInterfaceEntry: NsiSetAllParameters(NsiActive, …)`), which
+//! keeps the semantics of ADR-009: nothing survives a reboot, and the agent
+//! replay re-arms the configured order.
 //!
 //! Same discipline as the Linux executor primitive: the plan is a pure
 //! function ([plan_interface_metrics]), the apply is a delta-only, idempotent
-//! `netsh` invocation set, and success is claimed only after a **read-back
-//! gate** — the kernel's default-route ordering must agree with the plan or
-//! the error is named, never a silent win.
+//! set of `SetIpInterfaceEntry` calls, and success is claimed only after a
+//! **read-back gate** — the kernel's default-route ordering must agree with
+//! the plan or the error is named, never a silent win.
 //!
 //! Probes are interface-pinned: `ping -S <interface-ipv4> <gateway>` (the
 //! Windows spelling of Linux's `ping -I <iface>`), so an outlet is judged on
 //! its own path, not on whatever the kernel currently prefers.
 
 use std::net::Ipv4Addr;
-use std::process::Command;
 
 use meshlet_netdriver::{DefaultRoute, MediaType};
 
-use crate::windows_console::NoWindowCommand;
 use crate::NetworkError;
 
 /// Ordered outlets get interface metrics `100, 200, 300, …` (same ladder as
@@ -58,8 +58,8 @@ pub struct WindowsEgressOutlet {
     pub gateway: Option<Ipv4Addr>,
     /// Effective metric (RouteMetric + InterfaceMetric); `0` = unknown.
     pub metric: u32,
-    /// Physical medium of the interface (from `Get-NetAdapter
-    /// PhysicalMediaType`, name-based classification as the fallback).
+    /// Physical medium of the interface (from `GetIfTable2
+    /// PhysicalMediumType`, name-based classification as the fallback).
     pub media: MediaType,
 }
 
@@ -68,170 +68,61 @@ pub struct WindowsEgressOutlet {
 /// a host without one simply yields an empty list. Multiple rows on one
 /// interface are legal here (the diagnostics layer flags the drift).
 pub fn read_default_routes_sync() -> Vec<DefaultRoute> {
-    super::diagnostics::powershell_json(
-        "Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { [PSCustomObject]@{ via=$_.NextHop; interface=$_.InterfaceAlias; metric=([int]$_.RouteMetric + [int]$_.InterfaceMetric) } } | ConvertTo-Json -Compress",
-    )
-    .map(parse_default_routes_json)
-    .unwrap_or_default()
-}
-
-/// Parse the `Get-NetRoute` JSON (single object when one route exists,
-/// array otherwise). `via` values that name no IPv4 gateway (`0.0.0.0`,
-/// empty, localized "on-link" text) become `None` in
-/// [`WindowsEgressOutlet::gateway`]; the raw text stays available to the
-/// diagnostics layer through [`DefaultRoute`].
-pub fn parse_default_routes_json(value: serde_json::Value) -> Vec<DefaultRoute> {
-    let rows: Vec<serde_json::Value> = match value {
-        serde_json::Value::Array(arr) => arr,
-        obj @ serde_json::Value::Object(_) => vec![obj],
-        _ => Vec::new(),
-    };
-    rows.into_iter()
-        .map(|item| {
-            let obj = match item.as_object() {
-                Some(o) => o,
-                None => {
-                    return DefaultRoute {
-                        via: String::new(),
-                        interface: String::new(),
-                        metric: 0,
-                    }
-                }
-            };
-            let str_field = |key: &str| {
-                obj.get(key)
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string()
-            };
-            let metric = obj
-                .get("metric")
-                .and_then(|v| v.as_u64())
-                .unwrap_or_default() as u32;
-            DefaultRoute {
-                via: str_field("via"),
-                interface: str_field("interface"),
-                metric,
-            }
+    crate::windows_routes::exec::ipv4_default_routes()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(via, interface, metric)| DefaultRoute {
+            via,
+            interface,
+            metric,
         })
         .collect()
 }
 
-/// Parse the `Get-NetIPInterface` JSON into `(interface, metric)` rows.
-pub fn parse_interface_metrics_json(value: serde_json::Value) -> Vec<(String, u32)> {
-    let rows: Vec<serde_json::Value> = match value {
-        serde_json::Value::Array(arr) => arr,
-        obj @ serde_json::Value::Object(_) => vec![obj],
-        _ => Vec::new(),
-    };
-    rows.into_iter()
-        .filter_map(|item| {
-            let obj = item.as_object()?;
-            let interface = obj.get("interface")?.as_str()?.to_string();
-            let metric = obj.get("metric")?.as_u64()? as u32;
-            Some((interface, metric))
-        })
-        .collect()
+/// Read every interface's effective metric (`GetIpInterfaceEntry`, in
+/// process) — the `(interface, metric)` rows the planner re-weights against.
+/// A failed table read yields an empty map: no rows is the same reading the
+/// old `Get-NetIPInterface` query produced on failure (the plan then names
+/// the unreadable ordered uplink instead of guessing).
+pub fn read_interface_metrics_sync() -> Vec<(String, u32)> {
+    crate::windows_routes::exec::ipv4_interface_metrics()
 }
 
-/// Parse the `Get-NetIPAddress` JSON into the interface's first IPv4 address
-/// (the `-S` source for the pinned probe). Empty/absent yields `None`.
-pub fn parse_interface_ipv4_json(value: serde_json::Value) -> Option<String> {
-    let rows: Vec<serde_json::Value> = match value {
-        serde_json::Value::Array(arr) => arr,
-        obj @ serde_json::Value::Object(_) => vec![obj],
-        _ => Vec::new(),
-    };
-    rows.into_iter().find_map(|item| {
-        let obj = item.as_object()?;
-        let ip = obj.get("ip_address")?.as_str()?;
-        ip.parse::<Ipv4Addr>().ok().map(|_| ip.to_string())
-    })
-}
-
-/// The pinned-probe source lookup script: enumerate every IPv4 address and
-/// pick the first row whose `InterfaceAlias` **equals** the interface name.
-/// `-eq` is plain string equality, so bracketed aliases (`ZeroTier One
-/// [db64858f…]`) match literally — `Get-NetIPAddress -InterfaceAlias
-/// '<alias>'` would instead read the alias as a wildcard pattern and match
-/// nothing, silently degrading the probe to probeless (the same trap that
-/// moved the diagnostics collector onto `InterfaceIndex`). Matching by
-/// equality keeps this read free of any outlet-structure change (no
-/// interface index threaded through [`WindowsEgressOutlet`]). Single-quote
-/// escaping keeps an alias containing a quote from breaking out of the
-/// PowerShell string literal.
-fn interface_ipv4_script(interface: &str) -> String {
-    let alias = interface.replace('\'', "''");
-    format!(
-        "Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | \
-         Where-Object {{ $_.InterfaceAlias -eq '{alias}' }} | \
-         Select-Object -First 1 | \
-         ForEach-Object {{ [PSCustomObject]@{{ ip_address=$_.IPAddress }} }} | \
-         ConvertTo-Json -Compress"
-    )
-}
-
-/// Parse the `Get-NetAdapter` JSON into `(interface, physical media)` rows.
-pub fn parse_adapter_media_json(value: serde_json::Value) -> Vec<(String, String)> {
-    let rows: Vec<serde_json::Value> = match value {
-        serde_json::Value::Array(arr) => arr,
-        obj @ serde_json::Value::Object(_) => vec![obj],
-        _ => Vec::new(),
-    };
-    rows.into_iter()
-        .filter_map(|item| {
-            let obj = item.as_object()?;
-            let interface = obj.get("interface")?.as_str()?.to_string();
-            let media = obj
-                .get("media")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            Some((interface, media))
-        })
-        .collect()
-}
-
-/// Map a `PhysicalMediaType` reading (with the interface alias for the
-/// name-based fallback) onto the shared [`MediaType`] classification:
+/// Map a raw NDIS `PhysicalMediumType` reading (with the interface alias for
+/// the name-based fallback) onto the shared [`MediaType`] classification:
 ///
-/// - `Native802.11` / `802.11` → Wi-Fi (a physical radio)
-/// - `802.3` → Ethernet (a physical NIC)
-/// - empty / `Unspecified` → fall back to the interface-name classifier
+/// - `Native802_11` (9) / `WirelessLan` (1) → Wi-Fi (a physical radio);
+///   `802_3` (14) → Ethernet (a physical NIC);
+/// - `Unspecified` (0) → fall back to the interface-name classifier
 ///   (`classify_media`), which catches the well-known virtual overlays
 ///   (ZeroTier, Tailscale, vEthernet, WireGuard, TAP …) by name;
 /// - anything else → `Virtual` (a software adapter reporting an exotic
 ///   medium is never treated as an independent uplink).
-pub fn media_from_physical(physical: &str, interface: &str) -> MediaType {
-    let lowered = physical.trim().to_lowercase();
-    if lowered.contains("802.11") {
-        MediaType::Wifi
-    } else if lowered == "802.3" {
-        MediaType::Ethernet
-    } else if lowered.is_empty() || lowered == "unspecified" {
-        meshlet_netdriver::classify_media(interface)
-    } else {
-        MediaType::Virtual
+pub fn media_from_ndis(physical: i32, interface: &str) -> MediaType {
+    const NDIS_PHYSICAL_MEDIUM_UNSPECIFIED: i32 = 0;
+    const NDIS_PHYSICAL_MEDIUM_WIRELESS_LAN: i32 = 1;
+    const NDIS_PHYSICAL_MEDIUM_NATIVE_802_11: i32 = 9;
+    const NDIS_PHYSICAL_MEDIUM_IEEE_802_3: i32 = 14;
+    match physical {
+        NDIS_PHYSICAL_MEDIUM_WIRELESS_LAN | NDIS_PHYSICAL_MEDIUM_NATIVE_802_11 => MediaType::Wifi,
+        NDIS_PHYSICAL_MEDIUM_IEEE_802_3 => MediaType::Ethernet,
+        NDIS_PHYSICAL_MEDIUM_UNSPECIFIED => meshlet_netdriver::classify_media(interface),
+        _ => MediaType::Virtual,
     }
 }
 
-/// Read every adapter's physical medium (`Get-NetAdapter PhysicalMediaType`).
-/// A failed query yields an empty map — the name-based fallback then drives
-/// the classification (never a fabricated "physical" verdict).
+/// Read every adapter's physical medium (`GetIfTable2
+/// PhysicalMediumType`, in process). A failed query yields an empty map —
+/// the name-based fallback then drives the classification (never a
+/// fabricated "physical" verdict).
 pub fn read_adapter_media_sync() -> Vec<(String, MediaType)> {
-    super::diagnostics::powershell_json(
-        "Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object { [PSCustomObject]@{ interface=$_.InterfaceAlias; media=[string]$_.PhysicalMediaType } } | ConvertTo-Json -Compress",
-    )
-    .map(|v| {
-        parse_adapter_media_json(v)
-            .into_iter()
-            .map(|(interface, media)| {
-                let kind = media_from_physical(&media, &interface);
-                (interface, kind)
-            })
-            .collect()
-    })
-    .unwrap_or_default()
+    crate::windows_routes::exec::interface_media()
+        .into_iter()
+        .map(|(interface, physical)| {
+            let kind = media_from_ndis(physical, &interface);
+            (interface, kind)
+        })
+        .collect()
 }
 
 /// Turn a diagnostics-layer default-route reading into outlets (the kernel
@@ -250,7 +141,7 @@ pub fn outlets_from_default_routes(
                 .find(|(name, _)| name == &r.interface)
                 .map(|(_, m)| *m)
                 // No adapter reading: fall back to the name classifier so a
-                // missing Get-NetAdapter row never upgrades an overlay to
+                // missing GetIfTable2 row never upgrades an overlay to
                 // "physical".
                 .unwrap_or_else(|| meshlet_netdriver::classify_media(&r.interface));
             WindowsEgressOutlet {
@@ -321,7 +212,7 @@ pub fn plan_interface_metrics(
         // Only a positively-identified physical NIC may be armed: a virtual
         // overlay rides on a physical uplink (when the uplink dies the overlay
         // dies with it, so it is never an independent failover path), and an
-        // `Unknown` medium means `Get-NetAdapter` reported neither 802.11 nor
+        // `Unknown` medium means `GetIfTable2` reported neither 802.11 nor
         // 802.3 and the name classifier matched nothing — no evidence this is
         // a real uplink, so fail closed. Reject before any kernel change
         // (named cause, never a silent skip).
@@ -330,7 +221,7 @@ pub fn plan_interface_metrics(
                 Some("is a virtual overlay (rides on a physical uplink)")
             }
             MediaType::Unknown => Some(
-                "has no positive physical-medium evidence (Get-NetAdapter reported neither Wi-Fi nor Ethernet)",
+                "has no positive physical-medium evidence (GetIfTable2 reported neither Wi-Fi nor Ethernet)",
             ),
             MediaType::Wifi | MediaType::Ethernet => None,
         };
@@ -382,7 +273,7 @@ pub fn plan_interface_metrics(
             None => {
                 if order.contains(name) {
                     return Err(NetworkError::Io(format!(
-                        "active-backup order names uplink {name} whose interface metrics cannot be read (Get-NetIPInterface)"
+                        "active-backup order names uplink {name} whose interface metrics cannot be read (GetIpInterfaceEntry)"
                     )));
                 }
             }
@@ -467,38 +358,6 @@ pub fn verify_ordering(
     Ok(())
 }
 
-/// The named-argument form of netsh (`interface=WLAN 7` stays one argv
-/// token; command-line quoting belongs to the process builder — the same
-/// field-tested discipline as [crate::windows_routes]).
-fn named_value(key: &str, value: &str) -> String {
-    format!("{key}={value}")
-}
-
-fn set_interface_metric(interface: &str, metric: u32) -> Result<(), NetworkError> {
-    let out = Command::new("netsh")
-        .args([
-            "interface",
-            "ipv4",
-            "set",
-            "interface",
-            &named_value("interface", interface),
-            &format!("metric={metric}"),
-            "store=active",
-        ])
-        .no_window()
-        .output()
-        .map_err(|error| NetworkError::Io(format!("spawn netsh: {error}")))?;
-    if !out.status.success() {
-        return Err(crate::windows_routes::classify_route_failure(
-            out.status.code().unwrap_or(1) as u32,
-            &crate::windows_console::decode_output(&out.stderr),
-            "set interface metric",
-            interface,
-        ));
-    }
-    Ok(())
-}
-
 impl super::backend::WindowsNetworkBackend {
     /// Read every kernel IPv4 default route as outlets, lowest effective
     /// metric first — the readings the manager bootstrap-verifies and probes.
@@ -514,8 +373,8 @@ impl super::backend::WindowsNetworkBackend {
     /// NET-STAB-09 executor primitive (Windows): re-weight the outlets'
     /// **interface metrics** so `order` becomes the active path
     /// (active-backup). Delta-only and idempotent — interfaces already at
-    /// their target metric issue no netsh command, and virtual overlays are
-    /// never re-weighted (only physical NICs are eligible).
+    /// their target metric issue no `SetIpInterfaceEntry` call, and virtual
+    /// overlays are never re-weighted (only physical NICs are eligible).
     ///
     /// Returns the post-apply outlets **after a read-back gate**: success is
     /// claimed only when the kernel's default-route ordering agrees with the
@@ -528,18 +387,18 @@ impl super::backend::WindowsNetworkBackend {
         let before = read_default_routes_sync();
         let outlets = outlets_from_default_routes(&before, &media);
 
-        let metrics_value = super::diagnostics::powershell_json(
-            "Get-NetIPInterface -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { [PSCustomObject]@{ interface=$_.InterfaceAlias; metric=[int]$_.InterfaceMetric } } | ConvertTo-Json -Compress",
-        )
-        .ok_or_else(|| {
-            NetworkError::Io("cannot read interface metrics (Get-NetIPInterface)".to_string())
-        })?;
-        let if_metrics = parse_interface_metrics_json(metrics_value);
+        let metrics_value = read_interface_metrics_sync();
+        if metrics_value.is_empty() {
+            return Err(NetworkError::Io(
+                "cannot read interface metrics (GetIpInterfaceEntry)".to_string(),
+            ));
+        }
+        let if_metrics = metrics_value;
 
         let deltas = plan_interface_metrics(&outlets, &if_metrics, order)?;
 
         for (interface, metric) in &deltas {
-            set_interface_metric(interface, *metric)?;
+            crate::windows_routes::exec::set_interface_metric(interface, *metric)?;
         }
 
         let after = outlets_from_default_routes(&read_default_routes_sync(), &media);
@@ -551,8 +410,7 @@ impl super::backend::WindowsNetworkBackend {
     /// when the interface has none (no pinned probe is possible — the manager
     /// treats the outlet as probeless evidence, never as healthy).
     pub fn interface_ipv4_sync(&self, interface: &str) -> Option<String> {
-        let value = super::diagnostics::powershell_json(&interface_ipv4_script(interface))?;
-        parse_interface_ipv4_json(value)
+        crate::windows_routes::exec::interface_ipv4(interface).map(|ip| ip.to_string())
     }
 
     /// One interface-pinned probe (`ping -S <interface-ip> <gateway>`,
@@ -815,26 +673,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_default_routes_single_object_and_array() {
-        let single = serde_json::json!({
-            "via": "192.168.88.1", "interface": "WLAN 7", "metric": 35
-        });
-        let routes = parse_default_routes_json(single);
-        assert_eq!(routes.len(), 1);
-        assert_eq!(routes[0].via, "192.168.88.1");
-        assert_eq!(routes[0].interface, "WLAN 7");
-        assert_eq!(routes[0].metric, 35);
-
-        let arr = serde_json::json!([
-            {"via": "25.255.255.254", "interface": "ZeroTier One [db64858fedb29f06]", "metric": 10034},
-            {"via": "", "interface": "Ethernet", "metric": 0}
-        ]);
-        let routes = parse_default_routes_json(arr);
-        assert_eq!(routes.len(), 2);
-        assert_eq!(routes[0].interface, "ZeroTier One [db64858fedb29f06]");
-    }
-
-    #[test]
     fn outlets_sort_by_metric_and_classify_gateways() {
         let routes = vec![
             DefaultRoute {
@@ -896,87 +734,15 @@ mod tests {
     }
 
     #[test]
-    fn media_from_physical_maps_ndis_kinds() {
-        assert_eq!(media_from_physical("Native802.11", "any"), MediaType::Wifi);
-        assert_eq!(media_from_physical("802.3", "any"), MediaType::Ethernet);
-        // Unspecified/empty: the name classifier decides.
-        assert_eq!(
-            media_from_physical("Unspecified", "ZeroTier One [x]"),
-            MediaType::Virtual
-        );
-        assert_eq!(
-            media_from_physical("", "vEthernet (WSL)"),
-            MediaType::Virtual
-        );
-        assert_eq!(
-            media_from_physical("Unspecified", "WLAN 7"),
-            MediaType::Wifi
-        );
+    fn media_from_ndis_maps_ndis_values() {
+        assert_eq!(media_from_ndis(9, "any"), MediaType::Wifi); // Native802_11
+        assert_eq!(media_from_ndis(1, "any"), MediaType::Wifi); // WirelessLan
+        assert_eq!(media_from_ndis(14, "any"), MediaType::Ethernet); // 802_3
+                                                                     // Unspecified (0): the name classifier decides.
+        assert_eq!(media_from_ndis(0, "ZeroTier One [x]"), MediaType::Virtual);
+        assert_eq!(media_from_ndis(0, "vEthernet (WSL)"), MediaType::Virtual);
+        assert_eq!(media_from_ndis(0, "WLAN 7"), MediaType::Wifi);
         // An exotic medium is never treated as an independent uplink.
-        assert_eq!(media_from_physical("Tunnel", "any"), MediaType::Virtual);
-    }
-
-    #[test]
-    fn parse_adapter_media_single_and_array() {
-        let single = serde_json::json!({"interface": "WLAN 7", "media": "Native802.11"});
-        assert_eq!(
-            parse_adapter_media_json(single),
-            vec![("WLAN 7".to_string(), "Native802.11".to_string())]
-        );
-        let arr = serde_json::json!([
-            {"interface": "以太网", "media": "802.3"},
-            {"interface": "vEthernet (WSL)", "media": ""}
-        ]);
-        assert_eq!(parse_adapter_media_json(arr).len(), 2);
-    }
-
-    #[test]
-    fn parse_interface_metrics_single_and_array() {
-        let single = serde_json::json!({"interface": "WLAN 7", "metric": 25});
-        assert_eq!(
-            parse_interface_metrics_json(single),
-            vec![("WLAN 7".to_string(), 25)]
-        );
-        let arr = serde_json::json!([
-            {"interface": "wan", "metric": 100},
-            {"interface": "broken", "metric": "n/a"}
-        ]);
-        assert_eq!(
-            parse_interface_metrics_json(arr),
-            vec![("wan".to_string(), 100)]
-        );
-    }
-
-    #[test]
-    fn parse_interface_ipv4_first_address() {
-        let single = serde_json::json!({"ip_address": "192.168.88.20"});
-        assert_eq!(
-            parse_interface_ipv4_json(single),
-            Some("192.168.88.20".to_string())
-        );
-        let arr = serde_json::json!([
-            {"ip_address": "fe80::1"},
-            {"ip_address": "192.168.88.20"}
-        ]);
-        assert_eq!(
-            parse_interface_ipv4_json(arr),
-            Some("192.168.88.20".to_string())
-        );
-        assert_eq!(parse_interface_ipv4_json(serde_json::json!(null)), None);
-    }
-
-    #[test]
-    fn interface_ipv4_script_matches_alias_exactly_not_as_wildcard() {
-        // A bracketed alias is a wildcard character class for `-InterfaceAlias`,
-        // so the script must compare by equality and carry the alias verbatim.
-        let script = interface_ipv4_script("ZeroTier One [db64858fedb29f06]");
-        assert!(
-            script.contains("-eq 'ZeroTier One [db64858fedb29f06]'"),
-            "{script}"
-        );
-        assert!(!script.contains("-InterfaceAlias"), "{script}");
-        // A quote in the alias cannot break out of the PowerShell literal.
-        let quoted = interface_ipv4_script("it's");
-        assert!(quoted.contains("-eq 'it''s'"), "{quoted}");
+        assert_eq!(media_from_ndis(5, "any"), MediaType::Virtual);
     }
 }
