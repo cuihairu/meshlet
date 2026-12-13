@@ -97,6 +97,15 @@ meshlet-agent = { path = "apps/agent" }
 # for the exact delta; upstream is untouched otherwise).
 [patch.crates-io]
 wireguard-nt = { path = "vendor/wireguard-nt" }
+# ssh2-config-rs 0.7.2 vendored with the gix build-dependency dropped: the
+# upstream build script only regenerates the parser from openssh sources when
+# RELOAD_SSH_ALGO is set (never in a normal build), yet it pins gix 0.78,
+# which carries the Dependabot high-severity advisories (gix-fs/gix-pack/
+# gix-transport) that no `cargo update` can clear (^0.78 excludes the patched
+# 0.83.0 line) and ssh2-config-rs has no newer release. `src/` is
+# byte-identical to the published crate (vendor/ssh2-config-rs/Cargo.toml
+# header records the exact delta).
+ssh2-config-rs = { path = "vendor/ssh2-config-rs" }
 
 [profile.release]
 lto = "thin"
