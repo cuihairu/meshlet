@@ -57,6 +57,38 @@ export interface Commands {
   };
   /** Agent's ssh-sync.json status; `null` = no sync round recorded yet. */
   get_ssh_sync_status: { args: undefined; result: SshSyncStatusView | null };
+  /**
+   * Persist `[dataplane.direct_connect]` (enabled / listen_port /
+   * lan_discovery); takes effect on the next agent restart.
+   */
+  set_direct_connect: {
+    args: { enabled: boolean; listenPort: number; lanDiscovery: boolean };
+    result: void;
+  };
+  /**
+   * Persist `[dataplane.egress]` name lists (validated: no duplicates, metered
+   * ⊆ active_backup). Only edits configuration — the feature runs only while
+   * the lists are non-empty.
+   */
+  set_egress: {
+    args: { activeBackup: string[]; metered: string[] };
+    result: void;
+  };
+  /** Persist `[mcp]` (enabled / port); port 0 = random, applied on restart. */
+  set_mcp: { args: { enabled: boolean; port: number }; result: void };
+  /**
+   * Persist `[upgrade]` schedule (enabled / check_interval_secs ≥ 1);
+   * `channel` has its own `set_channel` path.
+   */
+  set_upgrade: {
+    args: { enabled: boolean; checkIntervalSecs: number };
+    result: void;
+  };
+  /** Persist `[tray]` (notifications / status_notifier_item), applied on restart. */
+  set_tray: {
+    args: { notifications: boolean; statusNotifierItem: boolean };
+    result: void;
+  };
   get_commands: { args: undefined; result: CommandEntry[] };
   get_diag: { args: undefined; result: NetworkDiagnostics };
   get_autostart: { args: undefined; result: boolean };

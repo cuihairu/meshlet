@@ -46,6 +46,34 @@ export interface ConfigView {
   ssh_config_sync_enabled: boolean | null;
   /** `[ssh_config_sync] manage_include`; `null` = section absent → false. */
   ssh_config_sync_manage_include: boolean | null;
+  /**
+   * `[dataplane.direct_connect] enabled`; `null` = key absent → the agent
+   * default applies (true, direct connect on).
+   */
+  direct_connect_enabled: boolean | null;
+  /** `[dataplane.direct_connect] listen_port`; `null` = absent → default 51820. */
+  direct_connect_listen_port: number | null;
+  /** `[dataplane.direct_connect] lan_discovery`; `null` = absent → default false. */
+  direct_connect_lan_discovery: boolean | null;
+  /**
+   * `[dataplane.egress] active_backup` interface names; `null` = key absent,
+   * `[]` = explicitly empty (feature off).
+   */
+  egress_active_backup: string[] | null;
+  /** `[dataplane.egress] metered` names (subset of `active_backup`). */
+  egress_metered: string[] | null;
+  /** `[mcp] enabled`; `null` = absent → default false (no loopback listener). */
+  mcp_enabled: boolean | null;
+  /** `[mcp] port`; `null` = absent → default 0 (random port). */
+  mcp_port: number | null;
+  /** `[upgrade] enabled`; `null` = absent → default false. */
+  upgrade_enabled: boolean | null;
+  /** `[upgrade] check_interval_secs`; `null` = absent → default 86400. */
+  upgrade_check_interval_secs: number | null;
+  /** `[tray] notifications`; `null` = absent → default false. */
+  tray_notifications: boolean | null;
+  /** `[tray] status_notifier_item`; `null` = absent → default false. */
+  tray_status_notifier_item: boolean | null;
 }
 
 /**

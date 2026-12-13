@@ -26,6 +26,11 @@ const t = dictionary({
     readFailed: 'Read failed: ', statusUnknown: 'Unknown', statusError: 'Cannot read status', ipcMissing: 'Tauri IPC unavailable', sourceSocket: 'agent socket', sourceFiles: 'local files', diagLoading: 'Collecting diagnostics...', diagFailed: 'Diagnostics failed: ', routes: 'Route table', ifaces: 'Interfaces', wg: 'WireGuard peers', diagCols: ['Interface', 'Address', 'State', 'MTU', 'Hardware'], wgCols: ['Endpoint', 'AllowedIPs', 'Handshake', 'Traffic'], notCollected: '(not collected)', noPeersWg: '(no direct peers)',
     autostart: 'Start with Windows', anim: 'Animations', lang: 'Language', logDir: 'Open log directory', logDirFailed: 'Open failed: ', autostartFailed: 'Autostart change failed: ', guardH2: 'Quit password', guard: 'Status', guardOn: 'On — password required to quit', guardOff: 'Not set', guardCurrent: 'Current password', guardNew: 'New password', guardSetBtn: 'Set password', guardChangeBtn: 'Change password', guardClearBtn: 'Remove password', guardMinLen: 'Password must be at least 4 characters', guardSetOk: 'Quit password set', guardChangeOk: 'Quit password changed', guardClearOk: 'Quit password removed', guardFailed: 'Operation failed: ', groupLabels: { connection: 'Connection management', diagnostics: 'Diagnostics', config: 'Configuration', service: 'Service control' }, copy: 'Copy',
     sshH2: 'SSH config', sshEnabled: 'Generate SSH config', sshInclude: 'Add Include line to ~/.ssh/config', sshHint: 'Writes every peer as an SSH host alias into ~/.meshlet/ssh_config, so `ssh <alias>` reaches its overlay address. The agent applies it on its next plan sync.', sshStatusInclude: 'Include line', sshFragment: 'Fragment file', sshHosts: 'Hosts synced', sshStatusNone: 'No sync status yet — it appears after the first sync round (turn the switch on and save).', sshIncludeOff: 'not needed (sync off)', sshIncludePresent: 'present', sshIncludeManaged: 'added by meshlet', sshIncludeManual: 'add manually', sshSaved: 'SSH config saved. The agent applies it on its next plan sync.', sshFailed: 'Save failed: ', backendSaved: 'Backend saved. Restart the agent to switch.', backendFailed: 'Backend change failed: ', backendRestartHint: 'The saved backend takes effect after the agent restarts.',
+    mcpH2: 'Local MCP service', mcpEnabled: 'Enable MCP (loopback only)', mcpPort: 'Port (0 = random)', mcpHint: 'Lets AI clients query this machine’s mesh facts over loopback HTTP; the real port is written to mcp.json in the agent state directory. Off by default. Restart the agent to apply.',
+    upgradeH2: 'Automatic upgrade', upgradeEnabled: 'Check for new releases', upgradeInterval: 'Check interval (seconds)', upgradeHint: 'How often the agent checks the selected release channel (the channel selector is above). Restart the agent to apply.', upgradeInvalidInterval: 'Interval must be at least 1 second',
+    dcH2: 'Direct connect (P2P)', dcEnabled: 'Enable direct connect', dcPort: 'Listen port (UDP)', dcLan: 'LAN neighbour discovery', dcHint: 'Lets peers reach each other without the hub; the listen port must be allowed through the firewall. LAN discovery finds same-L2 neighbours by UDP broadcast — turn it on on every node of the segment. Restart the agent to apply.', dcInvalidPort: 'Listen port must be 1–65535',
+    egressH2: 'Multi-egress failover', egressActive: 'Uplink priority (interface names, comma-separated)', egressMetered: 'Metered uplinks (comma-separated)', egressHint: 'Priority-ordered uplinks: the first is primary, the rest are backups; each name must carry its own default route, and every metered name must appear in the priority list. Leave both empty to leave the system default routes untouched (feature off). Restart the agent to apply.',
+    trayH2: 'Desktop integration', trayNotify: 'Desktop notifications', traySni: 'StatusNotifierItem (Linux)', trayHint: 'Both are explicit opt-ins; by default the agent publishes no local popups. Restart the agent to apply.',
   },
   zh: {
     title: 'Meshlet 设置', tabs: { conn: '连接', direct: '直连', diag: '诊断', cmd: '命令', gen: '常规' },
@@ -35,6 +40,11 @@ const t = dictionary({
     readFailed: '读取失败: ', statusUnknown: '未知', statusError: '无法读取状态', ipcMissing: 'Tauri IPC 不可用', sourceSocket: 'agent socket', sourceFiles: '本地文件', diagLoading: '诊断采集中...', diagFailed: '诊断失败: ', routes: '路由表', ifaces: '接口清单', wg: 'WireGuard 对端', diagCols: ['接口', '地址', '状态', 'MTU', '硬件'], wgCols: ['端点', 'AllowedIPs', '握手', '流量'], notCollected: '(未采集到)', noPeersWg: '(无直连对端)',
     autostart: '开机自启', anim: '动效', lang: '语言', logDir: '打开日志目录', logDirFailed: '打开失败: ', autostartFailed: '自启设置失败: ', guardH2: '退出密码', guard: '状态', guardOn: '已开启（退出时需验证）', guardOff: '未设置', guardCurrent: '当前密码', guardNew: '新密码', guardSetBtn: '设置密码', guardChangeBtn: '修改密码', guardClearBtn: '清除密码', guardMinLen: '密码至少 4 位', guardSetOk: '退出密码已设置', guardChangeOk: '退出密码已修改', guardClearOk: '退出密码已清除', guardFailed: '操作失败: ', groupLabels: { connection: '连接管理', diagnostics: '诊断', config: '配置', service: '服务控制' }, copy: '复制',
     sshH2: 'SSH 配置', sshEnabled: '生成 SSH 配置', sshInclude: '自动写入 ~/.ssh/config 的 Include 行', sshHint: '把每个对端写成 SSH 主机别名（~/.meshlet/ssh_config），`ssh <别名>` 直达其 overlay 地址。agent 下一轮计划同步后生效。', sshStatusInclude: 'Include 行', sshFragment: '片段文件', sshHosts: '已同步主机', sshStatusNone: '暂无同步状态——打开开关并保存后，agent 完成第一轮同步即显示。', sshIncludeOff: '无需（同步关闭）', sshIncludePresent: '已存在', sshIncludeManaged: '由 meshlet 添加', sshIncludeManual: '需手动添加', sshSaved: 'SSH 配置已保存，agent 下一轮计划同步生效。', sshFailed: '保存失败: ', backendSaved: '后端已保存，重启 agent 生效。', backendFailed: '后端切换失败: ', backendRestartHint: '保存的后端在 agent 重启后生效。',
+    mcpH2: '本地 MCP 服务', mcpEnabled: '开启 MCP（仅回环）', mcpPort: '端口（0 = 随机）', mcpHint: '让 AI 客户端通过回环 HTTP 查询本机的 mesh 信息；实际端口写入 agent 状态目录的 mcp.json。默认关闭。重启 agent 生效。',
+    upgradeH2: '自动升级', upgradeEnabled: '检查新版本', upgradeInterval: '检查间隔（秒）', upgradeHint: 'agent 按此间隔检查所选发布渠道（渠道选择器在上方）。重启 agent 生效。', upgradeInvalidInterval: '间隔必须至少为 1 秒',
+    dcH2: '直连（P2P）', dcEnabled: '开启直连', dcPort: '监听端口（UDP）', dcLan: '局域网邻居发现', dcHint: '让对端无需经过 hub 互联；监听端口需放行防火墙。邻居发现通过 UDP 广播找同网段节点——网段内每台节点都要开启。重启 agent 生效。', dcInvalidPort: '监听端口必须为 1–65535',
+    egressH2: '多出口主备', egressActive: '上行优先级（接口名，逗号分隔）', egressMetered: '计费上行（逗号分隔）', egressHint: '按优先级排列上行：第一个为主用，其余为备用；每个名字需自带默认路由，且计费项必须出现在优先级列表中。两者都留空则不改动系统默认路由（功能关闭）。重启 agent 生效。',
+    trayH2: '桌面集成', trayNotify: '桌面通知', traySni: 'StatusNotifierItem（Linux）', trayHint: '两项均为显式开启；默认 agent 不弹本地通知。重启 agent 生效。',
   },
 });
 
@@ -93,6 +103,30 @@ export function Settings() {
   const [sshInclude, setSshInclude] = useState(false);
   const [sshSaving, setSshSaving] = useState(false);
   const [sshStatus, setSshStatus] = useState<SshSyncStatusView | null>(null);
+  // ---- P1 advanced settings (agent.toml, each saved via its own command) ----
+  // Direct connect: `null` = key absent in the file → the agent default shows
+  // (enabled on, port 51820, LAN discovery off). The form always holds real
+  // values once loaded so the inputs are editable; saving writes all three keys.
+  const [dcEnabled, setDcEnabled] = useState(true);
+  const [dcPort, setDcPort] = useState('51820');
+  const [dcLan, setDcLan] = useState(false);
+  const [dcSaving, setDcSaving] = useState(false);
+  // Multi-egress lists: comma-separated interface names, both empty = off.
+  const [egressActive, setEgressActive] = useState('');
+  const [egressMetered, setEgressMetered] = useState('');
+  const [egressSaving, setEgressSaving] = useState(false);
+  // Local MCP service: port `0` = random.
+  const [mcpEnabled, setMcpEnabled] = useState(false);
+  const [mcpPort, setMcpPort] = useState('0');
+  const [mcpSaving, setMcpSaving] = useState(false);
+  // Upgrade schedule (channel lives in `set_channel` on the Connection tab).
+  const [upgradeEnabled, setUpgradeEnabled] = useState(false);
+  const [upgradeInterval, setUpgradeInterval] = useState('86400');
+  const [upgradeSaving, setUpgradeSaving] = useState(false);
+  // Desktop integration switches (agent `[tray]`, both off by default).
+  const [trayNotify, setTrayNotify] = useState(false);
+  const [traySni, setTraySni] = useState(false);
+  const [traySaving, setTraySaving] = useState(false);
   const [commands, setCommands] = useState<CommandEntry[]>([]);
   const [message, setMessage] = useState<Message>(null);
   const [diagMessage, setDiagMessage] = useState<string>(text.diagLoading);
@@ -135,10 +169,24 @@ export function Settings() {
       const cfg = await invoke('get_config'); setConfig(cfg);
       setForm({ serverUrl: cfg.server_url ?? '', deviceName: cfg.device_name ?? '', hubEndpoint: cfg.hub_endpoint ?? '' });
       // `null` (section absent) = the agent's own default: SSH sync off, no
-      // Include management. `tunnel_backend` empty = absent, same story.
+      // Include management. `tunnel_backend` empty = absent, same story. The
+      // P1 fields follow the same rule — absent means the agent default (DC on
+      // at 51820, egress off, MCP off, upgrade off, tray off), which is what
+      // the form shows; saving then writes explicit values.
       setSshEnabled(cfg.ssh_config_sync_enabled ?? false);
       setSshInclude(cfg.ssh_config_sync_manage_include ?? false);
       setBackendChoice(cfg.tunnel_backend || 'service');
+      setDcEnabled(cfg.direct_connect_enabled ?? true);
+      setDcPort(String(cfg.direct_connect_listen_port ?? 51820));
+      setDcLan(cfg.direct_connect_lan_discovery ?? false);
+      setEgressActive((cfg.egress_active_backup ?? []).join(', '));
+      setEgressMetered((cfg.egress_metered ?? []).join(', '));
+      setMcpEnabled(cfg.mcp_enabled ?? false);
+      setMcpPort(String(cfg.mcp_port ?? 0));
+      setUpgradeEnabled(cfg.upgrade_enabled ?? false);
+      setUpgradeInterval(String(cfg.upgrade_check_interval_secs ?? 86400));
+      setTrayNotify(cfg.tray_notifications ?? false);
+      setTraySni(cfg.tray_status_notifier_item ?? false);
     } catch { /* keep empty editable fields when config is unavailable */ }
   }, []);
   // The agent's `{state_dir}/ssh-sync.json` — display only; `null` before the
@@ -304,6 +352,76 @@ export function Settings() {
       notify({ text: `${text.sshFailed}${String(error)}`, error: true });
     } finally { setSshSaving(false); }
   };
+  // ---- P1 save handlers (each writes one area of agent.toml) ----
+  // Validation runs before the IPC so a bad value never reaches the file; the
+  // backend/SSH precedent: optimistic, revert-free (inputs keep the user's
+  // text on failure) with the error surfaced in the banner.
+  const saveDirect = async () => {
+    const port = Number(dcPort);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      notify({ text: text.dcInvalidPort, error: true });
+      return;
+    }
+    setDcSaving(true);
+    try {
+      await invoke('set_direct_connect', { enabled: dcEnabled, listenPort: port, lanDiscovery: dcLan });
+      setConfig(config ? { ...config, direct_connect_enabled: dcEnabled, direct_connect_listen_port: port, direct_connect_lan_discovery: dcLan } : config);
+      notify({ text: text.saved });
+    } catch (error) {
+      notify({ text: `${text.saveFailed}${String(error)}`, error: true });
+    } finally { setDcSaving(false); }
+  };
+  const saveEgress = async () => {
+    const split = (value: string) => value.split(',').map((name) => name.trim()).filter(Boolean);
+    setEgressSaving(true);
+    try {
+      await invoke('set_egress', { activeBackup: split(egressActive), metered: split(egressMetered) });
+      setConfig(config ? { ...config, egress_active_backup: split(egressActive), egress_metered: split(egressMetered) } : config);
+      notify({ text: text.saved });
+    } catch (error) {
+      notify({ text: `${text.saveFailed}${String(error)}`, error: true });
+    } finally { setEgressSaving(false); }
+  };
+  const saveMcp = async () => {
+    const port = Number(mcpPort);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      notify({ text: `${text.mcpPort}: 0–65535`, error: true });
+      return;
+    }
+    setMcpSaving(true);
+    try {
+      await invoke('set_mcp', { enabled: mcpEnabled, port });
+      setConfig(config ? { ...config, mcp_enabled: mcpEnabled, mcp_port: port } : config);
+      notify({ text: text.saved });
+    } catch (error) {
+      notify({ text: `${text.saveFailed}${String(error)}`, error: true });
+    } finally { setMcpSaving(false); }
+  };
+  const saveUpgrade = async () => {
+    const secs = Number(upgradeInterval);
+    if (!Number.isInteger(secs) || secs < 1) {
+      notify({ text: text.upgradeInvalidInterval, error: true });
+      return;
+    }
+    setUpgradeSaving(true);
+    try {
+      await invoke('set_upgrade', { enabled: upgradeEnabled, checkIntervalSecs: secs });
+      setConfig(config ? { ...config, upgrade_enabled: upgradeEnabled, upgrade_check_interval_secs: secs } : config);
+      notify({ text: text.saved });
+    } catch (error) {
+      notify({ text: `${text.saveFailed}${String(error)}`, error: true });
+    } finally { setUpgradeSaving(false); }
+  };
+  const saveTrayCfg = async () => {
+    setTraySaving(true);
+    try {
+      await invoke('set_tray', { notifications: trayNotify, statusNotifierItem: traySni });
+      setConfig(config ? { ...config, tray_notifications: trayNotify, tray_status_notifier_item: traySni } : config);
+      notify({ text: text.saved });
+    } catch (error) {
+      notify({ text: `${text.saveFailed}${String(error)}`, error: true });
+    } finally { setTraySaving(false); }
+  };
   const changeLang = async (value: Lang) => {
     localStorage.setItem('meshlet-lang', value); try { await invoke('set_tray_lang', { lang: value }); } catch { /* UI still reloads in requested language */ } location.reload();
   };
@@ -391,6 +509,42 @@ export function Settings() {
           {sshStatus.last_error && <div className="error-text">{sshStatus.last_error}</div>}
         </> : <div className="muted">{text.sshStatusNone}</div>}
         <div className="row"><button className="btn btn-primary" disabled={sshSaving} onClick={() => void saveSsh()}>{text.save}</button></div>
+        {message && <MessageBox message={message}/>}
+      </div>
+      <h2>{text.mcpH2}</h2><div className="card">
+        <div className="row"><label htmlFor="mcp-enabled">{text.mcpEnabled}</label><input id="mcp-enabled" type="checkbox" checked={mcpEnabled} onChange={(e) => setMcpEnabled(e.target.checked)}/></div>
+        <div className="row"><label htmlFor="mcp-port">{text.mcpPort}</label><input id="mcp-port" type="number" min={0} max={65535} value={mcpPort} onChange={(e) => setMcpPort(e.target.value)}/></div>
+        <p className="muted">{text.mcpHint}</p>
+        <div className="row"><button className="btn btn-primary" disabled={mcpSaving} onClick={() => void saveMcp()}>{text.save}</button></div>
+        {message && <MessageBox message={message}/>}
+      </div>
+      <h2>{text.upgradeH2}</h2><div className="card">
+        <div className="row"><label htmlFor="upgrade-enabled">{text.upgradeEnabled}</label><input id="upgrade-enabled" type="checkbox" checked={upgradeEnabled} onChange={(e) => setUpgradeEnabled(e.target.checked)}/></div>
+        <div className="row"><label htmlFor="upgrade-interval">{text.upgradeInterval}</label><input id="upgrade-interval" type="number" min={1} value={upgradeInterval} onChange={(e) => setUpgradeInterval(e.target.value)}/></div>
+        <p className="muted">{text.upgradeHint}</p>
+        <div className="row"><button className="btn btn-primary" disabled={upgradeSaving} onClick={() => void saveUpgrade()}>{text.save}</button></div>
+        {message && <MessageBox message={message}/>}
+      </div>
+      <h2>{text.dcH2}</h2><div className="card">
+        <div className="row"><label htmlFor="dc-enabled">{text.dcEnabled}</label><input id="dc-enabled" type="checkbox" checked={dcEnabled} onChange={(e) => setDcEnabled(e.target.checked)}/></div>
+        <div className="row"><label htmlFor="dc-port">{text.dcPort}</label><input id="dc-port" type="number" min={1} max={65535} value={dcPort} onChange={(e) => setDcPort(e.target.value)}/></div>
+        <div className="row"><label htmlFor="dc-lan">{text.dcLan}</label><input id="dc-lan" type="checkbox" checked={dcLan} onChange={(e) => setDcLan(e.target.checked)}/></div>
+        <p className="muted">{text.dcHint}</p>
+        <div className="row"><button className="btn btn-primary" disabled={dcSaving} onClick={() => void saveDirect()}>{text.save}</button></div>
+        {message && <MessageBox message={message}/>}
+      </div>
+      <h2>{text.egressH2}</h2><div className="card">
+        <div className="row"><label htmlFor="egress-active">{text.egressActive}</label><input id="egress-active" type="text" placeholder="WLAN, Ethernet" value={egressActive} onChange={(e) => setEgressActive(e.target.value)}/></div>
+        <div className="row"><label htmlFor="egress-metered">{text.egressMetered}</label><input id="egress-metered" type="text" placeholder="Ethernet" value={egressMetered} onChange={(e) => setEgressMetered(e.target.value)}/></div>
+        <p className="muted">{text.egressHint}</p>
+        <div className="row"><button className="btn btn-primary" disabled={egressSaving} onClick={() => void saveEgress()}>{text.save}</button></div>
+        {message && <MessageBox message={message}/>}
+      </div>
+      <h2>{text.trayH2}</h2><div className="card">
+        <div className="row"><label htmlFor="tray-notify">{text.trayNotify}</label><input id="tray-notify" type="checkbox" checked={trayNotify} onChange={(e) => setTrayNotify(e.target.checked)}/></div>
+        <div className="row"><label htmlFor="tray-sni">{text.traySni}</label><input id="tray-sni" type="checkbox" checked={traySni} onChange={(e) => setTraySni(e.target.checked)}/></div>
+        <p className="muted">{text.trayHint}</p>
+        <div className="row"><button className="btn btn-primary" disabled={traySaving} onClick={() => void saveTrayCfg()}>{text.save}</button></div>
         {message && <MessageBox message={message}/>}
       </div>
       <h2>{text.guardH2}</h2><div className="card"><KV label={text.guard} value={guardSet ? text.guardOn : text.guardOff}/>{guardSet && <PasswordRow id="current-password" label={text.guardCurrent} value={currentPassword} onChange={setCurrentPassword}/>}<PasswordRow id="new-password" label={text.guardNew} value={newPassword} onChange={setNewPassword}/><div className="row"><button className="btn btn-primary" onClick={() => void guardAction(false)}>{guardSet ? text.guardChangeBtn : text.guardSetBtn}</button><button className="btn btn-ghost" onClick={() => void guardAction(true)}>{text.guardClearBtn}</button></div>{message && <MessageBox message={message}/>}</div></section>}

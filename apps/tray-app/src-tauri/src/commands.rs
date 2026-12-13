@@ -140,10 +140,26 @@ fn config_from_value(value: Value) -> meshlet_api_types::ConfigView {
 fn read_config_from_file() -> meshlet_api_types::ConfigView {
     let text = std::fs::read_to_string(meshlet_config_path()).unwrap_or_default();
     let (ssh_enabled, ssh_manage_include) = crate::config_io::ssh_config_sync_from_toml(&text);
+    let dc = crate::config_io::direct_connect_from_toml(&text);
+    let egress = crate::config_io::egress_from_toml(&text);
+    let mcp = crate::config_io::mcp_from_toml(&text);
+    let upgrade = crate::config_io::upgrade_from_toml(&text);
+    let tray = crate::config_io::tray_from_toml(&text);
     let mut config = meshlet_api_types::ConfigView {
         tunnel_backend: crate::config_io::parse_tunnel_backend(&text).unwrap_or_default(),
         ssh_config_sync_enabled: ssh_enabled,
         ssh_config_sync_manage_include: ssh_manage_include,
+        direct_connect_enabled: dc.enabled,
+        direct_connect_listen_port: dc.listen_port,
+        direct_connect_lan_discovery: dc.lan_discovery,
+        egress_active_backup: egress.active_backup,
+        egress_metered: egress.metered,
+        mcp_enabled: mcp.enabled,
+        mcp_port: mcp.port,
+        upgrade_enabled: upgrade.enabled,
+        upgrade_check_interval_secs: upgrade.check_interval_secs,
+        tray_notifications: tray.notifications,
+        tray_status_notifier_item: tray.status_notifier_item,
         ..meshlet_api_types::ConfigView::default()
     };
     for line in text.lines() {
@@ -337,6 +353,187 @@ pub(crate) fn set_ssh_config_sync(enabled: bool, manage_include: bool) -> Result
         },
     );
     std::fs::write(config_path, content).map_err(|error| error.to_string())
+}
+
+/// Read the current `agent.toml` or fail — the shared prelude of every `set_*`
+/// advanced-settings command. An empty/missing file is refused (same contract as
+/// [`set_channel`]): writing switches into a file the agent has never had would
+/// invent a config out of nothing.
+fn existing_config_for_set() -> Result<String, String> {
+    let existing = std::fs::read_to_string(meshlet_config_path()).unwrap_or_default();
+    if existing.is_empty() {
+        return Err("agent.toml not found; start the agent once before changing settings".into());
+    }
+    Ok(existing)
+}
+
+/// The three connection fields as they stand in the file, for
+/// [`rebuild_config`]: every `set_*` command preserves them so a stale form can
+/// never overwrite them (same reasoning as [`set_channel`]).
+fn connection_fields_of(existing: &str) -> (String, String, String) {
+    let parsed = crate::config_io::parse_agent_toml(existing);
+    let field = |key: &str| parsed.get(key).cloned().unwrap_or_default();
+    (
+        field("server_url"),
+        field("device_name"),
+        field("hub_endpoint"),
+    )
+}
+
+/// Persist the direct-connect switches to `agent.toml`
+/// `[dataplane.direct_connect]`.
+///
+/// `listen_port` is validated `1..=65535` here: the agent rejects `0` at load
+/// time and would keep running the previous config with only a log line — the
+/// same reason [`set_tunnel_backend`] validates before writing. Takes effect on
+/// the next agent restart (the agent reads the config once at start-up).
+#[tauri::command]
+pub(crate) fn set_direct_connect(
+    enabled: bool,
+    listen_port: u16,
+    lan_discovery: bool,
+) -> Result<(), String> {
+    if listen_port == 0 {
+        return Err("listen_port must be 1..=65535".into());
+    }
+    let existing = existing_config_for_set()?;
+    let (server_url, device_name, hub_endpoint) = connection_fields_of(&existing);
+    let content = rebuild_config(
+        &existing,
+        &server_url,
+        &device_name,
+        &hub_endpoint,
+        &RebuildExtras {
+            direct_connect_enabled: Some(enabled),
+            direct_connect_listen_port: Some(listen_port),
+            direct_connect_lan_discovery: Some(lan_discovery),
+            ..RebuildExtras::default()
+        },
+    );
+    std::fs::write(meshlet_config_path(), content).map_err(|error| error.to_string())
+}
+
+/// Persist the multi-egress lists to `agent.toml` `[dataplane.egress]`.
+///
+/// Validation mirrors the agent's own load-time rules so a bad value never
+/// reaches the file: no empty names, no duplicates, and every `metered` name
+/// must appear in `active_backup`. This only edits configuration — the runtime
+/// default-route re-weighting is the egress feature itself, which stays off
+/// until the lists are non-empty.
+#[tauri::command]
+pub(crate) fn set_egress(active_backup: Vec<String>, metered: Vec<String>) -> Result<(), String> {
+    let normalized = |names: &[String]| -> Result<Vec<String>, String> {
+        let mut out: Vec<String> = Vec::new();
+        for name in names {
+            let name = name.trim().to_string();
+            if name.is_empty() {
+                return Err("egress interface names must not be empty".into());
+            }
+            if out.contains(&name) {
+                return Err(format!("egress interface name {name:?} given twice"));
+            }
+            out.push(name);
+        }
+        Ok(out)
+    };
+    let active = normalized(&active_backup)?;
+    let metered = normalized(&metered)?;
+    for name in &metered {
+        if !active.contains(name) {
+            return Err(format!(
+                "metered interface {name:?} must also appear in active_backup"
+            ));
+        }
+    }
+    let existing = existing_config_for_set()?;
+    let (server_url, device_name, hub_endpoint) = connection_fields_of(&existing);
+    let active_refs: Vec<&str> = active.iter().map(String::as_str).collect();
+    let metered_refs: Vec<&str> = metered.iter().map(String::as_str).collect();
+    let content = rebuild_config(
+        &existing,
+        &server_url,
+        &device_name,
+        &hub_endpoint,
+        &RebuildExtras {
+            egress_active_backup: Some(&active_refs),
+            egress_metered: Some(&metered_refs),
+            ..RebuildExtras::default()
+        },
+    );
+    std::fs::write(meshlet_config_path(), content).map_err(|error| error.to_string())
+}
+
+/// Persist the local MCP service switches to `agent.toml` `[mcp]`.
+///
+/// `port` is written as given (the agent treats `0` as "random port", and
+/// reports the real one in `{state_dir}/mcp.json`). The listener opens at agent
+/// start-up, so the switch takes effect on the next restart.
+#[tauri::command]
+pub(crate) fn set_mcp(enabled: bool, port: u16) -> Result<(), String> {
+    let existing = existing_config_for_set()?;
+    let (server_url, device_name, hub_endpoint) = connection_fields_of(&existing);
+    let content = rebuild_config(
+        &existing,
+        &server_url,
+        &device_name,
+        &hub_endpoint,
+        &RebuildExtras {
+            mcp_enabled: Some(enabled),
+            mcp_port: Some(port),
+            ..RebuildExtras::default()
+        },
+    );
+    std::fs::write(meshlet_config_path(), content).map_err(|error| error.to_string())
+}
+
+/// Persist the upgrade schedule to `agent.toml` `[upgrade]` (`enabled` +
+/// `check_interval_secs`; `channel` keeps its own [`set_channel`] path).
+///
+/// `check_interval_secs` must be ≥ 1 — the agent rejects smaller values at
+/// load, so validating here keeps a rejected config out of the file.
+#[tauri::command]
+pub(crate) fn set_upgrade(enabled: bool, check_interval_secs: u64) -> Result<(), String> {
+    if check_interval_secs < 1 {
+        return Err("check_interval_secs must be at least 1".into());
+    }
+    let existing = existing_config_for_set()?;
+    let (server_url, device_name, hub_endpoint) = connection_fields_of(&existing);
+    let content = rebuild_config(
+        &existing,
+        &server_url,
+        &device_name,
+        &hub_endpoint,
+        &RebuildExtras {
+            upgrade_enabled: Some(enabled),
+            upgrade_check_interval_secs: Some(check_interval_secs),
+            ..RebuildExtras::default()
+        },
+    );
+    std::fs::write(meshlet_config_path(), content).map_err(|error| error.to_string())
+}
+
+/// Persist the desktop-integration switches to `agent.toml` `[tray]`
+/// (`notifications` / `status_notifier_item`).
+///
+/// Both are explicit opt-ins the agent honours at start-up (no local popups by
+/// default), so the change applies on the next agent restart — the same
+/// contract as the other `set_*` commands.
+#[tauri::command]
+pub(crate) fn set_tray(notifications: bool, status_notifier_item: bool) -> Result<(), String> {
+    let existing = existing_config_for_set()?;
+    let (server_url, device_name, hub_endpoint) = connection_fields_of(&existing);
+    let content = rebuild_config(
+        &existing,
+        &server_url,
+        &device_name,
+        &hub_endpoint,
+        &RebuildExtras {
+            tray_notifications: Some(notifications),
+            tray_status_notifier_item: Some(status_notifier_item),
+            ..RebuildExtras::default()
+        },
+    );
+    std::fs::write(meshlet_config_path(), content).map_err(|error| error.to_string())
 }
 
 /// The agent's `{state_dir}/ssh-sync.json` projected for the settings panel.

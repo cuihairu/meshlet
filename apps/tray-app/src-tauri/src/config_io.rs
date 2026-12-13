@@ -223,6 +223,140 @@ pub(crate) fn ssh_config_sync_from_toml(text: &str) -> (Option<bool>, Option<boo
     )
 }
 
+/// Section-aware scalar reader shared by the P1 settings readers: `None` when
+/// the key is absent (or empty after stripping quotes), `Some(raw)` otherwise —
+/// booleans keep verbatim (`"true"`/`"false"`, unknown strings surfaced by the
+/// UI rather than coerced) and numbers are parsed strictly.
+fn section_scalar(text: &str, section: &str, key: &str) -> Option<String> {
+    parse_section_key(text, section, key)
+}
+
+/// Pure: read `[dataplane.direct_connect]` for the settings panel.
+/// `None` = key absent (the agent's default applies: enabled on, port 51820,
+/// LAN discovery off).
+pub(crate) fn direct_connect_from_toml(text: &str) -> DirectConnectView {
+    DirectConnectView {
+        enabled: section_scalar(text, "dataplane.direct_connect", "enabled").map(|v| v == "true"),
+        listen_port: section_scalar(text, "dataplane.direct_connect", "listen_port")
+            .and_then(|v| v.parse().ok()),
+        lan_discovery: section_scalar(text, "dataplane.direct_connect", "lan_discovery")
+            .map(|v| v == "true"),
+    }
+}
+
+/// `[dataplane.direct_connect]` keys the panel edits; `None` = absent (the
+/// agent's default applies).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DirectConnectView {
+    /// Absent = default `true`; `"false"` → `Some(false)`.
+    pub enabled: Option<bool>,
+    /// Absent = default `51820`.
+    pub listen_port: Option<u16>,
+    /// Absent = default `false`.
+    pub lan_discovery: Option<bool>,
+}
+
+/// Pure: read `[dataplane.egress] active_backup` / `metered` as name lists.
+/// Absent key → `None` (distinct from `Some(vec![])`, an explicit empty list).
+pub(crate) fn egress_from_toml(text: &str) -> EgressView {
+    EgressView {
+        active_backup: section_list(text, "dataplane.egress", "active_backup"),
+        metered: section_list(text, "dataplane.egress", "metered"),
+    }
+}
+
+/// `[dataplane.egress]` name lists the panel edits; `None` = key absent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct EgressView {
+    /// Priority-ordered interface names (may be empty = feature off).
+    pub active_backup: Option<Vec<String>>,
+    /// Metered subset of `active_backup`.
+    pub metered: Option<Vec<String>>,
+}
+
+/// Section-aware array reader: parses the line's `value` as a TOML string array
+/// (`["a", "b"]`). `None` when the key is absent or the value is not a string
+/// array (a hand-edited file must degrade to "absent", never to a wrong list).
+fn section_list(text: &str, section: &str, key: &str) -> Option<Vec<String>> {
+    let raw = parse_section_key(text, section, key)?;
+    parse_toml_string_array(&raw)
+}
+
+/// Pure: parse a TOML inline array of strings (`["a", "b"]`); `None` when it is
+/// not one. Unknown entries (numbers, nested arrays) fail the whole parse rather
+/// than being partially accepted — the agent would reject the file at load, so
+/// the panel must show the key as unreadable instead of a half-truth.
+fn parse_toml_string_array(raw: &str) -> Option<Vec<String>> {
+    let inner = raw.trim().strip_prefix('[')?.strip_suffix(']')?;
+    let mut out = Vec::new();
+    for part in inner.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue; // `[]` and trailing-comma forms
+        }
+        let value = part.strip_prefix('"')?.strip_suffix('"')?;
+        out.push(value.replace("\\\"", "\""));
+    }
+    Some(out)
+}
+
+/// Pure: read `[mcp]` for the settings panel. `None` = absent (agent default:
+/// disabled, port 0 = random).
+pub(crate) fn mcp_from_toml(text: &str) -> McpView {
+    McpView {
+        enabled: section_scalar(text, "mcp", "enabled").map(|v| v == "true"),
+        port: section_scalar(text, "mcp", "port").and_then(|v| v.parse().ok()),
+    }
+}
+
+/// `[mcp]` keys the panel edits; `None` = absent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct McpView {
+    /// Absent = default `false`.
+    pub enabled: Option<bool>,
+    /// Absent = default `0` (random port).
+    pub port: Option<u16>,
+}
+
+/// Pure: read `[upgrade] enabled` / `check_interval_secs` for the panel.
+/// `None` = absent (agent defaults: off, 86400s).
+pub(crate) fn upgrade_from_toml(text: &str) -> UpgradeView {
+    UpgradeView {
+        enabled: section_scalar(text, "upgrade", "enabled").map(|v| v == "true"),
+        check_interval_secs: section_scalar(text, "upgrade", "check_interval_secs")
+            .and_then(|v| v.parse().ok()),
+    }
+}
+
+/// `[upgrade]` scheduling keys the panel edits (channel lives in
+/// [`channel_from_toml`]); `None` = absent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct UpgradeView {
+    /// Absent = default `false`.
+    pub enabled: Option<bool>,
+    /// Absent = default `86400` (24h).
+    pub check_interval_secs: Option<u64>,
+}
+
+/// Pure: read `[tray]` for the settings panel. `None` = absent (agent default:
+/// both off).
+pub(crate) fn tray_from_toml(text: &str) -> TrayView {
+    TrayView {
+        notifications: section_scalar(text, "tray", "notifications").map(|v| v == "true"),
+        status_notifier_item: section_scalar(text, "tray", "status_notifier_item")
+            .map(|v| v == "true"),
+    }
+}
+
+/// `[tray]` switches the panel edits; `None` = absent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TrayView {
+    /// Absent = default `false` (no local notification popups).
+    pub notifications: Option<bool>,
+    /// Absent = default `false`.
+    pub status_notifier_item: Option<bool>,
+}
+
 /// Extra keys the settings page may write but that are not part of the
 /// connection form. Every field is optional: `None` means "keep whatever the
 /// file already has", so a caller that only changes one area can never clobber
@@ -239,6 +373,105 @@ pub(crate) struct RebuildExtras<'a> {
     pub ssh_enabled: Option<bool>,
     /// `[ssh_config_sync] manage_include`; `None` keeps the existing value.
     pub ssh_manage_include: Option<bool>,
+    /// `[dataplane.direct_connect] enabled`; `None` keeps the existing value.
+    pub direct_connect_enabled: Option<bool>,
+    /// `[dataplane.direct_connect] listen_port`; `None` keeps the existing
+    /// value. The agent rejects `0` at load, so the setter validates first.
+    pub direct_connect_listen_port: Option<u16>,
+    /// `[dataplane.direct_connect] lan_discovery`; `None` keeps the existing
+    /// value.
+    pub direct_connect_lan_discovery: Option<bool>,
+    /// `[dataplane.egress] active_backup` (interface names); `None` keeps the
+    /// existing value, `Some(vec![])` clears it (empty = feature off).
+    pub egress_active_backup: Option<&'a [&'a str]>,
+    /// `[dataplane.egress] metered`; same `None` = keep semantics. The agent
+    /// rejects names not present in `active_backup`, so the setter validates.
+    pub egress_metered: Option<&'a [&'a str]>,
+    /// `[mcp] enabled`; `None` keeps the existing value.
+    pub mcp_enabled: Option<bool>,
+    /// `[mcp] port`; `None` keeps the existing value (`0` = random port, a
+    /// legal agent value).
+    pub mcp_port: Option<u16>,
+    /// `[upgrade] enabled`; `None` keeps the existing value.
+    pub upgrade_enabled: Option<bool>,
+    /// `[upgrade] check_interval_secs`; `None` keeps the existing value. The
+    /// agent rejects `< 1` at load, so the setter validates first.
+    pub upgrade_check_interval_secs: Option<u64>,
+    /// `[tray] notifications`; `None` keeps the existing value.
+    pub tray_notifications: Option<bool>,
+    /// `[tray] status_notifier_item`; `None` keeps the existing value.
+    pub tray_status_notifier_item: Option<bool>,
+}
+
+/// The active (uncommented) `key` of a line, if it is a `key = value` line.
+///
+/// A free `fn` rather than a closure: elided input/output lifetimes unify
+/// correctly only at `fn` items, and this returns a borrow of its argument.
+/// Shared by [`rebuild_config`]'s top-level carry and [`rebuild_section`].
+fn active_key(line: &str) -> Option<&str> {
+    let line = line.split('#').next().unwrap_or("").trim();
+    line.split_once('=').map(|(key, _)| key.trim())
+}
+
+/// Render interface names as a TOML inline string array (`["a", "b"]`).
+fn toml_string_array<S: AsRef<str>>(names: &[S]) -> String {
+    let items = names
+        .iter()
+        .map(|name| quote(name.as_ref()))
+        .collect::<Vec<_>>();
+    format!("[{}]", items.join(", "))
+}
+
+/// Rebuild one `[section]`: emit the header, write every managed key whose
+/// effective value is `Some`, then carry the section's remaining lines verbatim
+/// (comments and unmodelled keys survive; a key whose effective value is `None`
+/// is also carried as-is — a malformed value we could not parse is never
+/// silently dropped).
+///
+/// Returns `None` when the section is absent from the file *and* no override
+/// carries a value — the "do not invent a section" rule: a panel that never
+/// opened the SSH card must not conjure `[ssh_config_sync]` out of a Save.
+/// `overrides` is `(key, effective_value)`; the caller resolves
+/// `extras.or(existing)` so a `None` there means "absent on both sides".
+fn rebuild_section(
+    header: &str,
+    section: Option<&[&str]>,
+    overrides: &[(&str, Option<String>)],
+) -> Option<Vec<String>> {
+    if section.is_none() && !overrides.iter().any(|(_, value)| value.is_some()) {
+        return None;
+    }
+    let mut lines = vec![format!("[{header}]")];
+    for (key, value) in overrides {
+        if let Some(value) = value {
+            lines.push(format!("{key} = {value}"));
+        }
+    }
+    if let Some(existing_lines) = section {
+        for line in existing_lines {
+            let written = active_key(line).is_some_and(|key| {
+                overrides
+                    .iter()
+                    .any(|(managed, value)| *managed == key && value.is_some())
+            });
+            if written {
+                continue; // already written from its effective value above
+            }
+            lines.push((*line).to_string());
+        }
+    }
+    Some(lines)
+}
+
+/// Append a section produced by [`rebuild_section`] (leading blank line,
+/// `[header]`, then its lines), or nothing when it returned `None`.
+fn write_section(out: &mut String, lines: Option<Vec<String>>) {
+    let Some(lines) = lines else { return };
+    out.push('\n');
+    for line in lines {
+        out.push_str(&line);
+        out.push('\n');
+    }
 }
 
 /// Pure config rebuild (testable): rewrites only the keys the settings page
@@ -254,9 +487,15 @@ pub(crate) struct RebuildExtras<'a> {
 ///
 /// `RebuildExtras` carries the non-connection switches: `channel` writes
 /// `[upgrade] channel`; `tunnel_backend` writes `[dataplane] tunnel_backend`;
-/// `ssh_enabled` / `ssh_manage_include` write the `[ssh_config_sync]` section.
-/// Each `None` keeps whatever the file already had — a caller that only
-/// changes one area can never clobber another.
+/// `ssh_enabled` / `ssh_manage_include` write the `[ssh_config_sync]` section;
+/// the P1 keys write `[dataplane.direct_connect]`, `[dataplane.egress]`,
+/// `[mcp]`, the `[upgrade]` schedule (`enabled` / `check_interval_secs`) and
+/// `[tray]`. Each `None` keeps whatever the file already had — a caller that
+/// only changes one area can never clobber another.
+///
+/// Section writing goes through [`rebuild_section`]: managed keys are emitted
+/// first, the section's other lines are carried verbatim, and a section that
+/// is absent with no override value is not invented.
 pub(crate) fn rebuild_config(
     existing: &str,
     server_url: &str,
@@ -289,13 +528,7 @@ pub(crate) fn rebuild_config(
             .iter()
             .position(|(name, _)| name.as_deref() == Some(header))
     };
-    // The active (uncommented) `key` of a line, if it is a `key = value` line.
-    // A nested `fn` rather than a closure: elided input/output lifetimes unify
-    // correctly only at `fn` items, and this returns a borrow of its argument.
-    fn active_key(line: &str) -> Option<&str> {
-        let line = line.split('#').next().unwrap_or("").trim();
-        line.split_once('=').map(|(key, _)| key.trim())
-    }
+    let lines_of = |header: &str| block_of(header).map(|index| blocks[index].1.as_slice());
 
     let mut out = String::new();
     let push = |out: &mut String, key: &str, value: &str| {
@@ -366,58 +599,185 @@ pub(crate) fn rebuild_config(
         }
     }
 
-    // ---- [upgrade]: every line carried, `channel` replaced/inserted ----
+    // ---- [upgrade]: channel + schedule managed, everything else carried ----
     let existing_channel = parse_upgrade_channel(existing);
     let effective_channel = extras.channel.map(str::to_string).or(existing_channel);
-    if let Some(index) = block_of("upgrade") {
-        out.push('\n');
-        out.push_str("[upgrade]\n");
-        if let Some(channel) = &effective_channel {
-            push(&mut out, "channel", &quote(channel));
-        }
-        for line in &blocks[index].1 {
-            if active_key(line) == Some("channel") {
-                continue; // replaced above (or absent, in which case there is nothing to skip)
-            }
-            out.push_str(line);
-            out.push('\n');
-        }
-    } else if let Some(channel) = &effective_channel {
-        out.push('\n');
-        out.push_str("[upgrade]\n");
-        push(&mut out, "channel", &quote(channel));
-    }
+    let existing_upgrade = upgrade_from_toml(existing);
+    write_section(
+        &mut out,
+        rebuild_section(
+            "upgrade",
+            lines_of("upgrade"),
+            &[
+                ("channel", effective_channel.as_deref().map(quote)),
+                (
+                    "enabled",
+                    extras
+                        .upgrade_enabled
+                        .or(existing_upgrade.enabled)
+                        .map(|v| v.to_string()),
+                ),
+                (
+                    "check_interval_secs",
+                    extras
+                        .upgrade_check_interval_secs
+                        .or(existing_upgrade.check_interval_secs)
+                        .map(|v| v.to_string()),
+                ),
+            ],
+        ),
+    );
 
     // ---- [ssh_config_sync]: switches written when the panel changed them,
     // otherwise carried verbatim; `target_homes` and comments always survive ----
     let (existing_ssh_enabled, existing_ssh_manage) = ssh_config_sync_from_toml(existing);
-    let ssh_enabled = extras.ssh_enabled.or(existing_ssh_enabled);
-    let ssh_manage_include = extras.ssh_manage_include.or(existing_ssh_manage);
-    let ssh_block = block_of("ssh_config_sync");
-    if ssh_enabled.is_some() || ssh_manage_include.is_some() || ssh_block.is_some() {
-        out.push('\n');
-        out.push_str("[ssh_config_sync]\n");
-        if let Some(enabled) = ssh_enabled {
-            out.push_str(&format!("enabled = {enabled}\n"));
-        }
-        if let Some(manage_include) = ssh_manage_include {
-            out.push_str(&format!("manage_include = {manage_include}\n"));
-        }
-        if let Some(index) = ssh_block {
-            for line in &blocks[index].1 {
-                if active_key(line).is_some_and(|key| key == "enabled" || key == "manage_include") {
-                    continue;
-                }
-                out.push_str(line);
-                out.push('\n');
-            }
-        }
-    }
+    write_section(
+        &mut out,
+        rebuild_section(
+            "ssh_config_sync",
+            lines_of("ssh_config_sync"),
+            &[
+                (
+                    "enabled",
+                    extras
+                        .ssh_enabled
+                        .or(existing_ssh_enabled)
+                        .map(|v| v.to_string()),
+                ),
+                (
+                    "manage_include",
+                    extras
+                        .ssh_manage_include
+                        .or(existing_ssh_manage)
+                        .map(|v| v.to_string()),
+                ),
+            ],
+        ),
+    );
+
+    // ---- [dataplane.direct_connect]: P1 panel keys, rest carried ----
+    let existing_dc = direct_connect_from_toml(existing);
+    write_section(
+        &mut out,
+        rebuild_section(
+            "dataplane.direct_connect",
+            lines_of("dataplane.direct_connect"),
+            &[
+                (
+                    "enabled",
+                    extras
+                        .direct_connect_enabled
+                        .or(existing_dc.enabled)
+                        .map(|v| v.to_string()),
+                ),
+                (
+                    "listen_port",
+                    extras
+                        .direct_connect_listen_port
+                        .or(existing_dc.listen_port)
+                        .map(|v| v.to_string()),
+                ),
+                (
+                    "lan_discovery",
+                    extras
+                        .direct_connect_lan_discovery
+                        .or(existing_dc.lan_discovery)
+                        .map(|v| v.to_string()),
+                ),
+            ],
+        ),
+    );
+
+    // ---- [dataplane.egress]: name lists, rest carried ----
+    let existing_egress = egress_from_toml(existing);
+    let active_effective: Option<String> = match extras.egress_active_backup {
+        Some(names) => Some(toml_string_array(names)),
+        None => existing_egress
+            .active_backup
+            .as_ref()
+            .map(|names| toml_string_array(names)),
+    };
+    let metered_effective: Option<String> = match extras.egress_metered {
+        Some(names) => Some(toml_string_array(names)),
+        None => existing_egress
+            .metered
+            .as_ref()
+            .map(|names| toml_string_array(names)),
+    };
+    write_section(
+        &mut out,
+        rebuild_section(
+            "dataplane.egress",
+            lines_of("dataplane.egress"),
+            &[
+                ("active_backup", active_effective),
+                ("metered", metered_effective),
+            ],
+        ),
+    );
+
+    // ---- [mcp]: master switch + port ----
+    let existing_mcp = mcp_from_toml(existing);
+    write_section(
+        &mut out,
+        rebuild_section(
+            "mcp",
+            lines_of("mcp"),
+            &[
+                (
+                    "enabled",
+                    extras
+                        .mcp_enabled
+                        .or(existing_mcp.enabled)
+                        .map(|v| v.to_string()),
+                ),
+                (
+                    "port",
+                    extras.mcp_port.or(existing_mcp.port).map(|v| v.to_string()),
+                ),
+            ],
+        ),
+    );
+
+    // ---- [tray]: notifications / status_notifier_item ----
+    let existing_tray = tray_from_toml(existing);
+    write_section(
+        &mut out,
+        rebuild_section(
+            "tray",
+            lines_of("tray"),
+            &[
+                (
+                    "notifications",
+                    extras
+                        .tray_notifications
+                        .or(existing_tray.notifications)
+                        .map(|v| v.to_string()),
+                ),
+                (
+                    "status_notifier_item",
+                    extras
+                        .tray_status_notifier_item
+                        .or(existing_tray.status_notifier_item)
+                        .map(|v| v.to_string()),
+                ),
+            ],
+        ),
+    );
 
     // ---- every remaining section: verbatim ----
     for (header, lines) in &blocks {
         let Some(header) = header else { continue };
-        if matches!(header.as_str(), "dataplane" | "upgrade" | "ssh_config_sync") {
+        if matches!(
+            header.as_str(),
+            "dataplane"
+                | "upgrade"
+                | "ssh_config_sync"
+                | "dataplane.direct_connect"
+                | "dataplane.egress"
+                | "mcp"
+                | "tray"
+        ) {
             continue;
         }
         out.push('\n');
@@ -858,6 +1218,342 @@ mod tests {
         assert!(
             !rebuilt.contains("[ssh_config_sync]"),
             "no SSH section invented: {rebuilt}"
+        );
+    }
+
+    // ---- P1 readers: direct_connect / egress / mcp / upgrade schedule / tray ----
+
+    /// Absent keys must read as `None` (the agent's default applies), not as
+    /// `false`/`0`: the panel must be able to tell "never configured" from
+    /// "explicitly set", exactly like the SSH switches.
+    #[test]
+    fn p1_readers_report_none_when_the_section_is_absent() {
+        let text = "server_url = \"https://hub\"\n";
+        assert_eq!(direct_connect_from_toml(text), DirectConnectView::default());
+        assert_eq!(egress_from_toml(text), EgressView::default());
+        assert_eq!(mcp_from_toml(text), McpView::default());
+        assert_eq!(upgrade_from_toml(text), UpgradeView::default());
+        assert_eq!(tray_from_toml(text), TrayView::default());
+    }
+
+    #[test]
+    fn p1_readers_read_their_own_sections() {
+        let text = "[dataplane.direct_connect]\n\
+                    enabled = false\n\
+                    listen_port = 20000\n\
+                    lan_discovery = true\n\
+                    \n\
+                    [dataplane.egress]\n\
+                    active_backup = [\"WLAN 7\", \"Ethernet\"]\n\
+                    metered = [\"Ethernet\"]\n\
+                    \n\
+                    [mcp]\n\
+                    enabled = true\n\
+                    port = 8300\n\
+                    \n\
+                    [upgrade]\n\
+                    enabled = true\n\
+                    check_interval_secs = 900\n\
+                    \n\
+                    [tray]\n\
+                    notifications = true\n";
+        assert_eq!(
+            direct_connect_from_toml(text),
+            DirectConnectView {
+                enabled: Some(false),
+                listen_port: Some(20000),
+                lan_discovery: Some(true),
+            }
+        );
+        assert_eq!(
+            egress_from_toml(text),
+            EgressView {
+                active_backup: Some(vec!["WLAN 7".into(), "Ethernet".into()]),
+                metered: Some(vec!["Ethernet".into()]),
+            }
+        );
+        assert_eq!(
+            mcp_from_toml(text),
+            McpView {
+                enabled: Some(true),
+                port: Some(8300),
+            }
+        );
+        assert_eq!(
+            upgrade_from_toml(text),
+            UpgradeView {
+                enabled: Some(true),
+                check_interval_secs: Some(900),
+            }
+        );
+        assert_eq!(
+            tray_from_toml(text),
+            TrayView {
+                notifications: Some(true),
+                status_notifier_item: None,
+            }
+        );
+    }
+
+    /// A same-named key in another section must not leak: `[mcp] port` is not
+    /// `[upgrade] check_interval_secs`'s neighbour, and `enabled` lives in
+    /// several sections at once.
+    #[test]
+    fn p1_readers_are_section_aware() {
+        let text = "[upgrade]\nchannel = \"dev\"\nenabled = false\n\n\
+                    [mcp]\nenabled = false\nport = 0\n";
+        assert_eq!(upgrade_from_toml(text).enabled, Some(false));
+        assert_eq!(mcp_from_toml(text).enabled, Some(false));
+        // The panel's upgrade view does not see the mcp key and vice versa.
+        assert_eq!(upgrade_from_toml(text).check_interval_secs, None);
+        let text = "[tray]\nenabled = true\n\n[mcp]\nenabled = true\n";
+        assert_eq!(tray_from_toml(text).notifications, None);
+    }
+
+    /// A hand-edited value that is not a string array reads as absent rather
+    /// than as a wrong list — the agent would reject the file at load, so the
+    /// panel must not invent a plausible-looking reading.
+    #[test]
+    fn egress_reads_none_for_a_malformed_array() {
+        assert_eq!(
+            egress_from_toml("[dataplane.egress]\nactive_backup = 42\n"),
+            EgressView::default()
+        );
+        assert_eq!(
+            egress_from_toml("[dataplane.egress]\nactive_backup = [1, 2]\n"),
+            EgressView::default()
+        );
+        // An explicit empty array is a real reading (feature off), not absent.
+        assert_eq!(
+            egress_from_toml("[dataplane.egress]\nactive_backup = []\n"),
+            EgressView {
+                active_backup: Some(Vec::new()),
+                metered: None,
+            }
+        );
+    }
+
+    // ---- P1 writes (settings panel) ----
+
+    /// A connection-form save must not invent any of the new sections: a user
+    /// who never opened the P1 cards keeps exactly what the file had (and, with
+    /// a minimal file, nothing new appears).
+    #[test]
+    fn saving_connection_fields_does_not_invent_p1_sections() {
+        let rebuilt = rebuild_config(
+            "server_url = \"https://hub\"\n",
+            "https://hub",
+            "node",
+            "1.2.3.4:51820",
+            &RebuildExtras::default(),
+        );
+        for header in [
+            "[dataplane.direct_connect]",
+            "[dataplane.egress]",
+            "[mcp]",
+            "[tray]",
+        ] {
+            assert!(
+                !rebuilt.contains(header),
+                "no {header} section invented: {rebuilt}"
+            );
+        }
+    }
+
+    /// Saving one area must carry the other areas' existing values: pressing
+    /// Save on the MCP card cannot drop a `[tray]` the file already had.
+    #[test]
+    fn p1_writes_carry_unrelated_existing_sections() {
+        let existing = "server_url = \"https://hub\"\n\
+                        [tray]\n\
+                        notifications = true\n\
+                        \n\
+                        [mcp]\n\
+                        enabled = false\n\
+                        port = 8300\n";
+        let rebuilt = rebuild_config(
+            existing,
+            "https://hub",
+            "node",
+            "1.2.3.4:51820",
+            &RebuildExtras {
+                mcp_enabled: Some(true),
+                ..RebuildExtras::default()
+            },
+        );
+        assert_eq!(
+            parse_section_key(&rebuilt, "mcp", "enabled"),
+            Some("true".into()),
+            "override applied"
+        );
+        assert_eq!(
+            parse_section_key(&rebuilt, "mcp", "port"),
+            Some("8300".into()),
+            "untouched key survives"
+        );
+        assert_eq!(
+            parse_section_key(&rebuilt, "tray", "notifications"),
+            Some("true".into()),
+            "unrelated section survives"
+        );
+    }
+
+    /// Writing the egress lists renders a proper inline array and clears work
+    /// (`Some(&[])` = empty list = feature off).
+    #[test]
+    fn egress_writes_render_inline_arrays_and_clear() {
+        let existing = "server_url = \"https://hub\"\n";
+        let rebuilt = rebuild_config(
+            existing,
+            "https://hub",
+            "node",
+            "1.2.3.4:51820",
+            &RebuildExtras {
+                egress_active_backup: Some(&["WLAN 7", "Ethernet"]),
+                egress_metered: Some(&["Ethernet"]),
+                ..RebuildExtras::default()
+            },
+        );
+        assert_eq!(
+            egress_from_toml(&rebuilt).active_backup,
+            Some(vec!["WLAN 7".into(), "Ethernet".into()])
+        );
+        assert_eq!(
+            egress_from_toml(&rebuilt).metered,
+            Some(vec!["Ethernet".into()])
+        );
+
+        let cleared = rebuild_config(
+            &rebuilt,
+            "https://hub",
+            "node",
+            "1.2.3.4:51820",
+            &RebuildExtras {
+                egress_active_backup: Some(&[]),
+                egress_metered: Some(&[]),
+                ..RebuildExtras::default()
+            },
+        );
+        assert_eq!(
+            egress_from_toml(&cleared).active_backup,
+            Some(Vec::new()),
+            "explicit empty list clears the feature"
+        );
+    }
+
+    /// Direct-connect writes: the port must be echoed back, and the section's
+    /// unmodelled keys (trusted_underlays, psk, stun) survive a save.
+    #[test]
+    fn direct_connect_writes_keep_unmodelled_keys() {
+        let existing = "server_url = \"https://hub\"\n\
+                        [dataplane.direct_connect]\n\
+                        trusted_underlays = [\"10.147.19.0/24\"]\n\
+                        lan_discovery_psk = \"secret\"\n";
+        let rebuilt = rebuild_config(
+            existing,
+            "https://hub",
+            "node",
+            "1.2.3.4:51820",
+            &RebuildExtras {
+                direct_connect_enabled: Some(false),
+                direct_connect_listen_port: Some(20000),
+                direct_connect_lan_discovery: Some(true),
+                ..RebuildExtras::default()
+            },
+        );
+        let view = direct_connect_from_toml(&rebuilt);
+        assert_eq!(view.enabled, Some(false));
+        assert_eq!(view.listen_port, Some(20000));
+        assert_eq!(view.lan_discovery, Some(true));
+        assert!(
+            rebuilt.contains("trusted_underlays = [\"10.147.19.0/24\"]"),
+            "unmodelled key survives: {rebuilt}"
+        );
+        assert!(rebuilt.contains("lan_discovery_psk = \"secret\""));
+    }
+
+    /// The tray card writes both switches; an existing value it does not touch
+    /// (because the caller passed `None`) keeps the file's own value.
+    #[test]
+    fn tray_writes_both_switches_and_keeps_untouched_ones() {
+        let existing = "server_url = \"https://hub\"\n\
+                        [tray]\n\
+                        status_notifier_item = true\n";
+        let rebuilt = rebuild_config(
+            existing,
+            "https://hub",
+            "node",
+            "1.2.3.4:51820",
+            &RebuildExtras {
+                tray_notifications: Some(true),
+                ..RebuildExtras::default()
+            },
+        );
+        assert_eq!(
+            parse_section_key(&rebuilt, "tray", "notifications"),
+            Some("true".into())
+        );
+        assert_eq!(
+            parse_section_key(&rebuilt, "tray", "status_notifier_item"),
+            Some("true".into()),
+            "untouched switch keeps the file's value"
+        );
+    }
+
+    /// The upgrade schedule rides in the same section as the channel: writing
+    /// the schedule must not drop the channel, and vice versa.
+    #[test]
+    fn upgrade_schedule_and_channel_coexist() {
+        let existing = "server_url = \"https://hub\"\n\
+                        [upgrade]\n\
+                        channel = \"dev\"\n\
+                        index_url = \"https://idx\"\n";
+        let rebuilt = rebuild_config(
+            existing,
+            "https://hub",
+            "node",
+            "1.2.3.4:51820",
+            &RebuildExtras {
+                upgrade_enabled: Some(true),
+                upgrade_check_interval_secs: Some(900),
+                ..RebuildExtras::default()
+            },
+        );
+        assert_eq!(channel_from_toml(&rebuilt), "dev");
+        assert_eq!(
+            parse_section_key(&rebuilt, "upgrade", "enabled"),
+            Some("true".into())
+        );
+        assert_eq!(
+            parse_section_key(&rebuilt, "upgrade", "check_interval_secs"),
+            Some("900".into())
+        );
+        assert!(rebuilt.contains("index_url = \"https://idx\""));
+    }
+
+    /// A connection-form save over an upgrade schedule must carry it: the
+    /// schedule keys are modelled now, but only rewritten when a P1 override
+    /// asks for it.
+    #[test]
+    fn saving_connection_fields_keeps_the_upgrade_schedule() {
+        let existing = "server_url = \"https://hub\"\n\
+                        [upgrade]\n\
+                        enabled = true\n\
+                        check_interval_secs = 900\n";
+        let rebuilt = rebuild_config(
+            existing,
+            "https://new",
+            "node",
+            "1.2.3.4:51820",
+            &RebuildExtras::default(),
+        );
+        assert_eq!(
+            parse_section_key(&rebuilt, "upgrade", "enabled"),
+            Some("true".into())
+        );
+        assert_eq!(
+            parse_section_key(&rebuilt, "upgrade", "check_interval_secs"),
+            Some("900".into())
         );
     }
 }

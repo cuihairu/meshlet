@@ -125,6 +125,44 @@ pub struct ConfigView {
     /// `[ssh_config_sync] manage_include`; `None` = section absent → `false`.
     #[serde(default)]
     pub ssh_config_sync_manage_include: Option<bool>,
+    /// `[dataplane.direct_connect] enabled`; `None` = key absent → the agent
+    /// default applies (`true`, direct connect on).
+    #[serde(default)]
+    pub direct_connect_enabled: Option<bool>,
+    /// `[dataplane.direct_connect] listen_port`; `None` = absent → default
+    /// `51820`.
+    #[serde(default)]
+    pub direct_connect_listen_port: Option<u16>,
+    /// `[dataplane.direct_connect] lan_discovery`; `None` = absent → default
+    /// `false` (no UDP neighbour discovery).
+    #[serde(default)]
+    pub direct_connect_lan_discovery: Option<bool>,
+    /// `[dataplane.egress] active_backup` interface names; `None` = key absent,
+    /// `Some([])` = explicitly empty (feature off).
+    #[serde(default)]
+    pub egress_active_backup: Option<Vec<String>>,
+    /// `[dataplane.egress] metered` names (subset of `active_backup`).
+    #[serde(default)]
+    pub egress_metered: Option<Vec<String>>,
+    /// `[mcp] enabled`; `None` = absent → default `false` (no loopback
+    /// listener).
+    #[serde(default)]
+    pub mcp_enabled: Option<bool>,
+    /// `[mcp] port`; `None` = absent → default `0` (random port).
+    #[serde(default)]
+    pub mcp_port: Option<u16>,
+    /// `[upgrade] enabled`; `None` = absent → default `false`.
+    #[serde(default)]
+    pub upgrade_enabled: Option<bool>,
+    /// `[upgrade] check_interval_secs`; `None` = absent → default `86400`.
+    #[serde(default)]
+    pub upgrade_check_interval_secs: Option<u64>,
+    /// `[tray] notifications`; `None` = absent → default `false`.
+    #[serde(default)]
+    pub tray_notifications: Option<bool>,
+    /// `[tray] status_notifier_item`; `None` = absent → default `false`.
+    #[serde(default)]
+    pub tray_status_notifier_item: Option<bool>,
 }
 
 /// `get_ssh_sync_status` — the agent's `{state_dir}/ssh-sync.json` projected
