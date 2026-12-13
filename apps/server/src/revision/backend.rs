@@ -3,8 +3,10 @@ use meshlet_config::DataPlaneConfig;
 use meshlet_domain::{
     AliasMapping, ConfigApplyBackend, ConfigRevision, DeviceStatus, Ipv4Cidr, NetworkId, RouteMode,
 };
+use meshlet_network::nat::{hub_egress_nat_rules, hub_egress_owner};
 use meshlet_network::{PeerConfig, RouteConfig, SystemBackend, TunnelConfig};
 use std::collections::BTreeSet;
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 
 use crate::auth::SharedAppState;
@@ -40,12 +42,20 @@ pub(crate) fn deployment(
 /// - apply = `apply_tunnel` (interface/address/private key/port/peer reconciliation) +
 ///   `apply_routes` (LAN/alias routes, ip_forward, FORWARD accept); both steps must
 ///   succeed for success (§10.3: never report success on failure);
+/// - hub egress NAT = under full tunnel (ADR-015) the overlay-source `MASQUERADE`
+///   rule the plan carries is pushed through the same NAT channel the agent uses,
+///   and read back by identity fingerprint; with an empty rule set the previous
+///   full-tunnel rule is removed instead (turning the switch off converges);
 /// - rollback = cleanup of Meshlet-owned objects by the Linux backend (§10.3);
-/// - gateway-side NAT is not executed here (ADR-006: translation happens on the
+/// - gateway-side alias NAT is not executed here (ADR-006: translation happens on the
 ///   target gateway and ships with the agent).
 pub struct HubDataPlaneBackend {
     plan: Result<HubPlan, String>,
     interface: String,
+    /// The network this backend applies for: scopes the hub-egress NAT
+    /// ownership comment (`meshlet hub-egress {id}`) so cleanup can never
+    /// touch another network's rules.
+    network_id: String,
     previous: Option<Deployment>,
     previous_error: Option<String>,
     private_key_file: Option<String>,
@@ -85,6 +95,7 @@ impl HubDataPlaneBackend {
             .and_then(|cfg| hub_plan(mesh, network_id, cfg, tunnel_mtu));
         Self {
             plan,
+            network_id: network_id.to_string(),
             previous,
             previous_error,
             interface: scoped
@@ -108,6 +119,34 @@ impl HubDataPlaneBackend {
                 .map_err(|e| format!("read private_key_file {path}: {e}")),
         }
     }
+
+    /// Push this network's hub-egress NAT rules into the kernel: non-empty =
+    /// full tunnel (apply the `MASQUERADE` rule, `-C`-probed for idempotence);
+    /// empty = the switch is off, so remove whatever full-tunnel rule a
+    /// previous revision left behind. Existence of the applied rule is
+    /// verified by the caller's read-back (`device_plan_matches_sync` probes
+    /// every planned rule with `-C`); note the rule is deliberately *not*
+    /// part of `meshlet_nat_signatures_sync` (that enumeration is scoped to
+    /// the agent-side `meshlet alias` prefix — prefix isolation keeps agent
+    /// cleanup from ever touching a hub rule).
+    fn sync_hub_nat(
+        &self,
+        backend: &SystemBackend,
+        rules: &[meshlet_network::nat::NatRule],
+    ) -> Result<(), String> {
+        if rules.is_empty() {
+            backend
+                .remove_nat_sync(&hub_egress_owner(&self.network_id))
+                .map_err(|e| e.to_string())?;
+        } else {
+            // `gateway_lan_addr` is inert for MASQUERADE (the kernel picks the
+            // egress address at packet time).
+            backend
+                .apply_nat_sync(rules, Ipv4Addr::UNSPECIFIED)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
 }
 
 impl ConfigApplyBackend for HubDataPlaneBackend {
@@ -124,13 +163,18 @@ impl ConfigApplyBackend for HubDataPlaneBackend {
             hub_port: saved.hub.tunnel.listen_port,
             tunnel: saved.hub.tunnel.clone(),
             routes: saved.hub.routes.clone(),
-            nat_rules: vec![],
+            nat_rules: saved.hub.nat_rules.clone(),
             hub_address: None,
             publish: None,
             ssh_config: None,
             desired_config_hash: String::new(),
         };
         check.tunnel.private_key = self.read_private_key()?;
+        // Full-tunnel hub egress (ADR-015): self-heal like the isolation rules
+        // — the rule can be flushed externally between reconcile rounds, and a
+        // round with no plan change must still bring it back. The read-back
+        // below probes it with `-C` through `check.nat_rules`.
+        self.sync_hub_nat(&backend, &saved.hub.nat_rules)?;
         backend
             .isolate_hub_sync(check.tunnel.address)
             .map_err(|e| e.to_string())?;
@@ -186,12 +230,15 @@ impl ConfigApplyBackend for HubDataPlaneBackend {
         backend
             .isolate_hub_sync(plan.tunnel.address)
             .map_err(|e| format!("isolate network: {e}"))?;
+        // Full-tunnel hub egress NAT (ADR-015): push the overlay-source
+        // MASQUERADE (or remove the leftover rule when the switch is off).
+        self.sync_hub_nat(&backend, &plan.nat_rules)?;
         let check = meshlet_network::DevicePlan {
             desired_revision: _revision.revision,
             hub_port: tunnel.listen_port,
             tunnel,
             routes: plan.routes.clone(),
-            nat_rules: vec![],
+            nat_rules: plan.nat_rules.clone(),
             hub_address: None,
             publish: None,
             ssh_config: None,
@@ -224,12 +271,16 @@ impl ConfigApplyBackend for HubDataPlaneBackend {
             backend
                 .isolate_hub_sync(tunnel.address)
                 .map_err(|e| e.to_string())?;
+            // Restore the previous revision's hub egress NAT (an empty rule set
+            // means that revision had full tunnel off, so the current rule is
+            // removed).
+            self.sync_hub_nat(&backend, &previous.hub.nat_rules)?;
             let check = meshlet_network::DevicePlan {
                 desired_revision: previous.revision,
                 hub_port: tunnel.listen_port,
                 tunnel,
                 routes: previous.hub.routes.clone(),
-                nat_rules: vec![],
+                nat_rules: previous.hub.nat_rules.clone(),
                 hub_address: None,
                 publish: None,
                 ssh_config: None,
@@ -242,7 +293,11 @@ impl ConfigApplyBackend for HubDataPlaneBackend {
                 return Err("previous hub plan could not be verified".into());
             }
         } else {
-            // The hub has no NAT. Never sweep gateway rules or other networks.
+            // No saved deployment: sweep this network's own hub-egress rule
+            // (e.g. a persisted full-tunnel rule whose Deployment record was
+            // lost), then clear the tunnel-owned objects.
+            self.sync_hub_nat(&backend, &[])?;
+            // The hub has no gateway-side NAT. Never sweep alias rules or other networks.
             backend.clear_hub_sync().map_err(|e| e.to_string())?;
         }
         Ok(())
@@ -361,6 +416,12 @@ fn hub_plan(
         });
     }
 
+    // Hub egress NAT (ADR-015 full tunnel): when the network's switch is on,
+    // overlay-sourced traffic leaving the hub toward the internet must be
+    // source-NATed, or internet hosts have no return route into the tunnel.
+    // The rule's owner comment carries the network id, so cleanup is scoped.
+    let nat_rules = hub_egress_nat_rules(network_id, network.overlay_cidr, network.full_tunnel);
+
     Ok(HubPlan {
         tunnel: TunnelConfig {
             name: cfg.interface.clone(),
@@ -372,6 +433,7 @@ fn hub_plan(
             private_key: None,
         },
         routes,
+        nat_rules,
     })
 }
 

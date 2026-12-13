@@ -5,6 +5,7 @@
 //! crate (`revision/backend.rs`), which imports these types.
 
 use meshlet_domain::AliasMapping;
+use meshlet_network::nat::NatRule;
 use meshlet_network::{RouteConfig, TunnelConfig};
 
 use crate::MeshState;
@@ -14,6 +15,12 @@ use crate::MeshState;
 pub struct HubPlan {
     pub tunnel: TunnelConfig,
     pub routes: Vec<RouteConfig>,
+    /// Hub-side NAT (ADR-015 full tunnel): the overlay-source egress
+    /// `MASQUERADE` rule, present only when the network's `full_tunnel`
+    /// switch is on; empty = the hub does no translation. `serde(default)` so
+    /// deployments persisted by an older server deserialize unchanged.
+    #[serde(default)]
+    pub nat_rules: Vec<NatRule>,
 }
 
 /// Last confirmed hub plan, stored without private keys for restart/rollback.

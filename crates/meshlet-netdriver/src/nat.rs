@@ -45,7 +45,7 @@ impl NatChain {
         // The payload carries an `Ipv4Cidr`, which utoipa cannot derive (it is a
         // domain type, not a string). Declaring the shape here keeps the contract
         // honest without a wrapper type that could drift from the real one.
-        description = "NAT rewrite: `net_map` rewrites equal-length prefixes 1:1; `snat_to_gateway_lan` source-NATs to the gateway's LAN address."
+        description = "NAT rewrite: `net_map` rewrites equal-length prefixes 1:1; `snat_to_gateway_lan` source-NATs to the gateway's LAN address; `masquerade` source-NATs to the kernel-chosen egress address (hub full-tunnel egress, ADR-015)."
     )
 )]
 pub enum NatAction {
@@ -62,6 +62,15 @@ pub enum NatAction {
     /// address is resolved by the gateway at execution time — the mapping itself carries no
     /// gateway LAN address.
     SnatToGatewayLan,
+    /// Egress masquerade (iptables `MASQUERADE`): rewrite the source to the host's outgoing
+    /// address as the packet leaves, with the address chosen by the kernel at execution time
+    /// (no fixed target, unlike [`NatAction::SnatToGatewayLan`]).
+    ///
+    /// Carried by the **hub** under full tunnel ([ADR-015](../../../docs/decisions/adr-015-full-tunnel.md)):
+    /// internet hosts have no return route to the overlay, so overlay-sourced traffic leaving
+    /// toward the internet must present the hub's own address — the conntrack entry then sends
+    /// the replies back into the tunnel.
+    Masquerade,
 }
 
 /// A single planned NAT rule.
@@ -108,6 +117,7 @@ impl NatRule {
         let action = match self.action {
             NatAction::NetMap { to } => format!("net_map:{to}"),
             NatAction::SnatToGatewayLan => "snat_to_gateway_lan".to_string(),
+            NatAction::Masquerade => "masquerade".to_string(),
         };
         let source = self
             .source_cidr
@@ -132,14 +142,16 @@ impl NatRule {
 
     /// Render as iptables arguments (everything except `-t nat`; unit tests and the future executor
     /// share this one rendering so plan and execution cannot drift). `gateway_lan_addr` is consumed
-    /// by [NatAction::SnatToGatewayLan]; NETMAP rules do not read it.
+    /// by [NatAction::SnatToGatewayLan]; NETMAP and MASQUERADE rules do not read it.
     pub fn iptables_args(&self, gateway_lan_addr: std::net::Ipv4Addr) -> Vec<String> {
-        let mut args = vec![
-            "-A".into(),
-            self.chain.as_str().into(),
-            "-d".into(),
-            self.match_dest.to_string(),
-        ];
+        let mut args = vec!["-A".into(), self.chain.as_str().into()];
+        // A MASQUERADE rule matches on the source only: its destination is
+        // everything, so it renders no `-d` (kernel-side parsing therefore sees
+        // no destination and records the default `0.0.0.0/0`, keeping both
+        // fingerprints byte-identical).
+        if !matches!(self.action, NatAction::Masquerade) {
+            args.extend(["-d".into(), self.match_dest.to_string()]);
+        }
         if let Some(source) = self.source_cidr {
             args.extend(["-s".into(), source.to_string()]);
         }
@@ -160,6 +172,9 @@ impl NatRule {
                     gateway_lan_addr.to_string(),
                 ]);
             }
+            NatAction::Masquerade => {
+                args.extend(["-j".into(), "MASQUERADE".into()]);
+            }
         }
         args.extend([
             "-m".into(),
@@ -169,6 +184,52 @@ impl NatRule {
         ]);
         args
     }
+}
+
+/// Ownership comment prefix for the hub's own egress rules (ADR-015 full
+/// tunnel). Deliberately *not* the agent-side `meshlet alias` prefix of
+/// [crate::linux::MESHLET_NAT_COMMENT_PREFIX]: agent cleanup enumerations
+/// filter on that alias prefix, so the hub's rule never shows up there — an
+/// agent never removes a hub-side rule, and a hub never removes an agent's.
+pub const MESHLET_HUB_EGRESS_COMMENT_PREFIX: &str = "meshlet hub-egress";
+
+/// The ownership comment of one network's hub-egress rule (ADR-015):
+/// `meshlet hub-egress {network_id}`. One shared constructor for the plan side
+/// ([`hub_egress_nat_rules`]) and the server's cleanup/read-back side, so the
+/// two can never disagree about which comment identifies the rule.
+pub fn hub_egress_owner(network_id: &str) -> String {
+    format!("{MESHLET_HUB_EGRESS_COMMENT_PREFIX} {network_id}")
+}
+
+/// Plan the hub's full-tunnel egress SNAT (ADR-015): overlay-sourced traffic
+/// leaving toward the internet must present the hub's own address, or internet
+/// hosts would have no return route into the tunnel. Rendered as a
+/// source-only `POSTROUTING MASQUERADE` for `network.overlay_cidr`.
+///
+/// `network_id` becomes the ownership comment (see [`hub_egress_owner`]), so
+/// removing exactly this network's rule can never touch another network's —
+/// same cleanup discipline as [`alias_nat_rules`]. Returns no rules when the
+/// network's `full_tunnel` switch is off: then the hub does no translation.
+pub fn hub_egress_nat_rules(
+    network_id: &str,
+    overlay: Ipv4Cidr,
+    full_tunnel: bool,
+) -> Vec<NatRule> {
+    if !full_tunnel {
+        return Vec::new();
+    }
+    vec![NatRule {
+        source_cidr: Some(overlay),
+        incoming_interface: None,
+        chain: NatChain::Postrouting,
+        // The destination is everything by design: MASQUERADE renders no `-d`
+        // (see `NatRule::iptables_args`), and the plan-side default keeps the
+        // fingerprints byte-identical.
+        match_dest: Ipv4Cidr::new(std::net::Ipv4Addr::UNSPECIFIED, 0)
+            .expect("0.0.0.0/0 is a valid IPv4 CIDR"),
+        action: NatAction::Masquerade,
+        owner: hub_egress_owner(network_id),
+    }]
 }
 
 /// Plan gateway-side NAT rules from an Alias mapping (§9.4–§9.5):
@@ -354,5 +415,76 @@ mod tests {
         .map(|s| s.to_string())
         .collect();
         assert_eq!(snat.iptables_args(gw), expected);
+    }
+
+    #[test]
+    fn masquerade_renders_without_a_destination_match() {
+        // ADR-015 hub egress SNAT: MASQUERADE matches on the source only —
+        // no `-d` segment — while the plan-side `match_dest` stays the
+        // `0.0.0.0/0` default so both fingerprints agree byte for byte.
+        let gw: std::net::Ipv4Addr = "192.168.1.1".parse().unwrap();
+        let rule = NatRule {
+            source_cidr: Some("10.240.0.0/16".parse().unwrap()),
+            incoming_interface: None,
+            chain: NatChain::Postrouting,
+            match_dest: "0.0.0.0/0".parse().unwrap(),
+            action: NatAction::Masquerade,
+            owner: "meshlet hub-egress net-1".into(),
+        };
+        let expected: Vec<String> = [
+            "-A",
+            "POSTROUTING",
+            "-s",
+            "10.240.0.0/16",
+            "-j",
+            "MASQUERADE",
+            "-m",
+            "comment",
+            "--comment",
+            "meshlet hub-egress net-1",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(rule.iptables_args(gw), expected);
+        assert_eq!(
+            rule.signature(),
+            "POSTROUTING|0.0.0.0/0|masquerade|meshlet hub-egress net-1|10.240.0.0/16|none"
+        );
+        // The gateway LAN address is inert for MASQUERADE (the kernel picks
+        // the egress address): a different address renders the same args.
+        assert_eq!(
+            rule.iptables_args("10.0.0.1".parse().unwrap()),
+            expected,
+            "MASQUERADE must not read gateway_lan_addr"
+        );
+    }
+
+    #[test]
+    fn hub_egress_rules_appear_only_under_full_tunnel() {
+        let overlay: Ipv4Cidr = "10.240.0.0/16".parse().unwrap();
+        // Off: the hub does no translation — zero rules, nothing to apply.
+        assert!(hub_egress_nat_rules("net-1", overlay, false).is_empty());
+
+        let rules = hub_egress_nat_rules("net-1", overlay, true);
+        assert_eq!(rules.len(), 1);
+        let rule = &rules[0];
+        assert_eq!(rule.chain, NatChain::Postrouting);
+        assert_eq!(rule.source_cidr, Some(overlay));
+        assert_eq!(
+            rule.action,
+            NatAction::Masquerade,
+            "the hub egress rule is a kernel-chosen egress MASQUERADE"
+        );
+        assert_eq!(
+            rule.owner, "meshlet hub-egress net-1",
+            "ownership carries the network id so one network's cleanup never touches another"
+        );
+        assert_eq!(
+            rule.signature(),
+            "POSTROUTING|0.0.0.0/0|masquerade|meshlet hub-egress net-1|10.240.0.0/16|none"
+        );
+        // Same input twice -> byte-identical rules (plan-hash stability).
+        assert_eq!(rules, hub_egress_nat_rules("net-1", overlay, true));
     }
 }

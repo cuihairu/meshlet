@@ -11,7 +11,9 @@
 //!   (AllowedIPs consistent with the destination routes, §7.2; locally
 //!   published LAN prefixes are not fed back into the tunnel, to avoid loops);
 //! - routes: LAN/Alias prefixes published by others via the corresponding
-//!   gateway device's virtual IP;
+//!   gateway device's virtual IP; when the network's `full_tunnel` switch is
+//!   on (ADR-015), additionally `0.0.0.0/0` via the hub — everything leaves
+//!   through the tunnel, and the hub source-NATs it back out;
 //! - NAT: the rules to deliver when this device acts as a gateway (rendered
 //!   at the plan layer, with the ownership annotation `meshlet alias {id}`;
 //!   deleting a mapping cleans up the whole unit, §12.6);
@@ -143,9 +145,16 @@ pub fn build_device_plan(
     // AllowedIPs come from the single derivation at the domain layer: Overlay +
     // LAN/Alias published by others (one's own local prefixes are not fed back,
     // to avoid loops). Routes map one-to-one onto them: destination prefix via
-    // the corresponding gateway device.
-    let allowed_ips =
-        client_hub_peer_allowed_ips(source_segment.cidr, &device.id, routes_in, aliases);
+    // the corresponding gateway device. Under full tunnel the derivation adds
+    // `0.0.0.0/0` plus the built-in exception prefixes (ADR-015), which is what
+    // makes the cryptokey routing cover every destination the client sends.
+    let allowed_ips = client_hub_peer_allowed_ips(
+        source_segment.cidr,
+        &device.id,
+        routes_in,
+        aliases,
+        network.full_tunnel,
+    );
     let mut routes = Vec::new();
     for route in routes_in {
         if route.gateway_device_id == device.id || route.status != DesiredStateStatus::Applied {
@@ -169,6 +178,18 @@ pub fn build_device_plan(
                 gateway: Some(gateway.virtual_ipv4),
             });
         }
+    }
+    // Full tunnel (ADR-015): the client's default route points into the tunnel
+    // as well, with the hub's overlay address as the gateway — the hub then
+    // source-NATs the traffic back out (its `MASQUERADE` rule, hub_plan). The
+    // canonical sort below places `0.0.0.0/0` first, so the plan hash stays
+    // stable across reloads.
+    if network.full_tunnel {
+        routes.push(RouteConfig {
+            destination: "0.0.0.0/0".parse().expect("0.0.0.0/0 is a valid IPv4 CIDR"),
+            interface: dataplane.interface.clone(),
+            gateway: Some(hub),
+        });
     }
 
     // NAT when this device acts as a gateway: Alias mode renders per mapping;
@@ -631,6 +652,80 @@ mod tests {
         );
         assert!(plan.nat_rules.is_empty(), "non-gateway device gets no NAT");
         assert!(!plan.desired_config_hash.is_empty());
+    }
+
+    /// ADR-015 full tunnel: `full_tunnel` extends AllowedIPs with `0.0.0.0/0`
+    /// plus the built-in exception prefixes, and adds the hub-via default route
+    /// to `routes` so the client's whole egress rides the tunnel.
+    #[test]
+    fn full_tunnel_plan_carries_default_route_and_exception_prefixes() {
+        let mut mesh = mesh();
+        mesh.restore_network(Network {
+            full_tunnel: true,
+            ..Network::new(
+                NetworkId("net-1".into()),
+                "vpn",
+                "10.240.0.0/16".parse().unwrap(),
+                T0.into(),
+            )
+        })
+        .unwrap();
+        add(
+            &mut mesh,
+            device("d-self", "10.240.0.3", DeviceStatus::Active),
+        );
+        add(
+            &mut mesh,
+            device("d-gw", "10.240.0.2", DeviceStatus::Active),
+        );
+        mesh.restore_route(route("rt-1", "192.168.1.0/24", "d-gw", RouteMode::Direct));
+
+        let plan = build_device_plan(
+            &mesh,
+            "net-1",
+            &DeviceId("d-self".into()),
+            &dataplane(),
+            None,
+            "hub-pub",
+            None,
+        )
+        .unwrap();
+
+        let allowed: Vec<String> = plan.tunnel.peers[0]
+            .allowed_ips
+            .iter()
+            .map(|c| c.to_string())
+            .collect();
+        assert_eq!(
+            allowed,
+            vec![
+                "0.0.0.0/0",
+                "10.240.0.0/16",
+                "127.0.0.0/8",
+                "169.254.0.0/16",
+                "192.168.1.0/24",
+                "224.0.0.0/4",
+                "240.0.0.0/4"
+            ],
+            "full tunnel adds the default plus the built-in exceptions"
+        );
+        // The /0 lands first in the canonical sort, via the hub's overlay address
+        // (10.240.0.1 — restore_network's first usable address).
+        assert_eq!(
+            plan.routes,
+            vec![
+                RouteConfig {
+                    destination: "0.0.0.0/0".parse().unwrap(),
+                    interface: "wg0".into(),
+                    gateway: Some("10.240.0.1".parse::<Ipv4Addr>().unwrap()),
+                },
+                RouteConfig {
+                    destination: "192.168.1.0/24".parse().unwrap(),
+                    interface: "wg0".into(),
+                    gateway: Some("10.240.0.2".parse::<Ipv4Addr>().unwrap()),
+                },
+            ]
+        );
     }
 
     #[test]

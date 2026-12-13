@@ -2,15 +2,21 @@
 //! kernel**, and an MTU change on the underlay must be re-derived and re-applied
 //! ([todo.md](../../todo.md) NET-STAB-07).
 //!
-//! Fault rows proven here against the real kernel (each rejection is followed by a
-//! byte-for-byte snapshot comparison of links / addresses / routes / filter rules /
-//! `ip_forward`):
+//! Fault rows proven here against the real kernel (the rejection rows are
+//! each followed by a byte-for-byte snapshot comparison of links /
+//! addresses / routes / filter rules / `ip_forward`):
 //!
 //! | Row                 | Injected fault                                             | Deterministic result                          |
 //! |---------------------|------------------------------------------------------------|-----------------------------------------------|
 //! | overlapping LAN     | overlay swallows the underlay subnet (and its gateway)     | `H2 … would capture host`, nothing written     |
 //! | overlay-covered DNS | overlay prefix contains a resolver from `/etc/resolv.conf` | `H2 … DNS server`, nothing written             |
-//! | default-route hijack| plan route `0.0.0.0/0` over a real kernel default          | `H3 … foreign kernel route`, nothing written   |
+//! | full-tunnel default | plan route `0.0.0.0/0` over a real kernel default          | accepted (ADR-015): takes over as the managed interface's default, read back plan-identical |
+//!
+//! The full-tunnel row is A2's **positive leg** — after ADR-015 a planned
+//! `0.0.0.0/0` is meant to absorb the host default, so the row proves the
+//! takeover lands and reads back exactly instead of proving a rejection. It
+//! runs **last** (after the MTU legs): its takeover replaces the netns's own
+//! default route, which the MTU legs' underlay reads depend on.
 //!
 //! Plus the MTU leg of the matrix: shrink the underlay link to a PPPoE-like 1492,
 //! read the path MTU back, derive the tunnel MTU from it (1412), and confirm the
@@ -19,9 +25,10 @@
 //!
 //! Topology: one netns (`mlts<pid>n`) behind one veth pair; the host-side leg is
 //! the underlay gateway (10.199.7.1/24). A kernel `default via 10.199.7.1` is kept
-//! inside the netns for the whole run so the H2-gateway and H3-default rows are
-//! deterministic. Prerequisites: passwordless sudo, `ip`, `ping`, `wg` — anything
-//! missing prints `SKIP:` and returns (unprivileged CI stays green); the acceptance
+//! inside the netns for the whole run so the H2-gateway row is deterministic and
+//! the full-tunnel row has a real host default to take over. Prerequisites:
+//! passwordless sudo, `ip`, `ping`, `wg` — anything missing prints `SKIP:`
+//! and returns (unprivileged CI stays green); the acceptance
 //! run sets `MESHLET_REQUIRE_DATAPLANE=1` to require them.
 //!
 //! Prefix rule: `mlts` is not a prefix of any other netns test's objects (`mltb`,
@@ -394,16 +401,20 @@ fn plan(address: Ipv4Addr, prefix: u8, mtu: u32, peer_key: &str) -> DevicePlan {
     }
 }
 
-/// A default-route (`0.0.0.0/0`) route entry: the H3 hijack row's payload. The
-/// tunnel address must pass H2 cleanly (see [safe_h2_address]).
+/// A default-route (`0.0.0.0/0`) route entry: the full-tunnel row's payload
+/// (ADR-015: the takeover is accepted by design, H3 no longer conflicts on
+/// `/0`). The tunnel address must pass H2 cleanly (see [safe_h2_address]).
 fn plan_with_default_route(address: Ipv4Addr, peer_key: &str) -> DevicePlan {
-    let mut bad = plan(address, 24, DEFAULT_TUNNEL_MTU, peer_key);
-    bad.routes = vec![RouteConfig {
+    let mut full = plan(address, 24, DEFAULT_TUNNEL_MTU, peer_key);
+    full.routes = vec![RouteConfig {
         destination: "0.0.0.0/0".parse().unwrap(),
         interface: "wg0".into(),
-        gateway: Some("10.240.0.1".parse().unwrap()),
+        // On-link for the tunnel address, same rule as [plan]: the kernel
+        // rejects a nexthop outside the interface's subnet, and this row
+        // really installs the route now.
+        gateway: Some(Ipv4Addr::from(u32::from(address) & 0xFFFF_FF00 | 1)),
     }];
-    bad
+    full
 }
 
 /// The host's resolver addresses (the netns shares the mount namespace, so the
@@ -501,20 +512,12 @@ fn netstab07_bad_plans_never_write_the_kernel_and_mtu_is_rederived() {
         None => eprintln!("SKIP row: /etc/resolv.conf has no nameserver to cover"),
     }
 
-    // ---- row 3: a planned 0.0.0.0/0 over the kernel's real default route ----
+    // The `0.0.0.0/0` row's tunnel address (ADR-015 positive leg, applied
+    // last — see below): the first candidate whose /24 holds neither the
+    // underlay nor a resolver.
     let Some(h2_clean) = safe_h2_address(&dns_servers) else {
         panic!("no H2-clean tunnel address candidate for the default-route row");
     };
-    let before = kernel_facts(ns);
-    let default_hijack = plan_with_default_route(h2_clean, &peer_key);
-    expect_rejected_and_untouched(
-        backend
-            .apply_device_plan_sync(&default_hijack, Some(private.clone()), None, &keep_keys)
-            .map(|_| ()),
-        "foreign kernel route",
-        &before,
-        ns,
-    );
 
     // ---- MTU leg: PPPoE-like underlay shrink must be re-derived end to end ----
     for dev in [&topo.veth_host, &topo.veth_ns] {
@@ -583,4 +586,37 @@ fn netstab07_bad_plans_never_write_the_kernel_and_mtu_is_rederived() {
         .device_plan_matches_sync(&restored_plan, &keep_keys)
         .expect("read-back after apply");
     assert!(matches, "the applied kernel state must match the plan");
+
+    // ---- full-tunnel row (ADR-015): a planned 0.0.0.0/0 takes over ----
+    // The positive leg runs last: the takeover replaces the netns's own
+    // default route, and the MTU legs above read the path MTU through it.
+    // A planned /0 is *meant* to absorb the host default, so H3 no longer
+    // conflicts on it — the row now proves the takeover lands and reads back
+    // plan-identical instead of proving a rejection.
+    let takeover = plan_with_default_route(h2_clean, &peer_key);
+    backend
+        .apply_device_plan_sync(&takeover, Some(private.clone()), None, &keep_keys)
+        .expect("a planned full-tunnel default must apply (H3 no longer conflicts on /0)");
+    let snapshot = backend
+        .inspect_sync()
+        .expect("snapshot after the full-tunnel takeover");
+    assert!(
+        snapshot
+            .installed_routes
+            .contains(&"0.0.0.0/0".parse().unwrap()),
+        "the /0 must be installed on the managed interface, got {:?}",
+        snapshot.installed_routes
+    );
+    assert!(
+        !snapshot
+            .installed_routes
+            .contains(&"192.168.77.0/24".parse().unwrap()),
+        "the previous plan's route must be gone after the takeover"
+    );
+    assert!(
+        backend
+            .device_plan_matches_sync(&takeover, &keep_keys)
+            .expect("read-back after the takeover"),
+        "the takeover must read back plan-identical (no drift loop)"
+    );
 }

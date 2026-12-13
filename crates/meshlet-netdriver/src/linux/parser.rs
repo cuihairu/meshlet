@@ -408,6 +408,14 @@ pub(crate) fn parse_route_line_destination(line: &str) -> Option<Ipv4Cidr> {
 /// objects (idempotent rewrite, not a conflict); lines without a `dev` (e.g.
 /// `blackhole`) fail closed as foreign objects. Returns the raw line so the
 /// rejection message can name it.
+///
+/// The full-tunnel exception ([ADR-015](../../../docs/decisions/adr-015-full-tunnel.md)):
+/// a planned `0.0.0.0/0` **necessarily** overlaps every existing route — that
+/// is the point of the default-route takeover — so a default destination never
+/// conflicts with anything. The takeover itself stays deliberate: it only ever
+/// enters a plan through the per-network `full_tunnel` switch, and the
+/// agent-side endpoint pin keeps the underlay path authoritative for the hub
+/// address.
 pub(crate) fn overlapping_route_conflict(
     line: &str,
     destination: &Ipv4Cidr,
@@ -417,10 +425,12 @@ pub(crate) fn overlapping_route_conflict(
     if text.is_empty() {
         return None;
     }
-    let tokens: Vec<&str> = text.split_whitespace().collect();
-    if tokens.first() == Some(&"default") {
-        return (destination.prefix_len() == 0).then(|| text.to_string());
+    if destination.prefix_len() == 0 {
+        // Full tunnel: the planned default absorbs every foreign path on
+        // purpose (see the function doc); no line is a conflict.
+        return None;
     }
+    let tokens: Vec<&str> = text.split_whitespace().collect();
     if let Some(dev) = tokens
         .iter()
         .position(|token| *token == "dev")

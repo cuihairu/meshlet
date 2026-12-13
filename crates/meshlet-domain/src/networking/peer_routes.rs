@@ -12,12 +12,30 @@
 //! - [client_hub_peer_allowed_ips]: AllowedIPs for the client-to-VPS Peer
 //!   (the entire Overlay + **other** devices' published LAN + Alias; a
 //!   device's own published LAN is not fed back into the tunnel to avoid loops).
+//!   With `full_tunnel` (ADR-015) the list additionally carries `0.0.0.0/0`
+//!   plus the built-in exception prefixes.
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
 use crate::entities::{AliasMapping, DesiredStateStatus, DeviceId, LanRoute};
 use crate::Ipv4Cidr;
+
+/// Built-in exception prefixes carried alongside `0.0.0.0/0` under full
+/// tunnel ([ADR-015](../../../docs/decisions/adr-015-full-tunnel.md)):
+/// loopback, link-local, multicast and reserved stay outside the tunnel so
+/// local services and the control channel cannot be black-holed by the
+/// default route. Derived at plan time, never stored.
+///
+/// The hub **endpoint** /32 and the local DNS resolvers are agent-side facts
+/// the server cannot know; they are pinned as physical /32 routes by the
+/// agent (a separate step), not carried here.
+pub const FULL_TUNNEL_EXCEPTION_PREFIXES: [&str; 4] = [
+    "127.0.0.0/8",
+    "169.254.0.0/16",
+    "224.0.0.0/4",
+    "240.0.0.0/4",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PeerRouteError {
@@ -101,11 +119,20 @@ pub fn hub_peer_allowed_ips(
 /// Client side: AllowedIPs for the Peer to the VPS.
 ///
 /// = the entire Overlay + other devices' published LAN + the corresponding Alias ranges.
+///
+/// With `full_tunnel` ([ADR-015](../../../docs/decisions/adr-015-full-tunnel.md)),
+/// the list additionally carries `0.0.0.0/0` plus the built-in exception
+/// prefixes ([FULL_TUNNEL_EXCEPTION_PREFIXES]): every internet destination is
+/// cryptokey-routed into the tunnel, while loopback/link-local/multicast/
+/// reserved ranges stay listed explicitly so the /0 never silently swallows
+/// them. The hub endpoint /32 is an agent-side fact and is pinned as a
+/// physical route by the agent, not listed here.
 pub fn client_hub_peer_allowed_ips(
     overlay_cidr: Ipv4Cidr,
     self_device_id: &DeviceId,
     lan_routes: &[LanRoute],
     alias_mappings: &[AliasMapping],
+    full_tunnel: bool,
 ) -> Vec<Ipv4Cidr> {
     let mut cidrs = vec![overlay_cidr];
     for route in lan_routes {
@@ -123,6 +150,12 @@ pub fn client_hub_peer_allowed_ips(
                     cidrs.push(alias.alias_cidr);
                 }
             }
+        }
+    }
+    if full_tunnel {
+        cidrs.push("0.0.0.0/0".parse().expect("0.0.0.0/0 is a valid Ipv4Cidr"));
+        for prefix in FULL_TUNNEL_EXCEPTION_PREFIXES {
+            cidrs.push(prefix.parse().expect("built-in exception prefix is valid"));
         }
     }
     normalize(cidrs)
@@ -358,6 +391,7 @@ mod tests {
             &DeviceId("dev-a".into()),
             &routes,
             &aliases,
+            false,
         );
 
         assert_eq!(
@@ -385,9 +419,68 @@ mod tests {
             &DeviceId("dev-a".into()),
             &routes,
             &aliases,
+            false,
         );
 
         assert_eq!(ips, vec![OVERLAY.parse().unwrap()]);
+    }
+
+    #[test]
+    fn full_tunnel_adds_default_and_the_built_in_exceptions() {
+        // ADR-015: the switch on → 0.0.0.0/0 plus the four built-in exception
+        // prefixes join the list; the sort order is the canonical one (network
+        // address first, then prefix length), so the plan hash is stable.
+        // Two routes: r-1's gateway is this device itself (own LAN, excluded
+        // by loop avoidance), r-2 is published by someone else (included).
+        let routes = vec![
+            route(
+                "r-1",
+                "dev-a",
+                "192.168.1.0/24",
+                DesiredStateStatus::Applied,
+            ),
+            route(
+                "r-2",
+                "dev-b",
+                "192.168.2.0/24",
+                DesiredStateStatus::Applied,
+            ),
+        ];
+        let ips = client_hub_peer_allowed_ips(
+            OVERLAY.parse().unwrap(),
+            &DeviceId("dev-a".into()),
+            &routes,
+            &[],
+            true,
+        );
+
+        let strings: Vec<String> = ips.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            strings,
+            vec![
+                "0.0.0.0/0",
+                "10.240.0.0/16",
+                "127.0.0.0/8",
+                "169.254.0.0/16",
+                "192.168.2.0/24",
+                "224.0.0.0/4",
+                "240.0.0.0/4",
+            ],
+            "own LAN is still excluded (loop avoidance); /0 and exceptions join"
+        );
+
+        // Switch off → byte-identical to the historical list (no regression).
+        let off = client_hub_peer_allowed_ips(
+            OVERLAY.parse().unwrap(),
+            &DeviceId("dev-a".into()),
+            &routes,
+            &[],
+            false,
+        );
+        assert_eq!(
+            off.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            vec!["10.240.0.0/16", "192.168.2.0/24"]
+        );
     }
 
     #[test]

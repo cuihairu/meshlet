@@ -325,19 +325,27 @@ impl LinuxNetworkBackend {
         for line in String::from_utf8_lossy(&out.stdout).lines() {
             let mut fields = line.split_whitespace();
             let dst = fields.next().unwrap_or("");
-            if dst.is_empty() || dst == "default" {
+            if dst.is_empty() {
                 continue;
             }
-            let cidr = match dst.parse::<std::net::Ipv4Addr>() {
-                Ok(addr) => {
-                    let prefix = fields
-                        .next()
-                        .and_then(|spec| spec.strip_prefix('/'))
-                        .and_then(|prefix| prefix.parse().ok())
-                        .unwrap_or(32);
-                    Ipv4Cidr::new(addr, prefix)
+            // `ip route show` prints a `0.0.0.0/0` route as the literal
+            // `default`; reading it back as such keeps the full-tunnel route
+            // (ADR-015) visible to the drift verdicts instead of silently
+            // vanishing from the observed set.
+            let cidr = if dst == "default" {
+                Ipv4Cidr::new(std::net::Ipv4Addr::UNSPECIFIED, 0)
+            } else {
+                match dst.parse::<std::net::Ipv4Addr>() {
+                    Ok(addr) => {
+                        let prefix = fields
+                            .next()
+                            .and_then(|spec| spec.strip_prefix('/'))
+                            .and_then(|prefix| prefix.parse().ok())
+                            .unwrap_or(32);
+                        Ipv4Cidr::new(addr, prefix)
+                    }
+                    Err(_) => Ipv4Cidr::from_str(dst),
                 }
-                Err(_) => Ipv4Cidr::from_str(dst),
             };
             let cidr = match cidr {
                 Ok(cidr) => cidr,

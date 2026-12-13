@@ -471,6 +471,17 @@ mod tests {
                 action: NatAction::SnatToGatewayLan,
                 owner: "meshlet alias al-2".into(),
             },
+            // ADR-015 hub egress SNAT: MASQUERADE renders no `-d`, and the
+            // kernel side fills the `0.0.0.0/0` default the plan side records —
+            // the two fingerprints must still meet byte for byte.
+            NatRule {
+                source_cidr: Some("10.240.0.0/16".parse().unwrap()),
+                incoming_interface: None,
+                chain: NatChain::Postrouting,
+                match_dest: "0.0.0.0/0".parse().unwrap(),
+                action: NatAction::Masquerade,
+                owner: "meshlet hub-egress net-1".into(),
+            },
         ];
         for rule in &rules {
             let rendered = rule.iptables_args("192.168.1.1".parse().unwrap());
@@ -876,9 +887,22 @@ mod tests {
     }
 
     #[test]
-    fn h3_planned_default_conflicts_with_host_default() {
+    fn h3_planned_default_never_conflicts_with_host_default() {
+        // ADR-015 full tunnel: a planned 0.0.0.0/0 takes over the default path
+        // on purpose — it overlaps every existing route, so H3 must accept it
+        // (the endpoint pin keeps the underlay authoritative for the hub
+        // address; that pin is an agent-side step, not a kernel conflict).
         let any: Ipv4Cidr = "0.0.0.0/0".parse().unwrap();
-        assert!(overlapping_route_conflict("default via 10.0.0.1 dev eth0", &any, "wg0").is_some());
+        assert!(overlapping_route_conflict("default via 10.0.0.1 dev eth0", &any, "wg0").is_none());
+        // …and it overlaps nothing else either: foreign subnets, blackholes and
+        // foreign defaults all coexist with the planned default.
+        assert!(overlapping_route_conflict("10.0.0.0/8 dev eth0", &any, "wg0").is_none());
+        assert!(overlapping_route_conflict("blackhole 192.168.1.0/24", &any, "wg0").is_none());
+        assert!(
+            overlapping_route_conflict("192.168.0.0/16 dev eth0 proto kernel", &any, "wg0")
+                .is_none()
+        );
+        // A specific planned route still conflicts with the host default as before.
         let specific: Ipv4Cidr = "10.240.0.0/16".parse().unwrap();
         assert!(
             overlapping_route_conflict("default via 10.0.0.1 dev eth0", &specific, "wg0").is_none()

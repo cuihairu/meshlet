@@ -1890,7 +1890,7 @@
         "type": "string"
       },
       "NatAction": {
-        "description": "NAT rewrite: `net_map` rewrites equal-length prefixes 1:1; `snat_to_gateway_lan` source-NATs to the gateway's LAN address.",
+        "description": "NAT rewrite: `net_map` rewrites equal-length prefixes 1:1; `snat_to_gateway_lan` source-NATs to the gateway's LAN address; `masquerade` source-NATs to the kernel-chosen egress address (hub full-tunnel egress, ADR-015).",
         "example": {
           "net_map": {
             "to": "10.240.0.0/16"
@@ -1922,6 +1922,13 @@
             "description": "Controlled SNAT to the gateway's own LAN address (§9.5 default compatibility mode). The\naddress is resolved by the gateway at execution time — the mapping itself carries no\ngateway LAN address.",
             "enum": [
               "snat_to_gateway_lan"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Egress masquerade (iptables `MASQUERADE`): rewrite the source to the host's outgoing\naddress as the packet leaves, with the address chosen by the kernel at execution time\n(no fixed target, unlike [`NatAction::SnatToGatewayLan`]).\n\nCarried by the **hub** under full tunnel ([ADR-015](../../../docs/decisions/adr-015-full-tunnel.md)):\ninternet hosts have no return route to the overlay, so overlay-sourced traffic leaving\ntoward the internet must present the hub's own address — the conntrack entry then sends\nthe replies back into the tunnel.",
+            "enum": [
+              "masquerade"
             ],
             "type": "string"
           }

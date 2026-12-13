@@ -574,6 +574,10 @@ impl LinuxNetworkBackend {
         for rule in &plan.nat_rules {
             let addr = match rule.action {
                 NatAction::NetMap { .. } => Ipv4Addr::UNSPECIFIED,
+                // MASQUERADE has no fixed target — the kernel picks the
+                // egress address at packet time, and `-C` renders no `-d`
+                // segment, so the probe address is inert (ADR-015).
+                NatAction::Masquerade => Ipv4Addr::UNSPECIFIED,
                 NatAction::SnatToGatewayLan => self.lan_source_for(rule.match_dest)?,
             };
             if !self.nat_rule_matches(rule, addr) {
@@ -917,8 +921,9 @@ impl LinuxNetworkBackend {
 
     /// Turn the delete arguments of one iptables rule line into an identity
     /// fingerprint. The shape must match [`NatRule::signature`] byte for byte
-    /// (both sides use it for set comparison), and only the two actions this
-    /// gateway renderer emits are accepted: `NETMAP --to <cidr>` and `SNAT`.
+    /// (both sides use it for set comparison), and only the three actions the
+    /// renderers emit are accepted: `NETMAP --to <cidr>`, `SNAT` and
+    /// `MASQUERADE`.
     /// An unrecognized rule shape returns `None` — claiming ownership by
     /// comment yet not being recognizable is an anomaly rather than a match
     /// failure, and it is left to the ownership cleanup path (`remove_nat_sync`
@@ -955,6 +960,8 @@ impl LinuxNetworkBackend {
                         format!("net_map:{to}")
                     } else if target == "SNAT" {
                         "snat_to_gateway_lan".to_string()
+                    } else if target == "MASQUERADE" {
+                        "masquerade".to_string()
                     } else {
                         return None;
                     };
@@ -966,6 +973,18 @@ impl LinuxNetworkBackend {
                 _ => {}
             }
             i += 1;
+        }
+        // A MASQUERADE rule renders no `-d` (source-only match, see
+        // `NatRule::iptables_args`): a `-d` alongside MASQUERADE is a shape
+        // the renderer never emits and stays unparsed (left to the whole-unit
+        // cleanup path); a bare MASQUERADE fills the `0.0.0.0/0` default the
+        // plan side records, so both fingerprints stay byte-identical
+        // (ADR-015).
+        if action == "masquerade" {
+            if !match_dest.is_empty() {
+                return None;
+            }
+            match_dest = "0.0.0.0/0".to_string();
         }
         if action.is_empty() || owner.is_empty() || match_dest.is_empty() {
             return None;
@@ -1198,6 +1217,9 @@ impl LinuxNetworkBackend {
             .iter()
             .map(|rule| match rule.action {
                 NatAction::NetMap { .. } => Ok(Ipv4Addr::UNSPECIFIED),
+                // No fixed source to resolve: the kernel chooses the egress
+                // address per packet (ADR-015 hub egress SNAT).
+                NatAction::Masquerade => Ok(Ipv4Addr::UNSPECIFIED),
                 NatAction::SnatToGatewayLan => {
                     let source = self.lan_source_for(rule.match_dest)?;
                     if gateway_lan_addr.is_some_and(|explicit| explicit != source) {
