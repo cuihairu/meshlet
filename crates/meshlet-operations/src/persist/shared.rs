@@ -207,6 +207,20 @@ pub(super) fn network_status_parse(s: &str) -> Result<NetworkStatus, String> {
     }
 }
 
+/// ADR-015 full-tunnel switch ⇄ SQLite INTEGER (0/1). One conversion each
+/// side so the wire shape and the column cannot drift apart.
+pub(super) fn full_tunnel_to_i64(v: bool) -> i64 {
+    i64::from(v)
+}
+
+pub(super) fn full_tunnel_parse(v: i64) -> Result<bool, String> {
+    match v {
+        0 => Ok(false),
+        1 => Ok(true),
+        other => Err(format!("unknown full_tunnel value {other}")),
+    }
+}
+
 pub(super) fn desired_status_to_str(s: DesiredStateStatus) -> &'static str {
     s.as_str()
 }

@@ -48,6 +48,16 @@ export const en = {
   'networks.create': 'Create network',
   'networks.close': 'Close',
   'networks.currentRevision': 'Current config revision {revision_id}',
+  'networks.fullTunnelOn': 'Full tunnel',
+  'networks.fullTunnelOff': 'Overlay only',
+  'networks.fullTunnelHint':
+    'When on, all device traffic egresses through this network\'s hub (hub endpoint, link-local, multicast and reserved ranges stay outside the tunnel).',
+  'networks.fullTunnelEnableConfirm':
+    'Enable full tunnel? All device traffic will egress through the hub. A new config revision is recorded.',
+  'networks.fullTunnelDisableConfirm':
+    'Disable full tunnel? Traffic returns to overlay/LAN routes only. A new config revision is recorded.',
+  'networks.fullTunnelNotice':
+    'Full tunnel set to {state} → revision #{revision} ({status}).',
 
   'revisions.title': 'Config revisions',
   'revisions.intro':

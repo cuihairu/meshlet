@@ -125,6 +125,12 @@ pub fn create_network(
         overlay,
         ts.clone(),
     );
+    // The full-tunnel switch may be requested at creation (ADR-015); `false`
+    // is the default on every pre-existing path.
+    let network = Network {
+        full_tunnel: req.full_tunnel,
+        ..network
+    };
     // IPAM: the hub takes the first usable address (ADR-004); clients are allocated from the second onward.
     let hub = overlay
         .iter_usable()
@@ -152,6 +158,33 @@ pub fn list_networks(state: &MeshState) -> Vec<NetworkView> {
         .values()
         .map(|n| to_network_view(state, n))
         .collect()
+}
+
+/// Flip the per-network full-tunnel switch (ADR-015). The switch feeds the
+/// desired-config hash, so either direction records a revision — the same
+/// bookkeeping as `reassign_device_ip` ("a DB write ≠ in effect": the revision
+/// stays `pending` until the agents converge). Setting the switch to its
+/// current value is a no-op conflict, not a revision.
+pub fn set_network_full_tunnel(
+    state: &mut MeshState,
+    network_id: &str,
+    full_tunnel: bool,
+) -> Result<RevisionRef, ServiceError> {
+    let network = state
+        .networks
+        .get_mut(network_id)
+        .ok_or_else(|| ServiceError::NetworkNotFound(network_id.to_string()))?;
+    if network.full_tunnel == full_tunnel {
+        return Err(ServiceError::Conflict(format!(
+            "network {network_id} already has full_tunnel = {full_tunnel}"
+        )));
+    }
+    network.full_tunnel = full_tunnel;
+    let revision_id = record_revision(state, network_id)?;
+    Ok(RevisionRef {
+        revision_id,
+        apply_status: meshlet_domain::ApplyStatus::Pending.as_str().to_string(),
+    })
 }
 
 pub fn create_invite(
@@ -1842,6 +1875,14 @@ pub fn fingerprint_of(public_key: &str) -> String {
         .collect()
 }
 
+/// Project one network into its API view (mirror of `device_view`): the
+/// handler re-reads the swapped-in mesh state after persistence, so what it
+/// returns is the committed value, not the staged clone.
+pub fn network_view(state: &MeshState, network_id: &str) -> Result<NetworkView, ServiceError> {
+    let n = state.network(network_id)?;
+    Ok(to_network_view(state, n))
+}
+
 fn to_network_view(state: &MeshState, n: &Network) -> NetworkView {
     // Current desired revision = the latest non-rolled-back revision (ADR-009: display follows application status).
     let current = state
@@ -1861,6 +1902,7 @@ fn to_network_view(state: &MeshState, n: &Network) -> NetworkView {
         apply_status: current
             .map(|r| r.apply_status.as_str().to_string())
             .unwrap_or_else(|| "none".to_string()),
+        full_tunnel: n.full_tunnel,
     }
 }
 
@@ -1920,6 +1962,7 @@ mod reassign_ip_tests {
             CreateNetworkRequest {
                 name: "home".into(),
                 overlay_cidr: "10.240.0.0/24".into(),
+                full_tunnel: false,
             },
         )
         .unwrap()
@@ -2044,6 +2087,7 @@ mod reassign_ip_tests {
             CreateNetworkRequest {
                 name: "home".into(),
                 overlay_cidr: "10.240.0.0/24".into(),
+                full_tunnel: false,
             },
         )
         .unwrap()
@@ -2142,11 +2186,98 @@ mod reassign_ip_tests {
             CreateNetworkRequest {
                 name: "other".into(),
                 overlay_cidr: "10.242.0.0/24".into(),
+                full_tunnel: false,
             },
         )
         .unwrap()
         .id;
         let err = reassign_device_ip(&mut state, &other, &dev, target).unwrap_err();
         assert!(matches!(err, ServiceError::DeviceNotFound(_)), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod full_tunnel_tests {
+    use super::*;
+
+    fn net_req(name: &str, overlay: &str, full_tunnel: bool) -> CreateNetworkRequest {
+        CreateNetworkRequest {
+            name: name.into(),
+            overlay_cidr: overlay.into(),
+            full_tunnel,
+        }
+    }
+
+    #[test]
+    fn create_network_defaults_to_full_tunnel_off() {
+        // ADR-015: the switch defaults to `false`; every pre-existing network
+        // reads as overlay/LAN-routes-only.
+        let mut state = MeshState::default();
+        let view = create_network(&mut state, net_req("home", "10.240.0.0/24", false)).unwrap();
+        assert!(!view.full_tunnel);
+        assert!(!state.network(&view.id).unwrap().full_tunnel);
+    }
+
+    #[test]
+    fn create_network_can_start_with_full_tunnel_on() {
+        let mut state = MeshState::default();
+        let view = create_network(&mut state, net_req("vpn", "10.241.0.0/24", true)).unwrap();
+        assert!(view.full_tunnel);
+        assert!(state.network(&view.id).unwrap().full_tunnel);
+        // The initial revision already hashes the switch on.
+        let current = state
+            .ledger
+            .current(&meshlet_domain::NetworkId(view.id.clone()))
+            .expect("create_network records the initial revision");
+        assert_eq!(current.revision, view.revision_id);
+    }
+
+    #[test]
+    fn flip_switch_records_revision_and_reads_back() {
+        let mut state = MeshState::default();
+        let view = create_network(&mut state, net_req("home", "10.240.0.0/24", false)).unwrap();
+        let before = view.revision_id;
+
+        let rev = set_network_full_tunnel(&mut state, &view.id, true).unwrap();
+        assert!(rev.revision_id > before, "the flip must record a revision");
+        assert_eq!(
+            rev.apply_status,
+            meshlet_domain::ApplyStatus::Pending.as_str()
+        );
+        let after = network_view(&state, &view.id).unwrap();
+        assert!(after.full_tunnel);
+        assert_eq!(after.revision_id, rev.revision_id);
+
+        // Flipping back produces another revision and restores the value.
+        let rev2 = set_network_full_tunnel(&mut state, &view.id, false).unwrap();
+        assert!(rev2.revision_id > rev.revision_id);
+        assert!(!network_view(&state, &view.id).unwrap().full_tunnel);
+    }
+
+    #[test]
+    fn setting_the_same_value_is_a_conflict_not_a_revision() {
+        let mut state = MeshState::default();
+        let view = create_network(&mut state, net_req("home", "10.240.0.0/24", false)).unwrap();
+        let before = state
+            .ledger
+            .current(&meshlet_domain::NetworkId(view.id.clone()))
+            .unwrap()
+            .revision;
+
+        let err = set_network_full_tunnel(&mut state, &view.id, false).unwrap_err();
+        assert!(matches!(err, ServiceError::Conflict(_)), "{err}");
+        let after = state
+            .ledger
+            .current(&meshlet_domain::NetworkId(view.id.clone()))
+            .unwrap()
+            .revision;
+        assert_eq!(before, after, "a rejected flip records no revision");
+    }
+
+    #[test]
+    fn unknown_network_is_not_found() {
+        let mut state = MeshState::default();
+        let err = set_network_full_tunnel(&mut state, "net-404", true).unwrap_err();
+        assert!(matches!(err, ServiceError::NetworkNotFound(_)), "{err}");
     }
 }

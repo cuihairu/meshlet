@@ -16,6 +16,7 @@ mod forwarding_tests {
             CreateNetworkRequest {
                 name: overlay.into(),
                 overlay_cidr: overlay.into(),
+                full_tunnel: false,
             },
         )
         .unwrap()
@@ -247,7 +248,8 @@ mod forwarding_tests {
                     &mut state,
                     CreateNetworkRequest {
                         name: "blocked".into(),
-                        overlay_cidr: "10.250.0.0/24".into()
+                        overlay_cidr: "10.250.0.0/24".into(),
+                        full_tunnel: false,
                     }
                 ),
                 Err(ServiceError::RouteConflict(_))

@@ -49,6 +49,15 @@ export const zh: Dict = {
   'networks.create': '创建网络',
   'networks.close': '关闭',
   'networks.currentRevision': '当前配置修订 {revision_id}',
+  'networks.fullTunnelOn': '全流量',
+  'networks.fullTunnelOff': '仅覆盖网',
+  'networks.fullTunnelHint':
+    '开启后全部设备流量经本网络的 hub 出网（hub 端点、链路本地、组播与保留网段仍在隧道外）。',
+  'networks.fullTunnelEnableConfirm':
+    '开启全流量？全部设备流量将经 hub 出网，并记录新的配置修订。',
+  'networks.fullTunnelDisableConfirm':
+    '关闭全流量？流量回到仅覆盖网/LAN 路由，并记录新的配置修订。',
+  'networks.fullTunnelNotice': '全流量已设为 {state} → 修订 #{revision}（{status}）。',
 
   'revisions.title': '配置修订',
   'revisions.intro':

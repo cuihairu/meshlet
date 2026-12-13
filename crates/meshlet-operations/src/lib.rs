@@ -47,9 +47,9 @@ pub use operations::{
     delete_route, deny_registration, device_view, enroll, evaluate_presence, fingerprint_of,
     gauge_snapshot, get_alias, get_route, list_aliases, list_bootstrap_tokens, list_devices,
     list_host_forwards, list_networks, list_registrations, list_routes, list_segment_grants,
-    list_segments, record_agent_report, record_device_hostname, record_diagnostics,
+    list_segments, network_view, record_agent_report, record_device_hostname, record_diagnostics,
     record_direct_state, record_pending_agent_report, register_device, revoke_bootstrap_token,
-    revoke_device, revoke_invite, revoke_segment_grant, set_device_labels,
+    revoke_device, revoke_invite, revoke_segment_grant, set_device_labels, set_network_full_tunnel,
 };
 pub use operations_record::record_revision;
 pub use shared::{now, now_unix, SharedState};
@@ -64,4 +64,5 @@ pub use views::{
     CreateSegmentGrantRequest, CreateSegmentRequest, DeviceView, EnrollRequest, EnrollResponse,
     HostForwardView, NetworkView, RegisterDeviceRequest, RegisterDeviceResponse, RegistrationView,
     RevisionRef, RouteView, SegmentGrantView, SegmentView, SetDeviceLabelsRequest,
+    SetNetworkFullTunnelRequest, SetNetworkFullTunnelResponse,
 };

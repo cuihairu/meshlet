@@ -35,6 +35,11 @@ pub fn record_revision(state: &mut MeshState, network_id: &str) -> Result<u64, S
         routes,
         aliases,
         state.segment_grants(network_id),
+        state
+            .networks
+            .get(network_id)
+            .map(|n| n.full_tunnel)
+            .unwrap_or(false),
     );
     Ok(state.ledger.record(
         &meshlet_domain::NetworkId(network_id.to_string()),

@@ -322,6 +322,7 @@ mod tests {
             CreateNetworkRequest {
                 name: "10.240.0.0/16".into(),
                 overlay_cidr: "10.240.0.0/16".into(),
+                full_tunnel: false,
             },
         )
         .unwrap();

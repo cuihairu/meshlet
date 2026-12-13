@@ -1,4 +1,5 @@
-//! Network endpoints: network creation (mutate + persist inside one critical section, §17.3) and listing.
+//! Network endpoints: network creation (mutate + persist inside one critical section, §17.3), listing,
+//! and the per-network full-tunnel switch (ADR-015).
 
 use crate::auth::{AuthenticatedUser, CsrfHeader, SharedAppState, WriteUser};
 use crate::service;
@@ -80,4 +81,81 @@ pub(crate) async fn list_networks_handler(
 ) -> Result<Json<Vec<service::NetworkView>>, service::ServiceError> {
     let guard = state.mesh.lock().unwrap();
     Ok(Json(list_networks(&guard)))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/networks/{network_id}/full-tunnel",
+    tag = "networks",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+    ),
+    responses(
+        (status = 202, description = "Full-tunnel switch set; the revision applies when agents converge", body = service::SetNetworkFullTunnelResponse),
+        (status = 400, description = "Request body failed validation"),
+        (status = 404, description = "Network not found"),
+        (status = 409, description = "Switch already has that value"),
+    )
+)]
+pub(crate) async fn set_network_full_tunnel_handler(
+    State(state): State<SharedAppState>,
+    WriteUser(user_id): WriteUser,
+    CsrfHeader: CsrfHeader,
+    axum::extract::Path(network_id): axum::extract::Path<String>,
+    Json(req): Json<service::SetNetworkFullTunnelRequest>,
+) -> Result<(StatusCode, Json<service::SetNetworkFullTunnelResponse>), service::ServiceError> {
+    // Clone first → mutate the clone (the mesh lock is released before the
+    // await, so the future must be Send) → persist → swap in, the same
+    // discipline as revoke/labels/VIP reassignment ("no persistence, no
+    // pass-through").
+    let _persist = state.persist.lock().await;
+    let (network, revision, rev, staged) = {
+        let guard = state.mesh.lock().unwrap();
+        let mut staged = guard.clone();
+        let rev = service::set_network_full_tunnel(&mut staged, &network_id, req.full_tunnel)?;
+        let network = staged
+            .network_row(&network_id)
+            .expect("checked by the operation")
+            .clone();
+        let revision = staged
+            .ledger
+            .get(
+                &meshlet_domain::NetworkId(network_id.clone()),
+                rev.revision_id,
+            )
+            .expect("just recorded")
+            .clone();
+        (network, revision, rev, staged)
+    };
+    let audit = crate::persist::AuditDraft {
+        actor_id: Some(&user_id.0),
+        action: "network.full_tunnel_set",
+        target_type: "network",
+        target_id: &network_id,
+        detail: Some(serde_json::json!({
+            "full_tunnel": network.full_tunnel,
+        })),
+    };
+    crate::persist::commit_network_full_tunnel(state.auth.pool(), &network, &revision, &audit)
+        .await
+        .map_err(crate::persist::internal)?;
+    *state.mesh.lock().unwrap() = staged;
+    let view = service::network_view(&state.mesh.lock().unwrap(), &network_id)?;
+    crate::op_log!(
+        info,
+        "network",
+        "set_network_full_tunnel",
+        &network_id,
+        crate::telemetry::NOT_APPLICABLE,
+        &rev.revision_id.to_string(),
+        crate::telemetry::ErrorCategory::None.as_str(),
+        crate::telemetry::RESULT_OK
+    );
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(service::SetNetworkFullTunnelResponse {
+            network: view,
+            revision: rev,
+        }),
+    ))
 }

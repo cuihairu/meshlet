@@ -12,6 +12,8 @@ export interface Network {
   revision_id: number;
   /** pending | applying | applied | failed | rollback_pending | rolled_back. */
   apply_status: string;
+  /** Full tunnel (ADR-015): all device traffic egresses through the hub. */
+  full_tunnel: boolean;
 }
 
 export interface ConfigRevision {
@@ -697,6 +699,13 @@ export const api = {
       'POST',
       `/networks/${networkId}/devices/${deviceId}/virtual-ip`,
       { virtual_ipv4: virtualIpv4 },
+    ),
+  /** Flips the per-network full-tunnel switch (ADR-015); records a revision (202). */
+  setNetworkFullTunnel: (networkId: string, fullTunnel: boolean) =>
+    request<{ network: Network; revision: RevisionRef }>(
+      'PUT',
+      `/networks/${networkId}/full-tunnel`,
+      { full_tunnel: fullTunnel },
     ),
   listRegistrations: (networkId: string) =>
     request<DeviceRegistration[]>('GET', `/networks/${networkId}/registrations`),

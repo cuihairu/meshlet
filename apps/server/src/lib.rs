@@ -41,7 +41,7 @@ mod handlers;
 use crate::auth::SharedAppState;
 use crate::handlers::*;
 
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::Router;
 use serde::Serialize;
 
@@ -129,6 +129,10 @@ pub fn router(state: SharedAppState) -> Router {
         .route(
             "/api/v1/networks",
             post(create_network_handler).get(list_networks_handler),
+        )
+        .route(
+            "/api/v1/networks/{network_id}/full-tunnel",
+            put(set_network_full_tunnel_handler),
         )
         .route(
             "/api/v1/networks/{network_id}/invites",

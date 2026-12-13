@@ -12,7 +12,8 @@ use std::net::Ipv4Addr;
 /// and all Alias mappings, order-insensitive (devices by virtual IP, routes by destination
 /// CIDR, Aliases by prefix); `Pending`/`Revoked` devices are excluded, and deleting a route
 /// or Alias removes it from the hash. The label evolves with the input set (v2 = routes,
-/// v3 = Aliases, v4 = Applied Segment Grants), so cross-version hashes never compare equal.
+/// v3 = Aliases, v4 = Applied Segment Grants, v5 = the per-network full-tunnel switch,
+/// ADR-015), so cross-version hashes never compare equal.
 pub fn desired_config_hash(
     overlay_cidr: &Ipv4Cidr,
     hub: Ipv4Addr,
@@ -20,11 +21,16 @@ pub fn desired_config_hash(
     routes: &[LanRoute],
     aliases: &[AliasMapping],
     segment_grants: &[SegmentGrant],
+    full_tunnel: bool,
 ) -> String {
     let mut lines = vec![
-        "meshlet-desired-v4".to_string(),
+        "meshlet-desired-v5".to_string(),
         format!("overlay={overlay_cidr}"),
         format!("hub={hub}"),
+        // ADR-015: the switch changes every hub peer's Allowed-IPS (0.0.0.0/0)
+        // and the hub egress NAT — a real desired-config change, so it enters
+        // the hash and records a revision either way.
+        format!("full-tunnel={full_tunnel}"),
     ];
     let mut active: Vec<&Device> = devices
         .iter()
@@ -135,22 +141,29 @@ mod tests {
     fn desired_config_hash_includes_only_applied_segment_grants() {
         let overlay: Ipv4Cidr = "10.240.0.0/16".parse().unwrap();
         let hub: Ipv4Addr = "10.240.0.1".parse().unwrap();
-        let base = desired_config_hash(&overlay, hub, &[], &[], &[], &[]);
+        let base = desired_config_hash(&overlay, hub, &[], &[], &[], &[], false);
 
         let pending = grant(crate::segments::SegmentGrantStatus::Pending);
         let revoked = grant(crate::segments::SegmentGrantStatus::Revoked);
         assert_eq!(
-            desired_config_hash(&overlay, hub, &[], &[], &[], &[pending]),
+            desired_config_hash(&overlay, hub, &[], &[], &[], &[pending], false),
             base
         );
         assert_eq!(
-            desired_config_hash(&overlay, hub, &[], &[], &[], &[revoked]),
+            desired_config_hash(&overlay, hub, &[], &[], &[], &[revoked], false),
             base
         );
 
         let mut applied = grant(crate::segments::SegmentGrantStatus::Applied);
-        let with_applied =
-            desired_config_hash(&overlay, hub, &[], &[], &[], std::slice::from_ref(&applied));
+        let with_applied = desired_config_hash(
+            &overlay,
+            hub,
+            &[],
+            &[],
+            &[],
+            std::slice::from_ref(&applied),
+            false,
+        );
         assert_ne!(with_applied, base);
 
         let mut other = grant(crate::segments::SegmentGrantStatus::Applied);
@@ -162,15 +175,24 @@ mod tests {
                 &[],
                 &[],
                 &[],
-                &[applied.clone(), other.clone()]
+                &[applied.clone(), other.clone()],
+                false
             ),
-            desired_config_hash(&overlay, hub, &[], &[], &[], &[other, applied.clone()])
+            desired_config_hash(
+                &overlay,
+                hub,
+                &[],
+                &[],
+                &[],
+                &[other, applied.clone()],
+                false
+            )
         );
 
         applied.status = crate::segments::SegmentGrantStatus::Revoked;
         applied.revoked_at = Some(T1.into());
         assert_eq!(
-            desired_config_hash(&overlay, hub, &[], &[], &[], &[applied]),
+            desired_config_hash(&overlay, hub, &[], &[], &[], &[applied], false),
             base
         );
     }
@@ -181,8 +203,16 @@ mod tests {
         let hub: Ipv4Addr = "10.240.0.1".parse().unwrap();
         let d1 = device("alpha", "10.240.0.2", DeviceStatus::Active);
         let d2 = device("beta", "10.240.0.3", DeviceStatus::Active);
-        let h1 = desired_config_hash(&overlay, hub, &[d1.clone(), d2.clone()], &[], &[], &[]);
-        let h2 = desired_config_hash(&overlay, hub, &[d2, d1], &[], &[], &[]);
+        let h1 = desired_config_hash(
+            &overlay,
+            hub,
+            &[d1.clone(), d2.clone()],
+            &[],
+            &[],
+            &[],
+            false,
+        );
+        let h2 = desired_config_hash(&overlay, hub, &[d2, d1], &[], &[], &[], false);
         assert_eq!(h1, h2);
         assert_eq!(h1.len(), 64); // SHA-256 hex
     }
@@ -192,12 +222,20 @@ mod tests {
         let overlay: Ipv4Cidr = "10.240.0.0/16".parse().unwrap();
         let hub: Ipv4Addr = "10.240.0.1".parse().unwrap();
         let alpha = device("alpha", "10.240.0.2", DeviceStatus::Active);
-        let base = desired_config_hash(&overlay, hub, std::slice::from_ref(&alpha), &[], &[], &[]);
+        let base = desired_config_hash(
+            &overlay,
+            hub,
+            std::slice::from_ref(&alpha),
+            &[],
+            &[],
+            &[],
+            false,
+        );
 
         // New device added → hash changes.
         let beta = device("beta", "10.240.0.3", DeviceStatus::Active);
         assert_ne!(
-            desired_config_hash(&overlay, hub, &[alpha.clone(), beta], &[], &[], &[],),
+            desired_config_hash(&overlay, hub, &[alpha.clone(), beta], &[], &[], &[], false),
             base
         );
 
@@ -205,7 +243,7 @@ mod tests {
         let mut renamed = alpha.clone();
         renamed.name = "alpha-2".into();
         assert_ne!(
-            desired_config_hash(&overlay, hub, &[renamed], &[], &[], &[]),
+            desired_config_hash(&overlay, hub, &[renamed], &[], &[], &[], false),
             base
         );
 
@@ -213,8 +251,8 @@ mod tests {
         let mut revoked = alpha.clone();
         revoked.status = DeviceStatus::Revoked;
         assert_eq!(
-            desired_config_hash(&overlay, hub, &[revoked], &[], &[], &[]),
-            desired_config_hash(&overlay, hub, &[], &[], &[], &[])
+            desired_config_hash(&overlay, hub, &[revoked], &[], &[], &[], false),
+            desired_config_hash(&overlay, hub, &[], &[], &[], &[], false)
         );
 
         // overlay or hub changes → hash changes.
@@ -227,12 +265,13 @@ mod tests {
                 &[],
                 &[],
                 &[],
+                false
             ),
             base
         );
         let other_hub: Ipv4Addr = "10.240.0.254".parse().unwrap();
         assert_ne!(
-            desired_config_hash(&overlay, other_hub, &[alpha], &[], &[], &[]),
+            desired_config_hash(&overlay, other_hub, &[alpha], &[], &[], &[], false),
             base
         );
     }
@@ -271,26 +310,50 @@ mod tests {
 
         // Routes are part of the desired config.
         assert_ne!(
-            desired_config_hash(&overlay, hub, &[], std::slice::from_ref(&a), &[], &[]),
-            desired_config_hash(&overlay, hub, &[], &[], &[], &[])
+            desired_config_hash(
+                &overlay,
+                hub,
+                &[],
+                std::slice::from_ref(&a),
+                &[],
+                &[],
+                false
+            ),
+            desired_config_hash(&overlay, hub, &[], &[], &[], &[], false)
         );
         // Order-insensitive.
         assert_eq!(
-            desired_config_hash(&overlay, hub, &[], &[a.clone(), b.clone()], &[], &[],),
-            desired_config_hash(&overlay, hub, &[], &[b.clone(), a.clone()], &[], &[]),
+            desired_config_hash(&overlay, hub, &[], &[a.clone(), b.clone()], &[], &[], false),
+            desired_config_hash(&overlay, hub, &[], &[b.clone(), a.clone()], &[], &[], false),
         );
         // Return-path mode / route mode participates in the hash.
         let mut snat = route("192.168.1.0/24", "dev-1", RouteMode::Direct);
         snat.return_path_mode = ReturnPathMode::ControlledSnat;
         assert_ne!(
-            desired_config_hash(&overlay, hub, &[], std::slice::from_ref(&snat), &[], &[],),
-            desired_config_hash(&overlay, hub, &[], std::slice::from_ref(&a), &[], &[],)
+            desired_config_hash(
+                &overlay,
+                hub,
+                &[],
+                std::slice::from_ref(&snat),
+                &[],
+                &[],
+                false
+            ),
+            desired_config_hash(
+                &overlay,
+                hub,
+                &[],
+                std::slice::from_ref(&a),
+                &[],
+                &[],
+                false
+            )
         );
         // Route deleted (absent from the inputs) → hash differs from having the route.
-        let with_route = desired_config_hash(&overlay, hub, &[], &[a], &[], &[]);
+        let with_route = desired_config_hash(&overlay, hub, &[], &[a], &[], &[], false);
         assert_ne!(
             with_route,
-            desired_config_hash(&overlay, hub, &[], &[], &[], &[])
+            desired_config_hash(&overlay, hub, &[], &[], &[], &[], false)
         );
     }
 
@@ -302,23 +365,83 @@ mod tests {
         let a2 = alias("al-2", "10.241.2.0/24", "192.168.2.0/24", "rt-2");
 
         // Aliases are part of the desired config.
-        let base = desired_config_hash(&overlay, hub, &[], &[], &[], &[]);
+        let base = desired_config_hash(&overlay, hub, &[], &[], &[], &[], false);
         assert_ne!(
-            desired_config_hash(&overlay, hub, &[], &[], std::slice::from_ref(&a1), &[]),
+            desired_config_hash(
+                &overlay,
+                hub,
+                &[],
+                &[],
+                std::slice::from_ref(&a1),
+                &[],
+                false
+            ),
             base
         );
         // Order-insensitive.
         assert_eq!(
-            desired_config_hash(&overlay, hub, &[], &[], &[a1.clone(), a2.clone()], &[],),
-            desired_config_hash(&overlay, hub, &[], &[], &[a2.clone(), a1.clone()], &[])
+            desired_config_hash(
+                &overlay,
+                hub,
+                &[],
+                &[],
+                &[a1.clone(), a2.clone()],
+                &[],
+                false
+            ),
+            desired_config_hash(
+                &overlay,
+                hub,
+                &[],
+                &[],
+                &[a2.clone(), a1.clone()],
+                &[],
+                false
+            )
         );
         // Prefix or bound route changes → hash changes.
         let other = alias("al-1", "10.241.9.0/24", "192.168.9.0/24", "rt-1");
         assert_ne!(
-            desired_config_hash(&overlay, hub, &[], &[], std::slice::from_ref(&other), &[],),
-            desired_config_hash(&overlay, hub, &[], &[], std::slice::from_ref(&a1), &[],)
+            desired_config_hash(
+                &overlay,
+                hub,
+                &[],
+                &[],
+                std::slice::from_ref(&other),
+                &[],
+                false
+            ),
+            desired_config_hash(
+                &overlay,
+                hub,
+                &[],
+                &[],
+                std::slice::from_ref(&a1),
+                &[],
+                false
+            )
         );
         // Alias deleted → hash returns to base.
-        assert_eq!(desired_config_hash(&overlay, hub, &[], &[], &[], &[]), base);
+        assert_eq!(
+            desired_config_hash(&overlay, hub, &[], &[], &[], &[], false),
+            base
+        );
+    }
+
+    #[test]
+    fn desired_config_hash_includes_full_tunnel_switch() {
+        // ADR-015: flipping the per-network full-tunnel switch is a desired-
+        // config change (Allowed-IPS widen to 0.0.0.0/0 + hub egress NAT), so
+        // it must produce a different hash and therefore a revision.
+        let overlay: Ipv4Cidr = "10.240.0.0/16".parse().unwrap();
+        let hub: Ipv4Addr = "10.240.0.1".parse().unwrap();
+        let off = desired_config_hash(&overlay, hub, &[], &[], &[], &[], false);
+        let on = desired_config_hash(&overlay, hub, &[], &[], &[], &[], true);
+        assert_ne!(off, on);
+        // Deterministic in both directions.
+        assert_eq!(
+            on,
+            desired_config_hash(&overlay, hub, &[], &[], &[], &[], true)
+        );
     }
 }

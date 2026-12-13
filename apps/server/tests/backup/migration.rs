@@ -86,6 +86,12 @@ async fn version_eight_backup_is_upgraded_in_staging_before_restore() {
         .execute(&pool)
         .await
         .unwrap();
+    // 021_network_full_tunnel: the v8 snapshot has no networks.full_tunnel
+    // column, so roll it back or re-running 021 hits "duplicate column".
+    sqlx::query("ALTER TABLE networks DROP COLUMN full_tunnel")
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query("DELETE FROM _sqlx_migrations WHERE version >= 9")
         .execute(&pool)
         .await
@@ -117,7 +123,7 @@ async fn version_eight_backup_is_upgraded_in_staging_before_restore() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(version, 20);
+    assert_eq!(version, 21);
     let default_segments: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM segments")
         .fetch_one(&pool)
         .await

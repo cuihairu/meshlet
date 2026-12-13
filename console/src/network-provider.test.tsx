@@ -12,6 +12,7 @@ const netA: api.Network = {
   apply_status: 'applied',
   status: 'active',
   created_at: '2026-01-01T00:00:00Z',
+  full_tunnel: false,
 };
 const netB: api.Network = { ...netA, id: 'net-b', name: 'beta' };
 

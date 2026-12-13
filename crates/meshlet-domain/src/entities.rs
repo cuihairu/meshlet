@@ -62,6 +62,13 @@ pub struct Network {
     #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub overlay_cidr: Ipv4Cidr,
     pub status: NetworkStatus,
+    /// Full-tunnel switch (ADR-015): `true` = every Active device's hub peer
+    /// carries `0.0.0.0/0` in Allowed-IPS and the hub egresses through its
+    /// public path (SNAT); `false` (the default, and what every pre-existing
+    /// row means) = overlay/LAN routes only. Per-network scope; the built-in
+    /// exception prefixes (hub endpoint, link-local, multicast, reserved,
+    /// loopback) are derived at plan time and never stored here.
+    pub full_tunnel: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -78,6 +85,7 @@ impl Network {
             name: name.into(),
             overlay_cidr,
             status: NetworkStatus::Active,
+            full_tunnel: false,
             created_at: created_at.clone(),
             updated_at: created_at,
         }

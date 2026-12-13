@@ -500,6 +500,10 @@
       },
       "CreateNetworkRequest": {
         "properties": {
+          "full_tunnel": {
+            "description": "Full tunnel on creation (ADR-015); omitted = `false` (overlay/LAN\nroutes only). The switch can be flipped later via the full-tunnel\nendpoint, which records a revision either way.",
+            "type": "boolean"
+          },
           "name": {
             "type": "string"
           },
@@ -2252,6 +2256,10 @@
           "created_at": {
             "type": "string"
           },
+          "full_tunnel": {
+            "description": "Full-tunnel switch (ADR-015): `true` = every Active device's hub peer\ncarries `0.0.0.0/0` and the hub egresses through its public path;\n`false` = overlay/LAN routes only. Per-network scope, default `false`.",
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
@@ -2278,7 +2286,8 @@
           "status",
           "created_at",
           "revision_id",
-          "apply_status"
+          "apply_status",
+          "full_tunnel"
         ],
         "type": "object"
       },
@@ -3444,6 +3453,35 @@
         },
         "required": [
           "device",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "SetNetworkFullTunnelRequest": {
+        "additionalProperties": false,
+        "description": "#127 full-tunnel switch request: the new per-network value (ADR-015).",
+        "properties": {
+          "full_tunnel": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "full_tunnel"
+        ],
+        "type": "object"
+      },
+      "SetNetworkFullTunnelResponse": {
+        "description": "#127 full-tunnel switch result: the network as it now stands plus the\ndesired-config revision the flip produced (ADR-009; `apply_status` is\n`pending` until the agents converge).",
+        "properties": {
+          "network": {
+            "$ref": "#/components/schemas/NetworkView"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/RevisionRef"
+          }
+        },
+        "required": [
+          "network",
           "revision"
         ],
         "type": "object"
@@ -5287,6 +5325,56 @@
         "summary": "`GET /api/v1/networks/{network_id}/diagnostics`: the latest diagnostics\nrun. Never run → 404 (the message names POST as the way to trigger one).",
         "tags": [
           "diagnostics"
+        ]
+      }
+    },
+    "/api/v1/networks/{network_id}/full-tunnel": {
+      "put": {
+        "operationId": "set_network_full_tunnel_handler",
+        "parameters": [
+          {
+            "description": "network_id",
+            "in": "path",
+            "name": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetNetworkFullTunnelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetNetworkFullTunnelResponse"
+                }
+              }
+            },
+            "description": "Full-tunnel switch set; the revision applies when agents converge"
+          },
+          "400": {
+            "description": "Request body failed validation"
+          },
+          "404": {
+            "description": "Network not found"
+          },
+          "409": {
+            "description": "Switch already has that value"
+          }
+        },
+        "tags": [
+          "networks"
         ]
       }
     },

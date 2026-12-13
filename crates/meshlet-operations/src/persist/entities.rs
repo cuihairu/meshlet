@@ -1,9 +1,9 @@
 //! SQLite write mirroring for mesh entities and transactional commits.
 
 use super::shared::{
-    desired_status_to_str, device_status_to_str, insert_alias_row_tx, insert_audit_tx,
-    insert_device_tx, insert_revision_tx, insert_route_row_tx, network_status_to_str,
-    platform_to_str, AuditDraft,
+    desired_status_to_str, device_status_to_str, full_tunnel_to_i64, insert_alias_row_tx,
+    insert_audit_tx, insert_device_tx, insert_revision_tx, insert_route_row_tx,
+    network_status_to_str, platform_to_str, AuditDraft,
 };
 use meshlet_domain::{
     AliasMapping, BootstrapToken, BootstrapTokenId, ConfigRevision, Device, DeviceId,
@@ -19,13 +19,14 @@ pub async fn commit_network(
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query(
-        "INSERT INTO networks (id, name, overlay_cidr, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO networks (id, name, overlay_cidr, status, full_tunnel, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(network.id.to_string())
     .bind(&network.name)
     .bind(network.overlay_cidr.to_string())
     .bind(network_status_to_str(network.status))
+    .bind(full_tunnel_to_i64(network.full_tunnel))
     .bind(&network.created_at)
     .bind(&network.updated_at)
     .execute(&mut *tx)
@@ -333,13 +334,14 @@ pub async fn commit_revoke_device(
 pub async fn insert_network(pool: &SqlitePool, n: &Network) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query(
-        "INSERT INTO networks (id, name, overlay_cidr, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO networks (id, name, overlay_cidr, status, full_tunnel, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(n.id.to_string())
     .bind(&n.name)
     .bind(n.overlay_cidr.to_string())
     .bind(network_status_to_str(n.status))
+    .bind(full_tunnel_to_i64(n.full_tunnel))
     .bind(&n.created_at)
     .bind(&n.updated_at)
     .execute(&mut *tx)
@@ -418,6 +420,29 @@ pub async fn commit_device_virtual_ip(
     sqlx::query("UPDATE devices SET virtual_ipv4 = ? WHERE id = ?")
         .bind(device.virtual_ipv4.to_string())
         .bind(device.id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    insert_revision_tx(&mut tx, revision).await?;
+    insert_audit_tx(&mut tx, audit).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Persist the per-network full-tunnel switch (ADR-015): the `full_tunnel`
+/// column, the new desired-config revision, and the audit entry — one
+/// transaction, same discipline as `commit_device_virtual_ip` ("no
+/// persistence, no pass-through": the caller only swaps the staged mesh state
+/// in after this commits).
+pub async fn commit_network_full_tunnel(
+    pool: &SqlitePool,
+    network: &Network,
+    revision: &ConfigRevision,
+    audit: &AuditDraft<'_>,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE networks SET full_tunnel = ? WHERE id = ?")
+        .bind(full_tunnel_to_i64(network.full_tunnel))
+        .bind(network.id.to_string())
         .execute(&mut *tx)
         .await?;
     insert_revision_tx(&mut tx, revision).await?;

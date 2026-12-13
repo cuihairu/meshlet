@@ -37,8 +37,8 @@
 
 use super::entities::update_revision_status;
 use super::shared::{
-    apply_status_parse, corrupt, desired_status_parse, device_status_parse, insert_audit_tx,
-    network_status_parse, platform_parse, save_seq_tx, segment_grant_status_parse,
+    apply_status_parse, corrupt, desired_status_parse, device_status_parse, full_tunnel_parse,
+    insert_audit_tx, network_status_parse, platform_parse, save_seq_tx, segment_grant_status_parse,
     segment_status_parse, AuditDraft, MeshStatePersistedView,
 };
 use meshlet_domain::{
@@ -265,13 +265,13 @@ pub async fn load(
 
     // Networks in creation order (the net-N sequence decides insertion order, so
     // list rendering stays stable).
-    let network_rows = sqlx::query_as::<_, (String, String, String, String, String, String)>(
-        "SELECT id, name, overlay_cidr, status, created_at, updated_at
-         FROM networks ORDER BY created_at, id",
+    let network_rows = sqlx::query_as::<_, (String, String, String, String, i64, String, String)>(
+        "SELECT id, name, overlay_cidr, status, full_tunnel, created_at, updated_at
+             FROM networks ORDER BY created_at, id",
     )
     .fetch_all(pool)
     .await?;
-    for (id, name, overlay_cidr, status, created_at, updated_at) in network_rows {
+    for (id, name, overlay_cidr, status, full_tunnel, created_at, updated_at) in network_rows {
         let overlay: Ipv4Cidr = overlay_cidr
             .parse()
             .map_err(|e| corrupt("network overlay_cidr", e))?;
@@ -280,6 +280,8 @@ pub async fn load(
             id: NetworkId(id),
             name,
             overlay_cidr: overlay,
+            full_tunnel: full_tunnel_parse(full_tunnel)
+                .map_err(|e| corrupt("network full_tunnel", e))?,
             created_at,
             updated_at,
         };

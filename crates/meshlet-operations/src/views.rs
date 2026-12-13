@@ -21,6 +21,10 @@ pub struct NetworkView {
     /// Apply status of the current revision: `pending`/`applying`/`applied`/`failed`/
     /// `rollback_pending`/`rolled_back` (ADR-009 state machine).
     pub apply_status: String,
+    /// Full-tunnel switch (ADR-015): `true` = every Active device's hub peer
+    /// carries `0.0.0.0/0` and the hub egresses through its public path;
+    /// `false` = overlay/LAN routes only. Per-network scope, default `false`.
+    pub full_tunnel: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -86,6 +90,29 @@ pub struct DeviceView {
 pub struct CreateNetworkRequest {
     pub name: String,
     pub overlay_cidr: String,
+    /// Full tunnel on creation (ADR-015); omitted = `false` (overlay/LAN
+    /// routes only). The switch can be flipped later via the full-tunnel
+    /// endpoint, which records a revision either way.
+    #[serde(default)]
+    pub full_tunnel: bool,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+/// #127 full-tunnel switch request: the new per-network value (ADR-015).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetNetworkFullTunnelRequest {
+    pub full_tunnel: bool,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+/// #127 full-tunnel switch result: the network as it now stands plus the
+/// desired-config revision the flip produced (ADR-009; `apply_status` is
+/// `pending` until the agents converge).
+#[derive(Debug, Clone, Serialize)]
+pub struct SetNetworkFullTunnelResponse {
+    pub network: NetworkView,
+    pub revision: RevisionRef,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
