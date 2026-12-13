@@ -209,30 +209,100 @@ pub(crate) fn tunnel_backend_from_toml(text: &str) -> String {
     parse_tunnel_backend(text).unwrap_or_else(|| DEFAULT_TUNNEL_BACKEND.to_string())
 }
 
-/// Pure config rebuild (testable): replaces only the settings-page-managed keys
-/// (server_url/device_name/hub_endpoint/interface/enabled) and **keeps** the
-/// agent-managed ones (state_dir/bootstrap_token/private_key_file/poll_interval_secs
-/// etc.) — otherwise saving settings would drop the keys install.ps1 wrote and break the agent config.
-/// Rebuild `agent.toml` from the editable fields, preserving everything the
-/// settings page does not edit.
+/// Pure: read the `[ssh_config_sync]` switches as `(enabled, manage_include)`.
 ///
-/// `channel = Some(..)` writes `[upgrade] channel`; `None` keeps whatever the
-/// file already had. The section is carried over rather than dropped: an earlier
-/// version of this function emitted only the top-level fields and `[dataplane]`,
-/// so saving the connection form silently deleted the user's `[upgrade]` choices
-/// (channel, index_url, enabled, interval).
+/// `None` = the section/key is absent, which is not the same as `false`: the
+/// agent's default for both is `false`, but the panel must be able to tell
+/// "never configured" from "explicitly turned off" when it decides whether to
+/// write a section back. Both keys are read section-aware for the same reason
+/// as [`parse_upgrade_channel`] — [`parse_agent_toml`] flattens every section.
+pub(crate) fn ssh_config_sync_from_toml(text: &str) -> (Option<bool>, Option<bool>) {
+    (
+        parse_section_key(text, "ssh_config_sync", "enabled").map(|v| v == "true"),
+        parse_section_key(text, "ssh_config_sync", "manage_include").map(|v| v == "true"),
+    )
+}
+
+/// Extra keys the settings page may write but that are not part of the
+/// connection form. Every field is optional: `None` means "keep whatever the
+/// file already has", so a caller that only changes one area can never clobber
+/// another (the same rule [`rebuild_config`] applies to the agent-managed keys).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RebuildExtras<'a> {
+    /// `[upgrade] channel`; `None` keeps the existing value.
+    pub channel: Option<&'a str>,
+    /// `[dataplane] tunnel_backend`; `None` keeps the existing value (and
+    /// emits nothing when the file never had one — the agent default `service`
+    /// then applies, same as before this key was editable).
+    pub tunnel_backend: Option<&'a str>,
+    /// `[ssh_config_sync] enabled`; `None` keeps the existing value.
+    pub ssh_enabled: Option<bool>,
+    /// `[ssh_config_sync] manage_include`; `None` keeps the existing value.
+    pub ssh_manage_include: Option<bool>,
+}
+
+/// Pure config rebuild (testable): rewrites only the keys the settings page
+/// manages and carries everything else over **line by line**.
+///
+/// An earlier version rebuilt the file from a fixed template: it emitted a
+/// known set of keys and re-created `[upgrade]` by hand, so any key or section
+/// it did not model was silently deleted by pressing Save — `[upgrade]` was
+/// the first casualty (channel/index_url), and `device_token`,
+/// `[dataplane.*]` sub-tables and `[ssh_config_sync] target_homes` were still
+/// exposed. The rule now: managed keys are emitted from the form/extras, and
+/// every other line of the existing document survives verbatim.
+///
+/// `RebuildExtras` carries the non-connection switches: `channel` writes
+/// `[upgrade] channel`; `tunnel_backend` writes `[dataplane] tunnel_backend`;
+/// `ssh_enabled` / `ssh_manage_include` write the `[ssh_config_sync]` section.
+/// Each `None` keeps whatever the file already had — a caller that only
+/// changes one area can never clobber another.
 pub(crate) fn rebuild_config(
     existing: &str,
     server_url: &str,
     device_name: &str,
     hub_endpoint: &str,
-    channel: Option<&str>,
+    extras: &RebuildExtras<'_>,
 ) -> String {
     let config = parse_agent_toml(existing);
+    // Split the document into its leading key/value block plus one block per
+    // `[section]` header, keeping every raw line. Lines are only *replaced*
+    // when a managed key is involved; everything else is copied as-is.
+    let mut blocks: Vec<(Option<String>, Vec<&str>)> = vec![(None, Vec::new())];
+    for line in existing.lines() {
+        // Header detection ignores a trailing comment (`[upgrade] # note`) the
+        // same way `parse_section_key` does, but the *raw* line is what gets
+        // carried — comments are never rewritten.
+        let head = line.split('#').next().unwrap_or("").trim();
+        if head.starts_with('[') && head.ends_with(']') {
+            blocks.push((Some(head[1..head.len() - 1].trim().to_string()), Vec::new()));
+        } else {
+            blocks
+                .last_mut()
+                .expect("blocks starts non-empty")
+                .1
+                .push(line);
+        }
+    }
+    let block_of = |header: &str| {
+        blocks
+            .iter()
+            .position(|(name, _)| name.as_deref() == Some(header))
+    };
+    // The active (uncommented) `key` of a line, if it is a `key = value` line.
+    // A nested `fn` rather than a closure: elided input/output lifetimes unify
+    // correctly only at `fn` items, and this returns a borrow of its argument.
+    fn active_key(line: &str) -> Option<&str> {
+        let line = line.split('#').next().unwrap_or("").trim();
+        line.split_once('=').map(|(key, _)| key.trim())
+    }
+
     let mut out = String::new();
     let push = |out: &mut String, key: &str, value: &str| {
         out.push_str(&format!("{key} = {value}\n"));
     };
+
+    // ---- top level: the four connection keys, then everything else ----
     push(&mut out, "server_url", &quote(server_url));
     if let Some(value) = config.get("state_dir") {
         push(&mut out, "state_dir", &quote(value));
@@ -241,12 +311,36 @@ pub(crate) fn rebuild_config(
         push(&mut out, "bootstrap_token", &quote(value));
     }
     push(&mut out, "device_name", &quote(device_name));
+    for line in &blocks[0].1 {
+        // Skip the keys emitted above (their current value is already written
+        // from the form / the parsed document); carry the rest — `device_token`
+        // and any future top-level key must survive a Save.
+        if matches!(
+            active_key(line),
+            Some("server_url") | Some("device_name") | Some("state_dir") | Some("bootstrap_token")
+        ) {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+
+    // ---- [dataplane]: managed keys, then any key this file does not model ----
     out.push('\n');
     out.push_str("[dataplane]\n");
     out.push_str("enabled = true\n");
     // The real tunnel name is wg-meshlet per install.ps1/README (backend default meshlet),
     // no longer hardcoded as "WireGuard".
     out.push_str("interface = \"wg-meshlet\"\n");
+    // `tunnel_backend`: the requested value wins, else keep what the file has,
+    // else emit nothing so the agent's own default (`service`) stays in force.
+    let backend = extras
+        .tunnel_backend
+        .map(str::to_string)
+        .or_else(|| parse_tunnel_backend(existing));
+    if let Some(backend) = backend {
+        push(&mut out, "tunnel_backend", &quote(&backend));
+    }
     if let Some(value) = config.get("private_key_file") {
         push(&mut out, "private_key_file", &quote(value));
     }
@@ -254,23 +348,83 @@ pub(crate) fn rebuild_config(
     if let Some(value) = config.get("poll_interval_secs") {
         out.push_str(&format!("poll_interval_secs = {value}\n"));
     }
-    // `[upgrade]` is not on the connection form, but losing it on save would reset
-    // the user's channel and index URL. Only the keys this file models are carried
-    // over; anything else under the section is preserved verbatim below.
+    const DATAPLANE_MANAGED: [&str; 6] = [
+        "enabled",
+        "interface",
+        "tunnel_backend",
+        "private_key_file",
+        "hub_endpoint",
+        "poll_interval_secs",
+    ];
+    if let Some(index) = block_of("dataplane") {
+        for line in &blocks[index].1 {
+            if active_key(line).is_some_and(|key| DATAPLANE_MANAGED.contains(&key)) {
+                continue;
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+
+    // ---- [upgrade]: every line carried, `channel` replaced/inserted ----
     let existing_channel = parse_upgrade_channel(existing);
-    let effective_channel = channel.map(str::to_string).or(existing_channel);
-    if let Some(channel) = effective_channel {
+    let effective_channel = extras.channel.map(str::to_string).or(existing_channel);
+    if let Some(index) = block_of("upgrade") {
         out.push('\n');
         out.push_str("[upgrade]\n");
-        push(&mut out, "channel", &quote(&channel));
-        if let Some(value) = parse_section_key(existing, "upgrade", "index_url") {
-            push(&mut out, "index_url", &quote(&value));
+        if let Some(channel) = &effective_channel {
+            push(&mut out, "channel", &quote(channel));
         }
-        if let Some(value) = parse_section_key(existing, "upgrade", "enabled") {
-            push(&mut out, "enabled", &value);
+        for line in &blocks[index].1 {
+            if active_key(line) == Some("channel") {
+                continue; // replaced above (or absent, in which case there is nothing to skip)
+            }
+            out.push_str(line);
+            out.push('\n');
         }
-        if let Some(value) = parse_section_key(existing, "upgrade", "check_interval_secs") {
-            push(&mut out, "check_interval_secs", &value);
+    } else if let Some(channel) = &effective_channel {
+        out.push('\n');
+        out.push_str("[upgrade]\n");
+        push(&mut out, "channel", &quote(channel));
+    }
+
+    // ---- [ssh_config_sync]: switches written when the panel changed them,
+    // otherwise carried verbatim; `target_homes` and comments always survive ----
+    let (existing_ssh_enabled, existing_ssh_manage) = ssh_config_sync_from_toml(existing);
+    let ssh_enabled = extras.ssh_enabled.or(existing_ssh_enabled);
+    let ssh_manage_include = extras.ssh_manage_include.or(existing_ssh_manage);
+    let ssh_block = block_of("ssh_config_sync");
+    if ssh_enabled.is_some() || ssh_manage_include.is_some() || ssh_block.is_some() {
+        out.push('\n');
+        out.push_str("[ssh_config_sync]\n");
+        if let Some(enabled) = ssh_enabled {
+            out.push_str(&format!("enabled = {enabled}\n"));
+        }
+        if let Some(manage_include) = ssh_manage_include {
+            out.push_str(&format!("manage_include = {manage_include}\n"));
+        }
+        if let Some(index) = ssh_block {
+            for line in &blocks[index].1 {
+                if active_key(line).is_some_and(|key| key == "enabled" || key == "manage_include") {
+                    continue;
+                }
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+
+    // ---- every remaining section: verbatim ----
+    for (header, lines) in &blocks {
+        let Some(header) = header else { continue };
+        if matches!(header.as_str(), "dataplane" | "upgrade" | "ssh_config_sync") {
+            continue;
+        }
+        out.push('\n');
+        out.push_str(&format!("[{header}]\n"));
+        for line in lines {
+            out.push_str(line);
+            out.push('\n');
         }
     }
     out
@@ -338,7 +492,7 @@ mod tests {
             "https://new.example.com",
             "new-name",
             "5.6.7.8:51820",
-            None,
+            &RebuildExtras::default(),
         );
         assert!(rebuilt.contains("server_url = \"https://new.example.com\""));
         assert!(rebuilt.contains("device_name = \"new-name\""));
@@ -353,7 +507,13 @@ mod tests {
 
     #[test]
     fn save_config_handles_missing_optional_keys() {
-        let rebuilt = rebuild_config("", "https://x", "dev", "9.9.9.9:1", None);
+        let rebuilt = rebuild_config(
+            "",
+            "https://x",
+            "dev",
+            "9.9.9.9:1",
+            &RebuildExtras::default(),
+        );
         assert!(rebuilt.contains("server_url = \"https://x\""));
         assert!(rebuilt.contains("interface = \"wg-meshlet\""));
         assert!(!rebuilt.contains("state_dir"));
@@ -420,7 +580,13 @@ mod tests {
     fn saving_connection_fields_preserves_the_upgrade_section() {
         let existing = "server_url = \"https://old\"\ndevice_name = \"d\"\n\
                         [upgrade]\nchannel = \"dev\"\nindex_url = \"https://idx\"\nenabled = true\ncheck_interval_secs = 900\n";
-        let rebuilt = rebuild_config(existing, "https://new", "d", "1.2.3.4:51820", None);
+        let rebuilt = rebuild_config(
+            existing,
+            "https://new",
+            "d",
+            "1.2.3.4:51820",
+            &RebuildExtras::default(),
+        );
         assert!(rebuilt.contains("[upgrade]"), "section kept: {rebuilt}");
         assert!(rebuilt.contains("channel = \"dev\""), "channel kept");
         assert!(
@@ -444,7 +610,10 @@ mod tests {
             "https://hub",
             "node",
             "1.2.3.4:51820",
-            Some("dev"),
+            &RebuildExtras {
+                channel: Some("dev"),
+                ..RebuildExtras::default()
+            },
         );
         assert_eq!(channel_from_toml(&rebuilt), "dev", "new channel applied");
         assert!(
@@ -528,5 +697,167 @@ mod tests {
         // artifact) rather than claiming `stable`.
         assert_eq!(channel_from_toml(toml), meshlet_domain::build_channel());
         assert_eq!(tunnel_backend_from_toml(toml), "service");
+    }
+
+    // ---- tunnel_backend writes (settings panel) ----
+
+    /// A connection-form save must not drop a backend the user already set.
+    #[test]
+    fn saving_connection_fields_keeps_an_existing_tunnel_backend() {
+        let existing = "server_url = \"https://hub\"\n\
+                        [dataplane]\n\
+                        enabled = true\n\
+                        interface = \"wg-meshlet\"\n\
+                        tunnel_backend = \"nt\"\n";
+        let rebuilt = rebuild_config(
+            existing,
+            "https://hub",
+            "node",
+            "1.2.3.4:51820",
+            &RebuildExtras::default(),
+        );
+        assert_eq!(tunnel_backend_from_toml(&rebuilt), "nt");
+    }
+
+    /// A file with no backend key stays silent on rebuild: the agent's own
+    /// default (`service`) must remain the effective value, so emitting an
+    /// explicit line would be a behaviour change dressed as a no-op save.
+    #[test]
+    fn saving_connection_fields_does_not_invent_a_tunnel_backend() {
+        let existing = "server_url = \"https://hub\"\n\
+                        [dataplane]\n\
+                        enabled = true\n\
+                        interface = \"wg-meshlet\"\n";
+        let rebuilt = rebuild_config(
+            existing,
+            "https://hub",
+            "node",
+            "1.2.3.4:51820",
+            &RebuildExtras::default(),
+        );
+        assert!(
+            !rebuilt.contains("tunnel_backend"),
+            "no backend key invented: {rebuilt}"
+        );
+        assert_eq!(tunnel_backend_from_toml(&rebuilt), "service");
+    }
+
+    #[test]
+    fn setting_the_tunnel_backend_writes_the_dataplane_key() {
+        let existing = "server_url = \"https://hub\"\n\
+                        [dataplane]\n\
+                        enabled = true\n\
+                        interface = \"wg-meshlet\"\n\
+                        tunnel_backend = \"service\"\n";
+        let rebuilt = rebuild_config(
+            existing,
+            "https://hub",
+            "node",
+            "1.2.3.4:51820",
+            &RebuildExtras {
+                tunnel_backend: Some("nt"),
+                ..RebuildExtras::default()
+            },
+        );
+        assert_eq!(tunnel_backend_from_toml(&rebuilt), "nt");
+        // The rest of the connection form still round-trips.
+        assert!(rebuilt.contains("server_url = \"https://hub\""));
+        assert!(rebuilt.contains("interface = \"wg-meshlet\""));
+    }
+
+    // ---- [ssh_config_sync] writes (settings panel) ----
+
+    /// Turning the SSH sync on writes the section; other switches in the file
+    /// are untouched.
+    #[test]
+    fn ssh_enabled_is_written_into_the_config_sync_section() {
+        let existing = "server_url = \"https://hub\"\n\
+                        [ssh_config_sync]\n\
+                        manage_include = true\n";
+        let rebuilt = rebuild_config(
+            existing,
+            "https://hub",
+            "node",
+            "1.2.3.4:51820",
+            &RebuildExtras {
+                ssh_enabled: Some(true),
+                ..RebuildExtras::default()
+            },
+        );
+        assert_eq!(
+            parse_section_key(&rebuilt, "ssh_config_sync", "enabled"),
+            Some("true".into())
+        );
+        assert_eq!(
+            parse_section_key(&rebuilt, "ssh_config_sync", "manage_include"),
+            Some("true".into()),
+            "untouched switch survives the save"
+        );
+    }
+
+    /// Turning the SSH sync off writes `false` — the panel must be able to
+    /// revert, not only enable.
+    #[test]
+    fn ssh_disabled_is_written_into_the_config_sync_section() {
+        let existing = "server_url = \"https://hub\"\n\
+                        [ssh_config_sync]\n\
+                        enabled = true\n";
+        let rebuilt = rebuild_config(
+            existing,
+            "https://hub",
+            "node",
+            "1.2.3.4:51820",
+            &RebuildExtras {
+                ssh_enabled: Some(false),
+                ..RebuildExtras::default()
+            },
+        );
+        assert_eq!(
+            parse_section_key(&rebuilt, "ssh_config_sync", "enabled"),
+            Some("false".into())
+        );
+    }
+
+    /// The connection form save must never touch the SSH opt-in: a user who
+    /// never opened the SSH card keeps exactly what the file had.
+    #[test]
+    fn saving_connection_fields_preserves_the_ssh_config_sync_section() {
+        let existing = "server_url = \"https://old\"\n\
+                        [ssh_config_sync]\n\
+                        enabled = true\n\
+                        manage_include = true\n";
+        let rebuilt = rebuild_config(
+            existing,
+            "https://new",
+            "node",
+            "1.2.3.4:51820",
+            &RebuildExtras::default(),
+        );
+        assert_eq!(
+            parse_section_key(&rebuilt, "ssh_config_sync", "enabled"),
+            Some("true".into())
+        );
+        assert_eq!(
+            parse_section_key(&rebuilt, "ssh_config_sync", "manage_include"),
+            Some("true".into())
+        );
+    }
+
+    /// With no SSH section anywhere the panel writes nothing: the agent's own
+    /// default (`enabled = false`) stays in force, so merely opening Settings
+    /// and saving the connection form cannot switch SSH sync on.
+    #[test]
+    fn saving_connection_fields_does_not_invent_an_ssh_section() {
+        let rebuilt = rebuild_config(
+            "server_url = \"https://hub\"\n",
+            "https://hub",
+            "node",
+            "1.2.3.4:51820",
+            &RebuildExtras::default(),
+        );
+        assert!(
+            !rebuilt.contains("[ssh_config_sync]"),
+            "no SSH section invented: {rebuilt}"
+        );
     }
 }

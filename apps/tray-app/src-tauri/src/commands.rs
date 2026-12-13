@@ -5,7 +5,7 @@
 //! state files and report the source honestly so the UI never claims freshness
 //! it cannot prove.
 
-use crate::config_io::{meshlet_config_path, rebuild_config};
+use crate::config_io::{meshlet_config_path, rebuild_config, RebuildExtras};
 // Used only by the windows branch (open_log_dir's explorer call); compiled out on non-windows
 // so the unused import cannot break -D warnings on the linux target.
 #[cfg(windows)]
@@ -100,15 +100,27 @@ pub(crate) fn get_status_blocking() -> meshlet_api_types::StatusReport {
 
 #[tauri::command]
 pub(crate) async fn get_config() -> meshlet_api_types::ConfigView {
-    tauri::async_runtime::spawn_blocking(|| match ask_agent(Request::Config) {
-        Some(value) => config_from_value(value),
-        None => read_config_from_file(),
+    tauri::async_runtime::spawn_blocking(|| {
+        // File first: the new switches (`tunnel_backend`, `ssh_config_sync`)
+        // only ever live in `agent.toml` — the agent's IPC document is a
+        // top-level-keys projection and never carries them.
+        let mut config = read_config_from_file();
+        // While the agent is up its document is authoritative for the three
+        // connection fields (it re-reads agent.toml on reload), so overlay them.
+        if let Some(value) = ask_agent(Request::Config) {
+            let from_agent = config_from_value(value);
+            config.server_url = from_agent.server_url;
+            config.device_name = from_agent.device_name;
+            config.hub_endpoint = from_agent.hub_endpoint;
+        }
+        config
     })
     .await
     .unwrap_or_default()
 }
 
-/// Project the agent's config document onto the three fields the UI edits.
+/// Project the agent's config document onto the three connection fields the UI
+/// edits (the agent's projection carries nothing else — see `read_config_top`).
 fn config_from_value(value: Value) -> meshlet_api_types::ConfigView {
     let field = |key: &str| {
         value
@@ -121,12 +133,19 @@ fn config_from_value(value: Value) -> meshlet_api_types::ConfigView {
         server_url: field("server_url"),
         device_name: field("device_name"),
         hub_endpoint: field("hub_endpoint"),
+        ..meshlet_api_types::ConfigView::default()
     }
 }
 
 fn read_config_from_file() -> meshlet_api_types::ConfigView {
     let text = std::fs::read_to_string(meshlet_config_path()).unwrap_or_default();
-    let mut config = meshlet_api_types::ConfigView::default();
+    let (ssh_enabled, ssh_manage_include) = crate::config_io::ssh_config_sync_from_toml(&text);
+    let mut config = meshlet_api_types::ConfigView {
+        tunnel_backend: crate::config_io::parse_tunnel_backend(&text).unwrap_or_default(),
+        ssh_config_sync_enabled: ssh_enabled,
+        ssh_config_sync_manage_include: ssh_manage_include,
+        ..meshlet_api_types::ConfigView::default()
+    };
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with('[') {
@@ -154,7 +173,14 @@ pub(crate) fn save_config(
 ) -> Result<(), String> {
     let config_path = meshlet_config_path();
     let existing = std::fs::read_to_string(&config_path).unwrap_or_default();
-    let content = rebuild_config(&existing, &server_url, &device_name, &hub_endpoint, None);
+    let content = rebuild_config(
+        &existing,
+        &server_url,
+        &device_name,
+        &hub_endpoint,
+        // Connection form only: every other switch keeps the file's own value.
+        &RebuildExtras::default(),
+    );
     std::fs::write(config_path, content).map_err(|error| error.to_string())
 }
 
@@ -229,9 +255,129 @@ pub(crate) fn set_channel(channel: String) -> Result<(), String> {
         &server_url,
         &device_name,
         &hub_endpoint,
-        Some(&channel),
+        &RebuildExtras {
+            channel: Some(&channel),
+            ..RebuildExtras::default()
+        },
     );
     std::fs::write(config_path, content).map_err(|error| error.to_string())
+}
+
+/// Persist the WireGuard dataplane backend to `agent.toml`
+/// `[dataplane] tunnel_backend`.
+///
+/// The agent reads the whole config at start-up (a live backend swap would
+/// mean tearing down the running tunnel), so the change takes effect on the
+/// next agent restart — the same contract as [`save_config`]. The value is
+/// validated against the three backends the agent accepts (`service` / `nt` /
+/// `mac-boringtun`): a typo would otherwise be written to the file and rejected
+/// at load, leaving the machine on its previous settings with only a log line
+/// to show for it.
+#[tauri::command]
+pub(crate) fn set_tunnel_backend(backend: String) -> Result<(), String> {
+    if !matches!(backend.as_str(), "service" | "nt" | "mac-boringtun") {
+        return Err(format!(
+            "backend must be one of \"service\", \"nt\", \"mac-boringtun\", got {backend:?}"
+        ));
+    }
+    let config_path = meshlet_config_path();
+    let existing = std::fs::read_to_string(&config_path).unwrap_or_default();
+    if existing.is_empty() {
+        return Err("agent.toml not found; start the agent once before switching backends".into());
+    }
+    // Preserve the connection fields as they stand: this call only changes the
+    // backend, and re-deriving the others from the form would let a stale form
+    // overwrite them (same reasoning as `set_channel`).
+    let parsed = crate::config_io::parse_agent_toml(&existing);
+    let server_url = parsed.get("server_url").cloned().unwrap_or_default();
+    let device_name = parsed.get("device_name").cloned().unwrap_or_default();
+    let hub_endpoint = parsed.get("hub_endpoint").cloned().unwrap_or_default();
+    let content = rebuild_config(
+        &existing,
+        &server_url,
+        &device_name,
+        &hub_endpoint,
+        &RebuildExtras {
+            tunnel_backend: Some(&backend),
+            ..RebuildExtras::default()
+        },
+    );
+    std::fs::write(config_path, content).map_err(|error| error.to_string())
+}
+
+/// Persist the SSH alias sync switches to `agent.toml`
+/// `[ssh_config_sync]`.
+///
+/// This is the user's explicit opt-in to writing `~/.ssh` (fragment + optional
+/// `Include` line). The agent applies the fragment on its next plan sync, so a
+/// saved switch takes effect without a restart — but a switch turned *on*
+/// writes nothing until that next sync round, which the panel already states.
+#[tauri::command]
+pub(crate) fn set_ssh_config_sync(enabled: bool, manage_include: bool) -> Result<(), String> {
+    let config_path = meshlet_config_path();
+    let existing = std::fs::read_to_string(&config_path).unwrap_or_default();
+    if existing.is_empty() {
+        return Err("agent.toml not found; start the agent once before changing SSH sync".into());
+    }
+    // Preserve the connection fields as they stand: this call only changes the
+    // SSH switches (same reasoning as `set_channel`).
+    let parsed = crate::config_io::parse_agent_toml(&existing);
+    let server_url = parsed.get("server_url").cloned().unwrap_or_default();
+    let device_name = parsed.get("device_name").cloned().unwrap_or_default();
+    let hub_endpoint = parsed.get("hub_endpoint").cloned().unwrap_or_default();
+    let content = rebuild_config(
+        &existing,
+        &server_url,
+        &device_name,
+        &hub_endpoint,
+        &RebuildExtras {
+            ssh_enabled: Some(enabled),
+            ssh_manage_include: Some(manage_include),
+            ..RebuildExtras::default()
+        },
+    );
+    std::fs::write(config_path, content).map_err(|error| error.to_string())
+}
+
+/// The agent's `{state_dir}/ssh-sync.json` projected for the settings panel.
+///
+/// `None` = no sync round has ever been recorded (the agent never ran with the
+/// switch on, or predates the status file). Every field degrades to a neutral
+/// value instead of failing the command: a newer agent adding a field, or
+/// renaming one, must never blank the card or error the command — the panel
+/// shows what it got and nothing more.
+#[tauri::command]
+pub(crate) fn get_ssh_sync_status() -> Option<meshlet_api_types::SshSyncStatusView> {
+    let text = std::fs::read_to_string(state_dir().join("ssh-sync.json")).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let text_of = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    Some(meshlet_api_types::SshSyncStatusView {
+        enabled: value
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        manage_include: value
+            .get("manage_include")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        include_state: text_of("include_state"),
+        fragment_path: text_of("fragment_path"),
+        host_count: value
+            .get("hosts")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0),
+        last_error: value
+            .get("last_error")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
 }
 
 /// Peer rows plus provenance and collection time (shape owned by

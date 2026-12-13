@@ -5,6 +5,7 @@ import type {
   DirectPeerView,
   NetworkDiagnostics,
   PeersReport,
+  SshSyncStatusView,
   StatusReport,
   VersionsSnapshot,
 } from './api-types';
@@ -40,6 +41,22 @@ export interface Commands {
   /** Persist a channel choice to `agent.toml` `[upgrade] channel`. */
   set_channel: { args: { channel: string }; result: void };
   get_tunnel_backend: { args: undefined; result: string };
+  /**
+   * Persist the WireGuard backend to `agent.toml`
+   * `[dataplane] tunnel_backend`; takes effect on the next agent restart.
+   */
+  set_tunnel_backend: { args: { backend: string }; result: void };
+  /**
+   * Persist the SSH alias sync switches to `agent.toml`
+   * `[ssh_config_sync]`; applied on the agent's next plan sync.
+   * (Tauri maps the JS camelCase key onto the Rust snake_case parameter.)
+   */
+  set_ssh_config_sync: {
+    args: { enabled: boolean; manageInclude: boolean };
+    result: void;
+  };
+  /** Agent's ssh-sync.json status; `null` = no sync round recorded yet. */
+  get_ssh_sync_status: { args: undefined; result: SshSyncStatusView | null };
   get_commands: { args: undefined; result: CommandEntry[] };
   get_diag: { args: undefined; result: NetworkDiagnostics };
   get_autostart: { args: undefined; result: boolean };

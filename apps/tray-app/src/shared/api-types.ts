@@ -33,6 +33,34 @@ export interface ConfigView {
   server_url: string;
   device_name: string;
   hub_endpoint: string;
+  /**
+   * `[dataplane] tunnel_backend` as written in the file; empty = absent, in
+   * which case the agent's default (`service`) is what actually runs (the
+   * panel shows that effective value via `get_tunnel_backend`).
+   */
+  tunnel_backend: string;
+  /**
+   * `[ssh_config_sync] enabled`; `null` = section absent → the agent default
+   * (false, SSH sync off).
+   */
+  ssh_config_sync_enabled: boolean | null;
+  /** `[ssh_config_sync] manage_include`; `null` = section absent → false. */
+  ssh_config_sync_manage_include: boolean | null;
+}
+
+/**
+ * `get_ssh_sync_status` — the agent's `{state_dir}/ssh-sync.json` projected
+ * for display; `null` when no sync round has ever been recorded.
+ * `include_state` is the raw agent value (`off` / `present` / `managed` /
+ * `manual_required`); unknown values are shown verbatim.
+ */
+export interface SshSyncStatusView {
+  enabled: boolean;
+  manage_include: boolean;
+  include_state: string;
+  fragment_path: string;
+  host_count: number;
+  last_error: string | null;
 }
 
 /** One WireGuard peer row as the tray reports it. */

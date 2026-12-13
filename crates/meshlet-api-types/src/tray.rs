@@ -113,6 +113,48 @@ pub struct ConfigView {
     pub device_name: String,
     #[serde(default)]
     pub hub_endpoint: String,
+    /// `[dataplane] tunnel_backend` as written in the file; empty = absent, in
+    /// which case the agent's default (`service`) is what actually runs (the
+    /// panel shows that effective value via `get_tunnel_backend`).
+    #[serde(default)]
+    pub tunnel_backend: String,
+    /// `[ssh_config_sync] enabled`; `None` = section absent → the agent default
+    /// (`false`, SSH sync off).
+    #[serde(default)]
+    pub ssh_config_sync_enabled: Option<bool>,
+    /// `[ssh_config_sync] manage_include`; `None` = section absent → `false`.
+    #[serde(default)]
+    pub ssh_config_sync_manage_include: Option<bool>,
+}
+
+/// `get_ssh_sync_status` — the agent's `{state_dir}/ssh-sync.json` projected
+/// for display; `None` when the file does not exist yet (agent never ran a
+/// sync round, or the switch has always been off).
+///
+/// The wire shape is owned by the agent's `ssh_sync::SyncStatus`; this mirror
+/// keeps only what the panel renders, and every field degrades gracefully when
+/// an older/newer agent writes something unexpected — the panel must never
+/// fail to open because a status field moved.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshSyncStatusView {
+    /// Whether the sync ran with the switch on for this round.
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub manage_include: bool,
+    /// Raw `include_state` value (`off` / `present` / `managed` /
+    /// `manual_required`), shown verbatim when unknown.
+    #[serde(default)]
+    pub include_state: String,
+    /// Fragment path of the first target home (display text).
+    #[serde(default)]
+    pub fragment_path: String,
+    /// Number of hosts in the last synced table.
+    #[serde(default)]
+    pub host_count: usize,
+    /// Last sync error, if any.
+    #[serde(default)]
+    pub last_error: Option<String>,
 }
 
 /// One WireGuard peer as the tray reports it.

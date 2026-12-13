@@ -23,7 +23,28 @@ mod tests {
         // (Rust struct, every field it serializes)
         let contract: &[(&str, &[&str])] = &[
             ("StatusReport", &["state", "tooltip", "tier", "source"]),
-            ("ConfigView", &["server_url", "device_name", "hub_endpoint"]),
+            (
+                "ConfigView",
+                &[
+                    "server_url",
+                    "device_name",
+                    "hub_endpoint",
+                    "tunnel_backend",
+                    "ssh_config_sync_enabled",
+                    "ssh_config_sync_manage_include",
+                ],
+            ),
+            (
+                "SshSyncStatusView",
+                &[
+                    "enabled",
+                    "manage_include",
+                    "include_state",
+                    "fragment_path",
+                    "host_count",
+                    "last_error",
+                ],
+            ),
             (
                 "PeerRow",
                 &[
