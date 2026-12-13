@@ -3416,6 +3416,38 @@
         ],
         "type": "object"
       },
+      "SetDeviceVirtualIpRequest": {
+        "additionalProperties": false,
+        "description": "#125 VIP reassignment request: the new overlay address for the device.",
+        "properties": {
+          "virtual_ipv4": {
+            "description": "New overlay IPv4. Rejected (400) when it is the hub address, the\nnetwork/broadcast address or outside the pool; 409 when another device\nalready holds it.",
+            "example": "10.240.0.42",
+            "type": "string"
+          }
+        },
+        "required": [
+          "virtual_ipv4"
+        ],
+        "type": "object"
+      },
+      "SetDeviceVirtualIpResponse": {
+        "description": "#125 VIP reassignment result: the device as it now stands plus the\ndesired-config revision the move produced.",
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/DeviceView"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/RevisionRef",
+            "description": "Desired-config revision produced by the address change (ADR-009);\n`apply_status` is `pending` until the agents converge."
+          }
+        },
+        "required": [
+          "device",
+          "revision"
+        ],
+        "type": "object"
+      },
       "Severity": {
         "description": "Severity of one finding. `Fault` = the fault is observed (a probe failed or\nthe tunnel is stale); `Warn` = risk conditions in place; `Info` = context.",
         "enum": [
@@ -5160,6 +5192,67 @@
             "description": "Revoke a device"
           }
         },
+        "tags": [
+          "devices"
+        ]
+      }
+    },
+    "/api/v1/networks/{network_id}/devices/{device_id}/virtual-ip": {
+      "post": {
+        "description": "The address exchange, the desired-config revision and the persistence follow\nthe revoke discipline exactly: everything is computed on a clone under the\nmesh lock, committed in one transaction (`commit_device_virtual_ip`: the\ndevice row + revision + audit), and only then swapped into the live state —\n\"no persistence, no pass-through\". The response carries the device view (so\nthe console sees the new address) plus the revision reference; the agent\nconverges through the normal plan apply.",
+        "operationId": "set_device_virtual_ip_handler",
+        "parameters": [
+          {
+            "description": "network_id",
+            "in": "path",
+            "name": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "device_id",
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetDeviceVirtualIpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetDeviceVirtualIpResponse"
+                }
+              }
+            },
+            "description": "Accepted; the device view carries the new address and the revision is pending apply"
+          },
+          "400": {
+            "description": "Target outside the pool / network or broadcast address / hub address"
+          },
+          "404": {
+            "description": "Device not found"
+          },
+          "409": {
+            "description": "Target held by another device, device pending, or target equals the current address"
+          }
+        },
+        "summary": "Reassign a device's overlay VIP (`POST .../devices/{device_id}/virtual-ip`).",
         "tags": [
           "devices"
         ]

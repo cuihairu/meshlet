@@ -1700,6 +1700,113 @@ pub fn current_revision_ref(state: &MeshState, network_id: &str) -> (u64, String
         .unwrap_or((0, "none".to_string()))
 }
 
+/// Reassign a device's overlay VIP (#125 换新 IP).
+///
+/// The whole network's IPAM state is in memory, so the address exchange has to
+/// happen atomically with the assignment: the new address is allocated first
+/// (so it can never be handed out twice), then the device's previous address is
+/// released — `previous == new` is a no-op, and every rejection happens before
+/// either step, so a failed call leaves the registry and the IPAM untouched.
+///
+/// Guards (all rejected before any mutation):
+/// - unknown device / wrong network → `DeviceNotFound` (404);
+/// - the target is the hub address, the network/broadcast address, or outside
+///   the pool → `InvalidInput` (400) — mirrors `Ipam::allocate_specific`;
+/// - the target is held by another device → `Conflict` (409);
+/// - the device is still `pending` → `Conflict` (409).
+///
+/// The desired config changes (the device row feeds `desired_config_hash`), so
+/// a revision is recorded exactly like `revoke_device` does — the agent then
+/// converges on the new address through the normal plan apply; the caller
+/// persists (`commit_device_virtual_ip`) and swaps the staged state the same
+/// way as the other write handlers.
+pub fn reassign_device_ip(
+    state: &mut MeshState,
+    network_id: &str,
+    device_id: &str,
+    target: std::net::Ipv4Addr,
+) -> Result<RevisionRef, ServiceError> {
+    state.network(network_id)?;
+    let hub = state
+        .ipams
+        .get(network_id)
+        .ok_or_else(|| ServiceError::Internal("ipam missing".to_string()))?
+        .hub_address();
+    // Read the device's guards first and end the mutable borrow: the occupancy
+    // scan below needs `&state.registry`, so nothing may still hold `&mut`.
+    // Everything runs under the caller's mesh lock, so no check can change
+    // between this snapshot and the mutation.
+    let (previous, status) = {
+        let device = state
+            .registry
+            .find_by_id_mut(&DeviceId(device_id.to_string()))
+            .ok_or_else(|| ServiceError::DeviceNotFound(device_id.to_string()))?;
+        if device.network_id.to_string() != network_id {
+            return Err(ServiceError::DeviceNotFound(device_id.to_string()));
+        }
+        (device.virtual_ipv4, device.status)
+    };
+    if status == meshlet_domain::DeviceStatus::Pending {
+        return Err(ServiceError::Conflict(format!(
+            "device {device_id} is pending approval; approve it before reassigning its IP"
+        )));
+    }
+    if previous == target {
+        return Err(ServiceError::Conflict(format!(
+            "device {device_id} already holds {target}"
+        )));
+    }
+    if target == hub {
+        return Err(ServiceError::InvalidInput(format!(
+            "{target} is the hub address and cannot be assigned to a device"
+        )));
+    }
+    let occupied_by = state
+        .registry
+        .devices()
+        .iter()
+        .find(|other| {
+            other.id.to_string() != device_id
+                && other.network_id.to_string() == network_id
+                && other.virtual_ipv4 == target
+        })
+        .map(|other| other.id.to_string());
+    if let Some(holder) = occupied_by {
+        return Err(ServiceError::Conflict(format!(
+            "address {target} is already used by device {holder}"
+        )));
+    }
+    // Allocate first (validates pool membership/bounds via `allocate_specific`),
+    // then free the old address; no earlier step mutates anything, so every
+    // rejection above leaves the registry and the IPAM untouched.
+    state
+        .ipams
+        .get_mut(network_id)
+        .ok_or_else(|| ServiceError::Internal("ipam missing".to_string()))?
+        .allocate_specific(target)
+        .map_err(|e| match e {
+            meshlet_domain::IpamError::AlreadyTaken(_) => ServiceError::Conflict(e.to_string()),
+            _ => ServiceError::InvalidInput(e.to_string()),
+        })?;
+    state
+        .ipams
+        .get_mut(network_id)
+        .expect("ipam present")
+        .release_previous(Some(previous), target);
+    // The device row feeds the desired-config hash, so the move must produce a
+    // revision — same bookkeeping as `revoke_device`.
+    let device = state
+        .registry
+        .find_by_id_mut(&DeviceId(device_id.to_string()))
+        .expect("device checked above");
+    device.virtual_ipv4 = target;
+    let revision_id = record_revision(state, network_id)?;
+    Ok(RevisionRef {
+        revision_id,
+        apply_status: meshlet_domain::ApplyStatus::Pending.as_str().to_string(),
+    })
+}
+
 fn to_route_view(
     state: &MeshState,
     network_id: &str,
@@ -1796,5 +1903,250 @@ fn to_device_view(
         public_endpoint,
         diagnostics,
         labels: d.labels.clone(),
+    }
+}
+
+#[cfg(test)]
+mod reassign_ip_tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    /// Build a network with one enrolled device and return
+    /// `(state, network_id, device_id, previous_vip)`.
+    fn net_with_device() -> (MeshState, String, String, Ipv4Addr) {
+        let mut state = MeshState::default();
+        let net = create_network(
+            &mut state,
+            CreateNetworkRequest {
+                name: "home".into(),
+                overlay_cidr: "10.240.0.0/24".into(),
+            },
+        )
+        .unwrap()
+        .id;
+        let invite = create_invite(
+            &mut state,
+            &net,
+            CreateInviteRequest {
+                expires_at: None,
+                max_uses: None,
+            },
+        )
+        .unwrap();
+        let device = enroll(
+            &mut state,
+            EnrollRequest {
+                invite_token: invite.token,
+                device_name: "dev-1".into(),
+                public_key: "key-1".into(),
+                platform: "linux".into(),
+            },
+        )
+        .unwrap();
+        let previous = list_devices(&state, &net)
+            .unwrap()
+            .iter()
+            .find(|d| d.id == device.device_id)
+            .unwrap()
+            .virtual_ipv4;
+        (state, net, device.device_id, previous)
+    }
+
+    fn revision_count(state: &MeshState, network_id: &str) -> usize {
+        state
+            .ledger
+            .revisions(&meshlet_domain::NetworkId(network_id.to_string()))
+            .len()
+    }
+
+    fn ipam<'a>(state: &'a MeshState, network_id: &str) -> &'a meshlet_domain::Ipam {
+        state.ipams.get(network_id).expect("ipam present")
+    }
+
+    #[test]
+    fn reassign_moves_the_vip_and_frees_the_old_address() {
+        let (mut state, net, dev, previous) = net_with_device();
+        let target: Ipv4Addr = "10.240.0.99".parse().unwrap();
+        let before = revision_count(&state, &net);
+
+        let rev = reassign_device_ip(&mut state, &net, &dev, target).unwrap();
+        assert_eq!(rev.apply_status, "pending");
+        assert_eq!(
+            revision_count(&state, &net),
+            before + 1,
+            "move records a revision"
+        );
+
+        // The device view reflects the new address.
+        let view = list_devices(&state, &net)
+            .unwrap()
+            .into_iter()
+            .find(|d| d.id == dev)
+            .unwrap();
+        assert_eq!(view.virtual_ipv4, target);
+
+        // IPAM: target is now taken, the old address is free again.
+        let ipam = ipam(&state, &net);
+        assert!(ipam.is_taken(target), "target allocated");
+        assert!(!ipam.is_taken(previous), "previous released");
+        // Baseline is 2 (hub is reserved at Ipam::new + this device): the move
+        // must neither leak the old address nor double-count the new one.
+        assert_eq!(
+            ipam.allocated_count(),
+            2,
+            "the move must not leak an allocation"
+        );
+    }
+
+    #[test]
+    fn previous_address_can_be_reassigned_back() {
+        let (mut state, net, dev, previous) = net_with_device();
+        let target: Ipv4Addr = "10.240.0.99".parse().unwrap();
+
+        reassign_device_ip(&mut state, &net, &dev, target).unwrap();
+        reassign_device_ip(&mut state, &net, &dev, previous).unwrap();
+
+        let view = list_devices(&state, &net)
+            .unwrap()
+            .into_iter()
+            .find(|d| d.id == dev)
+            .unwrap();
+        assert_eq!(
+            view.virtual_ipv4, previous,
+            "round trip restores the old VIP"
+        );
+        let ipam = ipam(&state, &net);
+        assert!(ipam.is_taken(previous));
+        assert!(!ipam.is_taken(target), "the intermediate address was freed");
+        assert_eq!(ipam.allocated_count(), 2, "hub + this device only");
+    }
+
+    #[test]
+    fn same_address_is_a_conflict() {
+        let (mut state, net, dev, previous) = net_with_device();
+        let before = revision_count(&state, &net);
+
+        let err = reassign_device_ip(&mut state, &net, &dev, previous).unwrap_err();
+        assert!(matches!(err, ServiceError::Conflict(_)), "{err}");
+        assert_eq!(
+            revision_count(&state, &net),
+            before,
+            "no revision on rejection"
+        );
+        assert_eq!(ipam(&state, &net).allocated_count(), 2, "ipam untouched");
+    }
+
+    #[test]
+    fn occupied_address_is_a_conflict() {
+        let mut state = MeshState::default();
+        let net = create_network(
+            &mut state,
+            CreateNetworkRequest {
+                name: "home".into(),
+                overlay_cidr: "10.240.0.0/24".into(),
+            },
+        )
+        .unwrap()
+        .id;
+        // Two devices: B's VIP is the target A wants.
+        let mut ids = Vec::new();
+        for name in ["dev-a", "dev-b"] {
+            let invite = create_invite(
+                &mut state,
+                &net,
+                CreateInviteRequest {
+                    expires_at: None,
+                    max_uses: None,
+                },
+            )
+            .unwrap();
+            ids.push(
+                enroll(
+                    &mut state,
+                    EnrollRequest {
+                        invite_token: invite.token,
+                        device_name: name.into(),
+                        public_key: format!("key-{name}"),
+                        platform: "linux".into(),
+                    },
+                )
+                .unwrap()
+                .device_id,
+            );
+        }
+        let views = list_devices(&state, &net).unwrap();
+        let vip_of = |id: &str| views.iter().find(|d| d.id == id).unwrap().virtual_ipv4;
+        let before = revision_count(&state, &net);
+
+        let err = reassign_device_ip(&mut state, &net, &ids[0], vip_of(&ids[1])).unwrap_err();
+        assert!(matches!(err, ServiceError::Conflict(_)), "{err}");
+        assert_eq!(
+            revision_count(&state, &net),
+            before,
+            "no revision on rejection"
+        );
+        let after = list_devices(&state, &net).unwrap();
+        let moved = |id: &str| after.iter().find(|d| d.id == id).unwrap().virtual_ipv4;
+        assert_eq!(moved(&ids[0]), vip_of(&ids[0]), "neither device moved");
+        assert_eq!(moved(&ids[1]), vip_of(&ids[1]));
+    }
+
+    #[test]
+    fn hub_address_is_invalid_input() {
+        let (mut state, net, dev, _previous) = net_with_device();
+        let hub = ipam(&state, &net).hub_address();
+        let before = revision_count(&state, &net);
+
+        let err = reassign_device_ip(&mut state, &net, &dev, hub).unwrap_err();
+        assert!(matches!(err, ServiceError::InvalidInput(_)), "{err}");
+        assert_eq!(revision_count(&state, &net), before);
+        // The hub is reserved at Ipam::new: the rejection must not have
+        // created a second holder for it.
+        assert_eq!(
+            ipam(&state, &net).allocated_count(),
+            2,
+            "hub stays reserved, device keeps its address"
+        );
+    }
+
+    #[test]
+    fn address_outside_the_pool_is_invalid_input() {
+        let (mut state, net, dev, _previous) = net_with_device();
+        let before = revision_count(&state, &net);
+
+        let err =
+            reassign_device_ip(&mut state, &net, &dev, "10.241.0.7".parse().unwrap()).unwrap_err();
+        assert!(matches!(err, ServiceError::InvalidInput(_)), "{err}");
+        assert_eq!(revision_count(&state, &net), before);
+        assert_eq!(
+            ipam(&state, &net).allocated_count(),
+            2,
+            "pool untouched (hub + this device)"
+        );
+    }
+
+    #[test]
+    fn unknown_network_or_device_is_not_found() {
+        let (mut state, net, dev, _previous) = net_with_device();
+        let target: Ipv4Addr = "10.240.0.99".parse().unwrap();
+
+        let err = reassign_device_ip(&mut state, "nope", &dev, target).unwrap_err();
+        assert!(matches!(err, ServiceError::NetworkNotFound(_)), "{err}");
+
+        let err = reassign_device_ip(&mut state, &net, "dev-999", target).unwrap_err();
+        assert!(matches!(err, ServiceError::DeviceNotFound(_)), "{err}");
+
+        // A device from another network is not found under this network's id.
+        let other = create_network(
+            &mut state,
+            CreateNetworkRequest {
+                name: "other".into(),
+                overlay_cidr: "10.242.0.0/24".into(),
+            },
+        )
+        .unwrap()
+        .id;
+        let err = reassign_device_ip(&mut state, &other, &dev, target).unwrap_err();
+        assert!(matches!(err, ServiceError::DeviceNotFound(_)), "{err}");
     }
 }

@@ -14,14 +14,14 @@ pub use meshlet_operations::persist::{
     RestoreReport,
 };
 pub use meshlet_operations::persist::{
-    commit_alias, commit_approve_registration, commit_device_labels, commit_enrollment,
-    commit_host_forward, commit_network, commit_revoke_device, commit_route, commit_route_delete,
-    commit_segment, commit_segment_grant, commit_segment_grant_status, delete_registration_db,
-    delete_route, delete_routes_of_device, insert_alias, insert_device, insert_host_forward,
-    insert_network, insert_registration, insert_revision, promote_registration,
-    revoke_bootstrap_token_db, save_bootstrap_token, save_invite, update_desired_status,
-    update_device_presence, update_device_status, update_registration_report,
-    update_revision_status,
+    commit_alias, commit_approve_registration, commit_device_labels, commit_device_virtual_ip,
+    commit_enrollment, commit_host_forward, commit_network, commit_revoke_device, commit_route,
+    commit_route_delete, commit_segment, commit_segment_grant, commit_segment_grant_status,
+    delete_registration_db, delete_route, delete_routes_of_device, insert_alias, insert_device,
+    insert_host_forward, insert_network, insert_registration, insert_revision,
+    promote_registration, revoke_bootstrap_token_db, save_bootstrap_token, save_invite,
+    update_desired_status, update_device_presence, update_device_status,
+    update_registration_report, update_revision_status,
 };
 pub use meshlet_operations::persist::{
     commit_task, internal, load, load_tasks, BootState, INTERRUPTED_SUMMARY,

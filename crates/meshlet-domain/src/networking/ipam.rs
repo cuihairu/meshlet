@@ -83,6 +83,21 @@ impl Ipam {
         self.used.remove(&u32::from(ip));
     }
 
+    /// Release a device's previous address when it moves to a new one
+    /// (reassignment): the new address is already allocated by the caller, and
+    /// only the old one becomes free again.
+    ///
+    /// `previous == current` (or `None`) is a no-op — releasing the address a
+    /// device still holds would let it be handed to somebody else while the
+    /// device keeps using it.
+    pub fn release_previous(&mut self, previous: Option<Ipv4Addr>, current: Ipv4Addr) {
+        if let Some(previous) = previous {
+            if previous != current {
+                self.release(previous);
+            }
+        }
+    }
+
     pub fn is_taken(&self, ip: Ipv4Addr) -> bool {
         self.used.contains(&u32::from(ip))
     }

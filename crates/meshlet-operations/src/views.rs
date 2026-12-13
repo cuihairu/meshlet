@@ -232,6 +232,29 @@ pub struct SetDeviceLabelsRequest {
     pub labels: BTreeMap<String, String>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+/// #125 VIP reassignment request: the new overlay address for the device.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetDeviceVirtualIpRequest {
+    /// New overlay IPv4. Rejected (400) when it is the hub address, the
+    /// network/broadcast address or outside the pool; 409 when another device
+    /// already holds it.
+    #[cfg_attr(feature = "openapi", schema(value_type = String, example = "10.240.0.42"))]
+    pub virtual_ipv4: Ipv4Addr,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+/// #125 VIP reassignment result: the device as it now stands plus the
+/// desired-config revision the move produced.
+#[derive(Debug, Clone, Serialize)]
+pub struct SetDeviceVirtualIpResponse {
+    pub device: DeviceView,
+    /// Desired-config revision produced by the address change (ADR-009);
+    /// `apply_status` is `pending` until the agents converge.
+    pub revision: RevisionRef,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct EnrollResponse {

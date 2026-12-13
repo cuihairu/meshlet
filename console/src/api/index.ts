@@ -691,6 +691,13 @@ export const api = {
       'POST',
       `/networks/${networkId}/devices/${deviceId}/revoke`,
     ),
+  /** Reassigns a device's virtual IP: frees the old address, records a revision (202). */
+  setDeviceVirtualIp: (networkId: string, deviceId: string, virtualIpv4: string) =>
+    request<{ device: Device; revision: RevisionRef }>(
+      'POST',
+      `/networks/${networkId}/devices/${deviceId}/virtual-ip`,
+      { virtual_ipv4: virtualIpv4 },
+    ),
   listRegistrations: (networkId: string) =>
     request<DeviceRegistration[]>('GET', `/networks/${networkId}/registrations`),
   /** Approves a pending registration: allocates the overlay IP, records a revision. */

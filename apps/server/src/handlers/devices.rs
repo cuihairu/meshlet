@@ -150,3 +150,92 @@ pub(crate) async fn set_device_labels_handler(
     );
     Ok(Json(view))
 }
+
+/// Reassign a device's overlay VIP (`POST .../devices/{device_id}/virtual-ip`).
+///
+/// The address exchange, the desired-config revision and the persistence follow
+/// the revoke discipline exactly: everything is computed on a clone under the
+/// mesh lock, committed in one transaction (`commit_device_virtual_ip`: the
+/// device row + revision + audit), and only then swapped into the live state —
+/// "no persistence, no pass-through". The response carries the device view (so
+/// the console sees the new address) plus the revision reference; the agent
+/// converges through the normal plan apply.
+#[utoipa::path(
+    post,
+    path = "/api/v1/networks/{network_id}/devices/{device_id}/virtual-ip",
+    tag = "devices",
+    params(
+        ("network_id" = String, Path, description = "network_id"),
+        ("device_id" = String, Path, description = "device_id"),
+    ),
+    responses(
+        (status = 202, description = "Accepted; the device view carries the new address and the revision is pending apply", body = service::SetDeviceVirtualIpResponse),
+        (status = 400, description = "Target outside the pool / network or broadcast address / hub address"),
+        (status = 404, description = "Device not found"),
+        (status = 409, description = "Target held by another device, device pending, or target equals the current address"),
+    )
+)]
+pub(crate) async fn set_device_virtual_ip_handler(
+    State(state): State<SharedAppState>,
+    WriteUser(user_id): WriteUser,
+    CsrfHeader: CsrfHeader,
+    axum::extract::Path((network_id, device_id)): axum::extract::Path<(String, String)>,
+    Json(req): Json<service::SetDeviceVirtualIpRequest>,
+) -> Result<(StatusCode, Json<service::SetDeviceVirtualIpResponse>), service::ServiceError> {
+    // Clone first → mutate the clone (the mesh lock is released before the
+    // await, so the future must be Send) → persist → swap in, the same
+    // discipline as revoke/labels ("no persistence, no pass-through").
+    let _persist = state.persist.lock().await;
+    let (device, rev, revision_row, staged) = {
+        let guard = state.mesh.lock().unwrap();
+        let mut staged = guard.clone();
+        let rev =
+            service::reassign_device_ip(&mut staged, &network_id, &device_id, req.virtual_ipv4)?;
+        let device = staged
+            .registry
+            .find_by_id(&meshlet_domain::DeviceId(device_id.clone()))
+            .expect("just reassigned")
+            .clone();
+        let revision_row = staged
+            .ledger
+            .get(
+                &meshlet_domain::NetworkId(network_id.clone()),
+                rev.revision_id,
+            )
+            .expect("just recorded")
+            .clone();
+        (device, rev, revision_row, staged)
+    };
+    let audit = crate::persist::AuditDraft {
+        actor_id: Some(&user_id.0),
+        action: "device.virtual_ip_set",
+        target_type: "device",
+        target_id: &device_id,
+        detail: Some(serde_json::json!({
+            "network_id": network_id,
+            "virtual_ipv4": device.virtual_ipv4.to_string(),
+        })),
+    };
+    crate::persist::commit_device_virtual_ip(state.auth.pool(), &device, &revision_row, &audit)
+        .await
+        .map_err(crate::persist::internal)?;
+    *state.mesh.lock().unwrap() = staged;
+    let view = service::device_view(&state.mesh.lock().unwrap(), &network_id, &device_id)?;
+    crate::op_log!(
+        info,
+        "device",
+        "set_device_virtual_ip",
+        &network_id,
+        &device_id,
+        &rev.revision_id.to_string(),
+        crate::telemetry::ErrorCategory::None.as_str(),
+        crate::telemetry::RESULT_OK
+    );
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(service::SetDeviceVirtualIpResponse {
+            device: view,
+            revision: rev,
+        }),
+    ))
+}

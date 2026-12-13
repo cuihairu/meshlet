@@ -404,6 +404,28 @@ pub async fn update_device_status(pool: &SqlitePool, d: &Device) -> Result<(), s
     Ok(())
 }
 
+/// Persist a VIP reassignment: the device's `virtual_ipv4`, the new desired
+/// config revision, and the audit entry — one transaction, same discipline as
+/// `commit_revoke_device` ("no persistence, no pass-through": the caller only
+/// swaps the staged mesh state in after this commits).
+pub async fn commit_device_virtual_ip(
+    pool: &SqlitePool,
+    device: &Device,
+    revision: &ConfigRevision,
+    audit: &AuditDraft<'_>,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE devices SET virtual_ipv4 = ? WHERE id = ?")
+        .bind(device.virtual_ipv4.to_string())
+        .bind(device.id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    insert_revision_tx(&mut tx, revision).await?;
+    insert_audit_tx(&mut tx, audit).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Persist device labels + audit (same transaction; no trace, no passage).
 /// Labels do not count as a revision -- they are route metadata, not network
 /// configuration.

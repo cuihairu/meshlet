@@ -171,6 +171,10 @@ pub fn router(state: SharedAppState) -> Router {
             post(set_device_labels_handler),
         )
         .route(
+            "/api/v1/networks/{network_id}/devices/{device_id}/virtual-ip",
+            post(set_device_virtual_ip_handler),
+        )
+        .route(
             "/api/v1/networks/{network_id}/devices/{device_id}/deny",
             post(deny_registration_handler),
         )

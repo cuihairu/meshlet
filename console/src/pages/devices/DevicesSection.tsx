@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Table, Tag } from 'antd';
+import { Button, Input, Table, Tag } from 'antd';
 import type { TableProps } from 'antd';
 import { api, ApiError } from '../../api';
 import { useLanguage } from '../../i18n/language-context';
@@ -20,6 +20,9 @@ export function DevicesSection({
   const [devices, setDevices] = useState<import('../../api').Device[] | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [revoked, setRevoked] = useState<string | null>(null);
+  // VIP reassignment: the device being edited + the typed target address.
+  const [reassigning, setReassigning] = useState<string | null>(null);
+  const [reassignTarget, setReassignTarget] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const { t } = useLanguage();
@@ -43,6 +46,35 @@ export function DevicesSection({
           device: deviceId,
           revision: String(ref.revision_id),
           status: ref.apply_status,
+        }),
+      );
+      load();
+      onChanged?.();
+    } catch (e) {
+      setError(e instanceof ApiError ? `${e.code}: ${e.message}` : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reassignIp = async (deviceId: string) => {
+    const target = reassignTarget.trim();
+    if (!target) {
+      setError(t('devices.reassignInvalid'));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.setDeviceVirtualIp(networkId, deviceId, target);
+      setReassigning(null);
+      setReassignTarget('');
+      setRevoked(
+        t('devices.reassignedNotice', {
+          device: deviceId,
+          ip: target,
+          revision: String(res.revision.revision_id),
+          status: res.revision.apply_status,
         }),
       );
       load();
@@ -210,7 +242,7 @@ export function DevicesSection({
       key: 'actions',
       render: (_, d) =>
         // Defensive: only approved devices (never "pending" — that state lives
-        // in the registrations queue) can be revoked.
+        // in the registrations queue) can be revoked or moved to a new VIP.
         d.status === 'revoked' || d.status === 'pending' ? (
           <span className="muted">—</span>
         ) : confirming === d.id ? (
@@ -222,17 +254,57 @@ export function DevicesSection({
               {t('devices.cancel')}
             </Button>
           </>
+        ) : reassigning === d.id ? (
+          <>
+            <Input.Search
+              size="small"
+              style={{ width: 240 }}
+              value={reassignTarget}
+              placeholder={d.virtual_ipv4}
+              onChange={(e) => setReassignTarget(e.target.value)}
+              onSearch={() => reassignIp(d.id)}
+              enterButton={
+                <Button size="small" type="primary" loading={busy}>
+                  {t('devices.confirmReassign')}
+                </Button>
+              }
+            />{' '}
+            <Button
+              size="small"
+              type="link"
+              onClick={() => {
+                setReassigning(null);
+                setReassignTarget('');
+              }}
+            >
+              {t('devices.cancel')}
+            </Button>
+          </>
         ) : (
-          <Button
-            size="small"
-            type="link"
-            onClick={() => {
-              setConfirming(d.id);
-              setRevoked(null);
-            }}
-          >
-            {t('devices.revoke')}
-          </Button>
+          <>
+            <Button
+              size="small"
+              type="link"
+              onClick={() => {
+                setReassigning(d.id);
+                setReassignTarget('');
+                setRevoked(null);
+                setError(null);
+              }}
+            >
+              {t('devices.reassignIp')}
+            </Button>
+            <Button
+              size="small"
+              type="link"
+              onClick={() => {
+                setConfirming(d.id);
+                setRevoked(null);
+              }}
+            >
+              {t('devices.revoke')}
+            </Button>
+          </>
         ),
     },
   ];
