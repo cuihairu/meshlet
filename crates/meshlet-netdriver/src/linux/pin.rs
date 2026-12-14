@@ -31,7 +31,6 @@ use crate::physical_pin::{
 use crate::{DevicePlan, NetworkError};
 
 use super::parser::{parse_default_routes, parse_dns_servers};
-use super::{is_lan_interface, parse_ip_octet_subnets};
 
 /// The owning-interface filter: `ip -4 route show proto <PHYSICAL_PIN_ROUTE_PROTO>`
 /// (the API twin of `routes_on_interface`'s `proto 198` filter, but for the
@@ -47,7 +46,7 @@ pub(crate) fn physical_pin_rows(show_output: &str) -> Vec<PinRow> {
             while let Some(token) = tokens.next() {
                 match token {
                     "dev" => interface = tokens.next()?.to_string(),
-                    "via" => gateway = tokens.next()?.and_then(|g| g.parse::<Ipv4Addr>().ok()),
+                    "via" => gateway = tokens.next().and_then(|g| g.parse::<Ipv4Addr>().ok()),
                     _ => {}
                 }
             }

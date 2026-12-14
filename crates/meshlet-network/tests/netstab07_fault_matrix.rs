@@ -18,6 +18,13 @@
 //! runs **last** (after the MTU legs): its takeover replaces the netns's own
 //! default route, which the MTU legs' underlay reads depend on.
 //!
+//! The same row also carries A4's **pin leg** (ADR-015 A3): the agent-side
+//! `ensure_physical_pins` runs around that takeover — the pins land while the
+//! physical default is still readable, survive the /0 (plan cleanup only
+//! enumerates `proto 198` objects), `ip route get <endpoint>` keeps leaving
+//! through the underlay, a second round converges through the pin-row
+//! fallback, and switching the plan back sweeps every `proto 32` row.
+//!
 //! Plus the MTU leg of the matrix: shrink the underlay link to a PPPoE-like 1492,
 //! read the path MTU back, derive the tunnel MTU from it (1412), and confirm the
 //! value lands in the kernel; then restore 1500 and confirm the re-derived 1420
@@ -43,8 +50,8 @@ use std::process::{Command, Output};
 
 use meshlet_network::linux::LinuxNetworkBackend;
 use meshlet_network::{
-    derive_tunnel_mtu, DevicePlan, NetworkError, PeerConfig, RouteConfig, TunnelConfig,
-    DEFAULT_TUNNEL_MTU,
+    derive_tunnel_mtu, DevicePlan, NetworkBackend, NetworkError, PeerConfig, RouteConfig,
+    TunnelConfig, DEFAULT_TUNNEL_MTU,
 };
 
 /// Name prefix shared by every object this test creates (see module doc).
@@ -404,8 +411,15 @@ fn plan(address: Ipv4Addr, prefix: u8, mtu: u32, peer_key: &str) -> DevicePlan {
 /// A default-route (`0.0.0.0/0`) route entry: the full-tunnel row's payload
 /// (ADR-015: the takeover is accepted by design, H3 no longer conflicts on
 /// `/0`). The tunnel address must pass H2 cleanly (see [safe_h2_address]).
+///
+/// The peer endpoint is a documentation-range address instead of the
+/// underlay gateway: the gateway sits inside the netns's own /24, so the pin
+/// planner would (correctly) skip it as already covered and the A4 pin leg
+/// would have nothing to prove. `203.0.113.7` is outside every local subnet
+/// and exception prefix, so it must come back as a pinned /32.
 fn plan_with_default_route(address: Ipv4Addr, peer_key: &str) -> DevicePlan {
     let mut full = plan(address, 24, DEFAULT_TUNNEL_MTU, peer_key);
+    full.tunnel.peers[0].endpoint = Some("203.0.113.7:51820".into());
     full.routes = vec![RouteConfig {
         destination: "0.0.0.0/0".parse().unwrap(),
         interface: "wg0".into(),
@@ -429,6 +443,18 @@ fn host_dns_servers() -> Vec<Ipv4Addr> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The owned pin rows (`ip -4 route show proto 32`) inside the netns, one
+/// trimmed line each — the same reading `physical_pin_rows_sync` does.
+fn pin_rows(ns: &str) -> Vec<String> {
+    let out = netns_exec(ns, &["ip", "-4", "route", "show", "proto", "32"]);
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// `/24` around `addr` as a CIDR address (host bits forced to a fixed value).
@@ -594,6 +620,42 @@ fn netstab07_bad_plans_never_write_the_kernel_and_mtu_is_rederived() {
     // conflicts on it — the row now proves the takeover lands and reads back
     // plan-identical instead of proving a rejection.
     let takeover = plan_with_default_route(h2_clean, &peer_key);
+
+    // ---- A4 pin leg (ADR-015 A3): the agent's order is pin, then apply ----
+    // `reconcile` runs `ensure_physical_pins` *before* any kernel write, so
+    // the pins must land while the physical default is still readable.
+    backend
+        .ensure_physical_pins(&takeover)
+        .expect("the pin must land while the netns still has a physical default");
+    let pins_before = pin_rows(ns);
+    assert!(
+        pins_before
+            .iter()
+            .any(|row| row.starts_with("203.0.113.7/32")),
+        "the hub endpoint must be pinned as a /32, got {pins_before:?}"
+    );
+    assert!(
+        pins_before
+            .iter()
+            .all(|row| row.contains(&format!("dev {}", topo.veth_ns))),
+        "every pin must ride the physical leg, never the tunnel: {pins_before:?}"
+    );
+    assert!(
+        !pin_rows(ns).is_empty()
+            && host_dns_servers().iter().all(|dns| {
+                // A resolver outside the overlay/LAN/exceptions must be pinned too;
+                // covered ones (127.0.0.53, LAN gateways) must not be.
+                let covered = dns.octets()[0] == 127
+                    || u32::from(*dns) & 0xFFFF_FF00 == u32::from(NS_ADDR) & 0xFFFF_FF00;
+                covered
+                    || pin_rows(ns)
+                        .iter()
+                        .any(|row| row.starts_with(&format!("{dns}/32")))
+            }),
+        "uncovered resolvers must be pinned, covered ones must not: {:?}",
+        pin_rows(ns)
+    );
+
     backend
         .apply_device_plan_sync(&takeover, Some(private.clone()), None, &keep_keys)
         .expect("a planned full-tunnel default must apply (H3 no longer conflicts on /0)");

@@ -34,17 +34,20 @@ Minimal scope (explicitly deferred items in parentheses):
   (240.0.0.0/4), loopback (127.0.0.0/8). They stay outside the tunnel so the
   control channel and local services cannot be black-holed by the /0 route.
 - **DNS**: no DNS config is pushed. System resolution follows the default route;
-  with the switch on, queries egress through the hub. Strict "DNS stays outside the
-  tunnel" (pinning the system's resolvers as /32 physical routes, refreshed on DHCP
-  change) is deferred to a later iteration.
+  with the switch on, queries egress through the hub **except** for the system's
+  resolvers themselves: the agent pins them as /32 physical routes next to the
+  endpoint pin (see below), refreshed every reconcile round from
+  `/etc/resolv.conf` / `GetNetworkParams`, so a DHCP change picks up on the next
+  read rather than needing a push. A *pushed* resolver set (server-chosen
+  DNS config) remains out of scope.
 - **Hub egress SNAT**: with the switch on, the hub source-NATs overlay-sourced
   traffic leaving toward the internet (MASQUERADE, ownership-commented), because
   internet hosts have no return route to 10.240.0.0/16. Without it the feature
   cannot pass end-to-end acceptance. Verifying the VPS return path is an acceptance
   item, not a code item.
 
-Deferred (second phase): operator-configurable bypass prefix list, a settings-page
-card for the switch, and per-platform DNS pinning.
+Deferred (second phase): operator-configurable bypass prefix list and a
+settings-page card for the switch.
 
 ## Consequences
 
@@ -54,10 +57,18 @@ card for the switch, and per-platform DNS pinning.
 - H3's foreign-route pre-check must special-case `0.0.0.0/0` (a planned default
   necessarily overlaps every existing foreign route — that is the point), while the
   physical endpoint pin keeps the underlay path authoritative for the hub address.
-- The agent-side endpoint pin (physical /32 route for the hub endpoint) is a hard
-  prerequisite for flipping the switch on a real host: without it the /0 route
-  black-holes the handshake and the agent loses the ability to undo the change
-  remotely.
+- **Implemented (A3)**: the agent-side pin (hub endpoint + system resolvers as
+  `/32` rows tagged `PHYSICAL_PIN_ROUTE_PROTO` = 32, riding the physical egress)
+  runs every reconcile round *before* any kernel write — a pin installed after
+  the takeover would have no physical egress left to ride on, which is why this
+  used to be called "a hard prerequisite for flipping the switch". Plan cleanup
+  enumerates `proto 198` on the managed interface only, so the takeover leaves
+  the pins untouched. Failure to pin is a **hard gate** when the switch is on
+  (the agent refuses the transition rather than black-holing the handshake) and
+  a warning-only hygiene sweep when it is off (cleanup must never block
+  switch-off). Candidates already covered by a more specific route (overlay /
+  local subnet / exception prefixes) are skipped — a pin there would at best be
+  redundant, at worst black-hole the address.
 
 ## Revisit
 
