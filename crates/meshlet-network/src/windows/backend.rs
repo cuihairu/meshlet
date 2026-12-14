@@ -652,4 +652,11 @@ impl NetworkBackend for WindowsNetworkBackend {
             )),
         }
     }
+
+    /// A3: keep the full-tunnel escape pins (hub endpoint + resolvers as /32s
+    /// on the physical egress) reconciled every round (see the trait
+    /// documentation).
+    fn ensure_physical_pins(&self, plan: &DevicePlan) -> Result<(), NetworkError> {
+        self.ensure_physical_pins_sync(plan)
+    }
 }

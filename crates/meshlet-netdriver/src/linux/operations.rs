@@ -1718,6 +1718,13 @@ impl NetworkBackend for LinuxNetworkBackend {
         self.ensure_overlay_isolation_sync()
     }
 
+    /// A3: keep the full-tunnel escape pins (hub endpoint + resolvers as /32s
+    /// on the physical egress) reconciled every round (see the trait
+    /// documentation).
+    fn ensure_physical_pins(&self, plan: &DevicePlan) -> Result<(), NetworkError> {
+        self.ensure_physical_pins_sync(plan)
+    }
+
     /// AGENT-DOC-1: real collection plus verdict (overriding the trait's
     /// "not implemented" default).
     fn doctor(&self) -> DoctorReport {

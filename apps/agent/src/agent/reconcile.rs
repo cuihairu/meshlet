@@ -5,7 +5,7 @@ use crate::agent::plan_adapter::{enforce_hub_keepalive, plan_with_hub_endpoint};
 use crate::reconcile::{AgentState, Decision};
 
 use meshlet_config::TunnelBackend;
-use meshlet_network::DevicePlan;
+use meshlet_network::{DevicePlan, NetworkBackend};
 
 use crate::reconcile::{needs_apply, stale_owners};
 
@@ -132,6 +132,26 @@ impl super::Agent {
             }
         }
         local_plan.tunnel.private_key = self.private_key.clone();
+        // ADR-015 A3: the full-tunnel physical pin runs **every round** and —
+        // with the switch on — **before any kernel write**. The /0's takeover
+        // can consume the physical default route (`ip route replace` on an
+        // equal-metric default; the adapter allowed-ips swap on Windows), so
+        // the pins must land while the underlay default is still readable:
+        // installing them after the takeover would make the first round fail
+        // with no egress to pin onto and leave the handshake black-holed —
+        // exactly the failure ADR-015 calls "a hard prerequisite". With the
+        // switch off this call is only the hygiene sweep of leftover pins;
+        // a failure is logged and the round continues (turning the switch off
+        // must never be blocked by cleanup).
+        if let Err(error) = self.backend.ensure_physical_pins(&local_plan) {
+            if meshlet_network::physical_pin::plan_is_full_tunnel(&local_plan.routes) {
+                return Err(self.fail_transition(
+                    last_good.as_ref(),
+                    format!("install the full-tunnel physical pin: {error}"),
+                ));
+            }
+            tracing::warn!(%error, "full-tunnel physical pin sweep failed");
+        }
         let mut decision = needs_apply(&state, &snapshot, plan, &direct_keys);
         if !decision.needs_apply
             && !self

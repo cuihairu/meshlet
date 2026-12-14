@@ -31,6 +31,7 @@ mod backend;
 mod egress;
 mod operations;
 mod parser;
+mod pin;
 
 /// The iptables ownership comment prefix: nat rules carry `meshlet alias {id}`
 /// (§12.6) and the filter FORWARD allowance rules carry `meshlet tunnel` —
@@ -291,6 +292,9 @@ pub(crate) use parser::{foreign_route_line, parse_route_line_destination};
 pub use backend::LinuxNetworkBackend;
 pub use egress::EgressRoute;
 pub use parser::{parse_ping_rtt_ms, run_ping_rtt, run_ping_rtt_on_interface};
+// The physical-pin command surface (rows parser / argv builders) lives in
+// `pin` and is used there directly; the decision half stays platform-neutral
+// in [crate::physical_pin].
 
 #[cfg(test)]
 mod tests;

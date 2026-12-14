@@ -49,6 +49,7 @@ pub mod doctor;
 pub mod keys;
 pub mod nat;
 pub mod netcheck;
+pub mod physical_pin;
 
 pub use netcheck::{
     classify as classify_netcheck, physical_default_route, Finding, NetCheckVerdict, Overall,
@@ -141,6 +142,34 @@ pub trait NetworkBackend {
     /// hardening, not a dataplane prerequisite, and tunnels must not be interrupted over it
     /// (the `diag` / `doctor` surfaces report it as FAIL).
     fn ensure_overlay_isolation(&self) -> Result<(), NetworkError> {
+        Ok(())
+    }
+
+    /// ADR-015 A3: **self-healing** full-tunnel physical pin.
+    ///
+    /// When the plan carries a managed `0.0.0.0/0`, the hub endpoint /32 and
+    /// this host's DNS resolvers /32 are pinned onto the physical egress so
+    /// the default route can never capture the handshake or the resolver path
+    /// ([`physical_pin`] holds the pure plan; the endpoint host and the
+    /// resolver list are agent-side facts the server never knows). Without a
+    /// default in the plan, the pins an earlier full-tunnel round installed
+    /// are swept — turning the switch off leaves no owned object behind.
+    ///
+    /// Same every-round self-healing contract as
+    /// [NetworkBackend::ensure_overlay_isolation]: a lost pin comes back next
+    /// round (external flushes and reboots are legitimate states), and the
+    /// caller decides how a failure surfaces — with the switch on a pin
+    /// failure is a **hard gate** (ADR-015: without the pin the /0
+    /// black-holes the handshake and the agent loses the ability to undo the
+    /// change remotely), with it off only a hygiene sweep runs and a failure
+    /// is logged. The default implementation refuses the switched-on case
+    /// (platforms that never install pins have nothing to sweep).
+    fn ensure_physical_pins(&self, plan: &DevicePlan) -> Result<(), NetworkError> {
+        if physical_pin::plan_is_full_tunnel(&plan.routes) {
+            return Err(NetworkError::Unsupported(
+                "full-tunnel physical pin has no platform backend yet".to_string(),
+            ));
+        }
         Ok(())
     }
 

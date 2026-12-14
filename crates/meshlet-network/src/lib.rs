@@ -23,6 +23,10 @@
 // Facade: plan/error/types/reconcile moved to meshlet-netdriver; doctor/keys/
 // nat/netcheck were public modules and stay public through the re-export.
 pub use meshlet_netdriver::{doctor, keys, nat, netcheck};
+// ADR-015 A3: the full-tunnel physical pin's pure plan layer — the agent
+// keys its hard gate on `physical_pin::plan_is_full_tunnel` (the one test
+// that defines "full tunnel" for the pin, its sweep and the gate alike).
+pub use meshlet_netdriver::physical_pin;
 
 pub use meshlet_netdriver::classify_netcheck;
 pub use meshlet_netdriver::netcheck::{

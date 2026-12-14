@@ -910,6 +910,38 @@ mod tests {
     }
 
     #[test]
+    fn h3_pin_rows_are_meshlet_owned_and_never_conflict() {
+        // ADR-015 A3: the physical pin rows (`proto 32`) are this agent's own
+        // objects on the physical egress — a planned prefix overlapping one is
+        // a re-pin, not a foreign takeover (§10.3: only foreign objects
+        // conflict). Without this verdict a re-pin plan would reject itself.
+        let planned: Ipv4Cidr = "10.99.0.0/16".parse().unwrap();
+        assert!(
+            overlapping_route_conflict(
+                "10.99.0.5/32 via 192.168.1.1 dev eth0 proto 32 metric 42",
+                &planned,
+                "wg0"
+            )
+            .is_none(),
+            "a pin row is ours, even on a foreign interface"
+        );
+        assert!(
+            overlapping_route_conflict("10.99.0.5/32 dev eth0 proto 32", &planned, "wg0").is_none(),
+            "on-link pins count too"
+        );
+        // A different protocol tag on a foreign interface is still foreign.
+        assert!(
+            overlapping_route_conflict("10.99.0.0/16 dev eth0 proto 42 metric 42", &planned, "wg0")
+                .is_some(),
+            "proto 42 is not the pin marker"
+        );
+        assert!(
+            overlapping_route_conflict("10.99.0.0/16 dev eth0 proto 32", &planned, "wg0").is_none(),
+            "the tag decides ownership, not the interface"
+        );
+    }
+
+    #[test]
     fn h3_parse_route_line_destination_handles_host_and_cidr_forms() {
         assert_eq!(
             parse_route_line_destination("192.168.1.0/24 dev eth0")

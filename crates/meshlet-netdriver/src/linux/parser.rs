@@ -1,4 +1,5 @@
 use super::egress::EgressRoute;
+use crate::physical_pin::PHYSICAL_PIN_ROUTE_PROTO;
 use crate::{WgPeerDiagnostic, DEFAULT_TUNNEL_MTU};
 use meshlet_domain::Ipv4Cidr;
 use std::net::Ipv4Addr;
@@ -425,12 +426,24 @@ pub(crate) fn overlapping_route_conflict(
     if text.is_empty() {
         return None;
     }
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    // Meshlet-owned pin rows (tagged `proto <PHYSICAL_PIN_ROUTE_PROTO>`) are
+    // our own objects on the physical egress — the same "not foreign" verdict
+    // the managed interface's lines get below (§10.3). A planned prefix that
+    // overlaps one must not reject the plan: the pin is the /0's escape hatch,
+    // installed by this same agent, and rejecting over it would black-hole the
+    // very handshake path the pin exists to protect (ADR-015 A3).
+    if tokens
+        .windows(2)
+        .any(|pair| pair[0] == "proto" && pair[1].parse::<i32>() == Ok(PHYSICAL_PIN_ROUTE_PROTO))
+    {
+        return None;
+    }
     if destination.prefix_len() == 0 {
         // Full tunnel: the planned default absorbs every foreign path on
         // purpose (see the function doc); no line is a conflict.
         return None;
     }
-    let tokens: Vec<&str> = text.split_whitespace().collect();
     if let Some(dev) = tokens
         .iter()
         .position(|token| *token == "dev")
