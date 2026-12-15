@@ -235,6 +235,33 @@ fn split_kv(line: &str) -> Option<(&str, &str)> {
     None
 }
 
+/// Interface-name tokens that identify a **userspace proxy TUN** — an adapter
+/// that takes over the host's egress (Clash TUN mode, sing-box, mihomo, …).
+/// These compete with `EgressManager`'s metric re-weighting for the default
+/// route and with full-tunnel takeover (ADR-015), so they get their own named
+/// warning in the netcheck pipeline instead of silently falling into
+/// `MediaType::Unknown` (the real-world miss: Clash Verge's `Meta Tunnel`
+/// adapter carried `0.0.0.0/0` while classified `Unknown`).
+const PROXY_TUN_TOKENS: [&str; 10] = [
+    "meta tunnel", // Clash Verge / mihomo TUN adapter (2026-12-14 field miss)
+    "mihomo",
+    "clash",
+    "sing-box",
+    "singbox",
+    "verge",
+    "tun2socks",
+    "hev-socks5",
+    "privoxy",
+    "surge",
+];
+
+/// Whether an interface name looks like a userspace proxy-TUN adapter.
+/// Pure and case-insensitive; shared by the media classifier and netcheck.
+pub fn is_proxy_tun(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    PROXY_TUN_TOKENS.iter().any(|token| lower.contains(token))
+}
+
 /// Classify interface names into media kinds. Overlay/tunnel names are matched
 /// by well-known tokens; Wi-Fi by common Windows/machine aliases; the rest are
 /// `Ethernet` only when the name explicitly says so, otherwise `Unknown`.
@@ -252,6 +279,10 @@ pub fn classify_media(name: &str) -> MediaType {
     .iter()
     .any(|token| lower.contains(token))
     {
+        MediaType::Virtual
+    } else if is_proxy_tun(name) {
+        // Proxy TUNs are virtual overlays too — but identifiable, so the
+        // diagnostics layer can name them and netcheck can warn on them.
         MediaType::Virtual
     } else if ["wlan", "wi-fi", "wifi", "wireless"]
         .iter()
@@ -473,5 +504,33 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         assert_eq!(detect_tunnels(&names), vec!["wg-meshlet", "Tailscale"]);
+    }
+
+    /// Proxy-TUN adapters must classify as Virtual (so they land in the
+    /// `tunnels` list) and be identifiable via `is_proxy_tun`. The real-world
+    /// miss: Clash Verge's `Meta Tunnel` used to fall into `Unknown` and stay
+    /// invisible to both the egress planner and netcheck.
+    #[test]
+    fn proxy_tun_adapters_are_virtual_and_named() {
+        for name in [
+            "Meta Tunnel",
+            "mihomo",
+            "Clash",
+            "sing-box TUN",
+            "singbox",
+            "Clash Verge",
+        ] {
+            assert_eq!(classify_media(name), MediaType::Virtual, "{name}");
+            assert!(super::is_proxy_tun(name), "{name}");
+        }
+        // Ordinary overlays and physical NICs are not proxy TUNs.
+        for name in [
+            "ZeroTier One [db64858]",
+            "wg-meshlet",
+            "WLAN 7",
+            "Ethernet 2",
+        ] {
+            assert!(!super::is_proxy_tun(name), "{name}");
+        }
     }
 }

@@ -30,7 +30,7 @@ pub mod types;
 
 pub use error::NetworkError;
 pub use link::{
-    assess_link, classify_media, detect_tunnels, parse_default_routes_from_ip_route,
+    assess_link, classify_media, detect_tunnels, is_proxy_tun, parse_default_routes_from_ip_route,
     parse_wifi_interfaces, DefaultRoute, InterfaceErrorCounters, InterfaceMedia, LinkAssessment,
     LinkDiagnostics, MediaType, WifiLink,
 };

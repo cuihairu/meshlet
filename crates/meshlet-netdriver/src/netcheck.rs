@@ -21,7 +21,7 @@
 //! never guessed into a verdict (§7.5); no evidence at all degrades to
 //! [Overall::Unknown], never to "healthy".
 
-use crate::link::{assess_link, LinkDiagnostics, MediaType};
+use crate::link::{assess_link, is_proxy_tun, LinkDiagnostics, MediaType};
 use crate::types::NetworkDiagnostics;
 use serde::{Deserialize, Serialize};
 
@@ -170,10 +170,68 @@ pub const SCORE_CAP_PUBLIC_FAULT: u8 = 25;
 pub const SCORE_CAP_DNS_FAULT: u8 = 45;
 pub const SCORE_CAP_WG_STALE: u8 = 60;
 
+/// Userspace proxy-TUN findings (Clash TUN / sing-box / mihomo, …): the one
+/// coexistence conflict with real field evidence (2026-12-14, Clash Verge
+/// `Meta Tunnel` hosting `0.0.0.0/0` while meshlet's egress manager kept
+/// re-weighting the physical NIC metrics). Two signals, strictly evidence-
+/// backed (no guessing, §7.5):
+/// 1. the proxy adapter hosts a default route — it has taken over the egress,
+///    which breaks direct-connect probes and full-tunnel pinning;
+/// 2. the proxy adapter is present alongside multiple default routes — the
+///    host may flip between the proxy and the physical uplink.
+///
+/// Pure; unit-tested.
+fn proxy_tun_findings(link: &LinkDiagnostics) -> Vec<Finding> {
+    let proxies: Vec<&String> = link
+        .tunnels
+        .iter()
+        .filter(|name| is_proxy_tun(name))
+        .collect();
+    if proxies.is_empty() {
+        return Vec::new();
+    }
+    let names = proxies
+        .iter()
+        .map(|n| n.as_str())
+        .collect::<Vec<_>>()
+        .join("、");
+    let proxy_default = link
+        .default_routes
+        .iter()
+        .any(|r| proxies.iter().any(|p| **p == r.interface));
+    let mut out = Vec::new();
+    if proxy_default {
+        out.push(Finding::new(
+            "proxy-tun-egress-takeover",
+            Severity::Warn,
+            format!("代理 TUN（{names}）已接管默认路由"),
+            "代理类 TUN 适配器持有 0.0.0.0/0 时，全部流量先经过代理再出网：meshlet 的直连探测、egress 出口选择和 full-tunnel pin 都会被代理截流，表现为「开着代理时 meshlet 直连/中继时通时断」",
+            "在代理软件里把 meshlet 的 server 地址与 hub 端点加入直连/绕过规则（clash 可配 interface-name 钉住物理网卡）；或临时关闭代理的 TUN 模式后复测 meshlet 连通性",
+        ));
+    } else if link.default_routes.len() > 1 {
+        out.push(Finding::new(
+            "proxy-tun-egress-competition",
+            Severity::Info,
+            format!("检测到代理 TUN（{names}）与多条默认路由并存"),
+            "代理适配器与物理网卡同时持有默认路由时，系统出口可能在代理与物理网卡之间漂移；meshlet 的出口探测与代理的 auto-route 各自重加权 metric，可能互相干扰",
+            "确认代理是否需要 TUN 模式；若需要，把 meshlet 出口网卡固定进代理的绕过列表，并在 [dataplane.egress] active_backup 中只列物理网卡",
+        ));
+    } else {
+        out.push(Finding::new(
+            "proxy-tun-present",
+            Severity::Info,
+            format!("检测到代理 TUN 适配器（{names}）"),
+            "代理类 TUN 与 meshlet 并存本身可以共存，但代理切换节点/开关 TUN 时会瞬时改变出口，期间 meshlet 的直连与心跳可能出现短暂抖动",
+            "无需处理；若 meshlet 连通性出现与代理操作时间相关的抖动，可参考代理软件的绕过配置把 meshlet 流量固定走物理网卡",
+        ));
+    }
+    out
+}
+
 /// The root-cause table for link-image conditions (task #85 signals turned
 /// into named findings). Pure; unit-tested.
 fn link_findings(link: &LinkDiagnostics) -> Vec<Finding> {
-    let mut out = Vec::new();
+    let mut out = proxy_tun_findings(link);
     if link.default_routes.len() > 1 {
         out.push(Finding::new(
             "multi-default-routes",
@@ -613,6 +671,93 @@ mod tests {
             Overall::Healthy,
             "info alone stays healthy"
         );
+    }
+
+    /// The 2026-12-14 field scene: Clash Verge's `Meta Tunnel` adapter hosting
+    /// the default route. Before the fix the adapter name matched no classifier
+    /// token, so it never entered the tunnels list and the conflict stayed
+    /// invisible; now it is classified virtual (hence in `tunnels`) and the
+    /// takeover produces a named warn with targeted remediation.
+    #[test]
+    fn clash_meta_tunnel_takeover_warns() {
+        let diag = NetworkDiagnostics {
+            link: Some(LinkDiagnostics {
+                tunnels: vec!["Meta Tunnel".into(), "wg-meshlet".into()],
+                default_routes: vec![route("Meta Tunnel", 0)],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let verdict = classify(&diag, None, now());
+        let hit = verdict
+            .findings
+            .iter()
+            .find(|f| f.id == "proxy-tun-egress-takeover")
+            .expect("takeover finding present");
+        assert_eq!(hit.severity, Severity::Warn);
+        assert!(hit.title.contains("Meta Tunnel"));
+        assert!(hit.remediation.contains("interface-name"));
+        assert_eq!(verdict.overall, Overall::Degraded);
+    }
+
+    /// Proxy adapter present but not hosting the default route: with multiple
+    /// default routes it is an egress-drift info; with a single physical route
+    /// it is a plain presence info — never a guessed fault.
+    #[test]
+    fn proxy_tun_without_takeover_is_informational() {
+        let competing = NetworkDiagnostics {
+            link: Some(LinkDiagnostics {
+                tunnels: vec!["sing-box-tun".into()],
+                default_routes: vec![route("WLAN 7", 35), route("Ethernet 2", 100)],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let verdict = classify(&competing, None, now());
+        assert!(verdict
+            .findings
+            .iter()
+            .any(|f| f.id == "proxy-tun-egress-competition"));
+
+        let coexisting = NetworkDiagnostics {
+            link: Some(LinkDiagnostics {
+                tunnels: vec!["sing-box-tun".into()],
+                default_routes: vec![route("WLAN 7", 35)],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let verdict = classify(&coexisting, None, now());
+        let hit = verdict
+            .findings
+            .iter()
+            .find(|f| f.id == "proxy-tun-present")
+            .expect("presence finding present");
+        assert_eq!(hit.severity, Severity::Info);
+    }
+
+    /// Ordinary overlay names (ZeroTier, wg-meshlet) and empty tunnel lists
+    /// must NOT trigger any proxy finding — the word list is the boundary.
+    #[test]
+    fn non_proxy_overlays_do_not_trigger_proxy_findings() {
+        for name in ["ZeroTier One [db64858]", "wg-meshlet", "Tailscale"] {
+            let diag = NetworkDiagnostics {
+                link: Some(LinkDiagnostics {
+                    tunnels: vec![name.into()],
+                    default_routes: vec![route(name, 0)],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let verdict = classify(&diag, None, now());
+            assert!(
+                !verdict
+                    .findings
+                    .iter()
+                    .any(|f| f.id.starts_with("proxy-tun")),
+                "{name} must not match the proxy word list"
+            );
+        }
     }
 
     /// Old snapshots without the `netcheck` key must still decode (additive
