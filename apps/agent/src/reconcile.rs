@@ -400,6 +400,33 @@ fn owners(rules: &[NatRule]) -> Vec<String> {
         .collect()
 }
 
+/// P0 offline-restart gate (architecture review 2026-12-15 §3): with the
+/// control plane unreachable, a **fresh process start** must replay the
+/// persisted last-good plan — the kernel lost the tunnel across the restart
+/// and nothing else would bring it back until the control plane returns.
+///
+/// The conditions are deliberately narrow:
+///
+/// - there must be a persisted last-good plan with no empty plan hash (an
+///   old ledger without the field replays nothing — same rule as
+///   [`AgentState::load`]'s corrupt/missing default);
+/// - the run must be **fresh** (`fresh_start`): the very first successful
+///   reconcile of this process, so an already-converged process keeps its
+///   offline rounds as a pure "do not touch the data plane" no-op and never
+///   re-applies a plan the control plane may have superseded;
+/// - the authorization must not be explicitly voided (`auth_voided`): the
+///   401/403/410 red line (NET-STAB-03) — a revoked agent must not restart
+///   from local state, restored or not.
+pub fn needs_offline_replay(
+    last_good: Option<&DevicePlan>,
+    fresh_start: bool,
+    auth_voided: bool,
+) -> bool {
+    fresh_start
+        && !auth_voided
+        && last_good.is_some_and(|plan| !plan.desired_config_hash.is_empty())
+}
+
 fn prefixes(dests: impl Iterator<Item = meshlet_domain::Ipv4Cidr>) -> Vec<String> {
     dests.map(|c| c.to_string()).collect()
 }
@@ -991,5 +1018,41 @@ mod tests {
         assert_eq!(loaded, AgentState::default());
         std::fs::remove_file(&path).ok();
         std::fs::remove_dir(&dir).ok();
+    }
+
+    #[test]
+    fn offline_replay_gate_covers_the_p0_restart_scenarios() {
+        // P0 (architecture review 2026-12-15 §3): control plane unreachable +
+        // fresh process start → replay the persisted last-good plan once.
+        let p = plan("hash-a", false);
+        assert!(
+            needs_offline_replay(Some(&p), true, false),
+            "fresh start with a persisted last-good plan must replay"
+        );
+
+        // The gate is one-shot: after the first reconcile (or the first
+        // successful fetch) the process is no longer "fresh" — a mid-outage
+        // round of an already-converged process must not re-apply.
+        assert!(
+            !needs_offline_replay(Some(&p), false, false),
+            "a converged process must not replay mid-outage"
+        );
+
+        // Red line (NET-STAB-03): an explicit 401/403/410 void withholds the
+        // restore — no restart from local state, fresh or not.
+        assert!(
+            !needs_offline_replay(Some(&p), true, true),
+            "an explicitly voided authorization must withhold the offline replay"
+        );
+
+        // No persisted plan (first install / corrupt ledger / old ledger
+        // without the field) → nothing to replay.
+        assert!(!needs_offline_replay(None, true, false));
+        let mut empty_hash = p.clone();
+        empty_hash.desired_config_hash = String::new();
+        assert!(
+            !needs_offline_replay(Some(&empty_hash), true, false),
+            "a last-good plan without a hash carries no replay identity"
+        );
     }
 }

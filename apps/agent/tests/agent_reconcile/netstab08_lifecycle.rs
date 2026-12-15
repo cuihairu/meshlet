@@ -344,3 +344,82 @@ fn netstab08_corrupt_ledgers_sweep_foreign_peer() {
         "the persisted state file must never carry the private key"
     );
 }
+
+/// P0 offline-restart (architecture review 2026-12-15 §3): a fresh process
+/// start while the control plane is unreachable must replay the persisted
+/// last-good plan — the kernel lost the tunnel across the restart and nothing
+/// else would bring it back until the control plane returns.
+///
+/// The tick still surfaces the transport error (backoff + SLO visibility are
+/// unchanged); the observable is the **kernel**: the tunnel is back after the
+/// first failed tick. The replay is one-shot — a second offline round of the
+/// same process must leave the ledger byte-identical (a converged process
+/// never re-applies mid-outage).
+#[test]
+fn netstab08_offline_restart_replays_last_good_once() {
+    let Some(topo) = Topology::setup("8d") else {
+        return; // SKIP printed
+    };
+    let keys: BTreeSet<String> = BTreeSet::new();
+    let good = good_plan();
+    let server_url = spawn_lifecycle_server(serde_json::to_string(&good).unwrap());
+    let state_dir = temp_state_dir("ns08-offline");
+
+    // Boot 1: a healthy control plane establishes the tunnel and persists
+    // the last-good plan.
+    let mut first = agent_with_url(&topo.a, &state_dir, &server_url);
+    first.tick().expect("first boot applies the plan");
+    assert!(
+        readback_backend(&topo.a.netns)
+            .device_plan_matches_sync(&good, &keys)
+            .expect("readback after the first boot"),
+        "kernel does not match the plan after the first boot"
+    );
+
+    // The restart shape: the tunnel vanished across the restart (host reboot
+    // analog) AND the control plane is unreachable (dead loopback port —
+    // connection refused = Transport classification).
+    drop(first);
+    require_ok(
+        &netns_exec(&topo.a.netns, &["ip", "link", "del", "wg0"]),
+        "remove tunnel across the restart",
+    );
+
+    let mut second = agent_with_url(&topo.a, &state_dir, "http://127.0.0.1:1");
+    let error = second
+        .tick()
+        .expect_err("the dead control plane must still surface as an error");
+    assert!(
+        error.starts_with("transport failure: "),
+        "unexpected fetch classification: {error}"
+    );
+    assert!(
+        readback_backend(&topo.a.netns)
+            .device_plan_matches_sync(&good, &keys)
+            .expect("readback after the offline replay"),
+        "P0 regression: the offline restart did not replay the last-good plan"
+    );
+
+    // One-shot gate: the next offline round must not replay — the ledger is
+    // rewritten on every apply (applied_at), so byte equality proves no
+    // second replay happened.
+    let ledger_before = std::fs::read(state_path(&state_dir)).expect("ledger present");
+    let error = second
+        .tick()
+        .expect_err("still offline on the second round");
+    assert!(
+        error.starts_with("transport failure: "),
+        "unexpected fetch classification: {error}"
+    );
+    let ledger_after = std::fs::read(state_path(&state_dir)).expect("ledger still present");
+    assert_eq!(
+        ledger_before, ledger_after,
+        "a converged process re-applied mid-outage: the one-shot gate did not hold"
+    );
+    assert!(
+        readback_backend(&topo.a.netns)
+            .device_plan_matches_sync(&good, &keys)
+            .expect("readback after the second offline round"),
+        "kernel drifted on the second offline round"
+    );
+}

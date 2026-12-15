@@ -35,7 +35,7 @@ use meshlet_network::{DevicePlan, RouteConfig, TunnelConfig};
 
 use meshlet_agent::Agent;
 
-use crate::common::{temp_state_dir, Node, Topology};
+use crate::common::{netns_exec, require_ok, temp_state_dir, Node, Topology};
 
 // ---------------------------------------------------------------- control-plane mock
 
@@ -184,7 +184,8 @@ fn netstab03_voided_authorization_withholds_last_good_restore() {
     // last-good plan and says so.
     let (server_url, mode) =
         spawn_trust_server(Mode::Healthy(serde_json::to_string(&good).unwrap()));
-    let mut agent = agent_with_url(&topo.a, &temp_state_dir("ns03-trust"), &server_url);
+    let state_dir = temp_state_dir("ns03-trust");
+    let mut agent = agent_with_url(&topo.a, &state_dir, &server_url);
     agent.reconcile(&good).expect("good plan applies");
     assert!(
         readback

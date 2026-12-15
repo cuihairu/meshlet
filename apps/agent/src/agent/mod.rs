@@ -45,7 +45,7 @@ use std::time::Instant;
 use meshlet_config::{AgentConfig, DataplaneConfig, TunnelBackend};
 use meshlet_domain::Ipv4Cidr;
 use meshlet_network::probe::RecoveryGate;
-use meshlet_network::{NetworkBackend, SystemBackend};
+use meshlet_network::{DevicePlan, NetworkBackend, SystemBackend};
 
 #[cfg(target_os = "linux")]
 use crate::dbus::DesktopClient;
@@ -239,6 +239,14 @@ pub struct Agent {
     /// a healthy contact; while set, the last-good restore — a restart from
     /// local state — is withheld.
     auth_voided: bool,
+    /// P0 offline-restart (architecture review 2026-12-15 §3): this process
+    /// has not yet evaluated a control-plane answer. While true, a
+    /// control-plane fetch failure replays the persisted last-good plan once
+    /// (see [`crate::reconcile::needs_offline_replay`]) so a restart during a
+    /// control-plane outage does not leave the tunnel down until the control
+    /// plane returns. The gate closes on any successful fetch / pending-404
+    /// contact, or when a persisted plan is evaluated on a failed fetch.
+    fresh_start: bool,
     /// NET-DIAG-4: last time the offline auto-netcheck ran (a control-plane
     /// break triggered the full probe pipeline); throttled by
     /// [`crate::agent::heartbeat::OFFLINE_NETCHECK_MIN_INTERVAL`].
@@ -577,6 +585,7 @@ impl Agent {
             endpoint_ledger,
             autonomy: std::cell::RefCell::new(meshlet_domain::AutonomyLedger::new()),
             auth_voided: false,
+            fresh_start: true,
             last_offline_netcheck: std::cell::Cell::new(None),
             last_net_wake: None,
             task_runtime: crate::tasks::TaskRuntime::start(
@@ -771,11 +780,88 @@ impl Agent {
         chrono::Utc::now().to_rfc3339()
     }
 
+    /// P0 offline-restart replay (architecture review 2026-12-15 §3): apply
+    /// the persisted last-good plan against the kernel while the control plane
+    /// is unreachable. On a fresh process start `reconcile`'s drift detection
+    /// does the right thing in both directions — a tunnel lost across the
+    /// restart replays, an intact one is an `UpToDate` no-op. The
+    /// plan-derived local side effects (publish listeners, SSH sync, tray,
+    /// staged update) follow the plan; the control-plane side (heartbeat,
+    /// receipts, tasks) is skipped — it is exactly what is unreachable.
+    fn replay_last_good_offline(
+        &mut self,
+        last_good: &DevicePlan,
+        fetch_error: &server::PlanFetchError,
+    ) -> Result<(), String> {
+        tracing::warn!(
+            error = %fetch_error,
+            revision = last_good.desired_revision,
+            hash = %last_good.desired_config_hash,
+            "control plane unreachable on a fresh start: replaying the persisted last-good plan"
+        );
+        let decision = self.reconcile(last_good).map_err(|error| {
+            format!("offline last-good replay failed ({error}); control plane: {fetch_error}")
+        })?;
+        // Same SLO accounting as the normal tick path: an actual apply counts,
+        // a no-op (kernel already matches) does not.
+        if decision.needs_apply {
+            self.slo.note_apply(true);
+        }
+        self.apply_publish(last_good.publish.as_ref());
+        self.report_publish_health();
+        self.apply_ssh_sync(last_good);
+        self.publish_tray(
+            TrayState::derive(decision.reason, false, self.last_handshake().is_some()),
+            Some(last_good.tunnel.address),
+        );
+        self.maybe_self_update();
+        Ok(())
+    }
+
+    /// P0 offline-restart: decide whether this fetch failure should replay
+    /// the persisted last-good plan. Pure gating lives in
+    /// [`crate::reconcile::needs_offline_replay`]; this wrapper only loads the
+    /// ledger. The `fresh_start` gate is consumed by the caller when a replay
+    /// is **attempted and succeeds** (or when any control-plane contact
+    /// succeeds) — a failed replay stays armed so the next backoff tick
+    /// retries it; with no persisted plan there is nothing to act on and the
+    /// gate stays armed (a last-good can only appear through a reconcile,
+    /// which follows a successful fetch that closes it anyway).
+    fn take_last_good_for_offline_replay(
+        &mut self,
+        fetch_error: &server::PlanFetchError,
+    ) -> Option<DevicePlan> {
+        // Cheap short-circuit: a converged process or a voided authorization
+        // never even loads the ledger on a failed fetch.
+        if !self.fresh_start || self.auth_voided {
+            return None;
+        }
+        let ledger = crate::reconcile::AgentState::load(&self.state_path);
+        let last_good = ledger.ok()?.last_good_plan?;
+        if !crate::reconcile::needs_offline_replay(
+            Some(&last_good),
+            self.fresh_start,
+            self.auth_voided,
+        ) {
+            return None;
+        }
+        tracing::warn!(
+            error = %fetch_error,
+            revision = last_good.desired_revision,
+            hash = %last_good.desired_config_hash,
+            "control plane unreachable before the first reconcile: replaying last-good"
+        );
+        Some(last_good)
+    }
+
     pub fn tick(&mut self) -> Result<(), String> {
         self.flush_pending_receipts();
         let plan = match server::fetch_plan_classified(&self.server_url, &self.token) {
             Ok(plan) => {
                 self.slo.note_plan_fetch(true);
+                // The control plane answered: the fresh-start gate closes —
+                // from now on offline rounds keep local state untouched.
+                self.fresh_start = false;
                 // NET-STAB-03: a healthy contact lifts an explicit void and
                 // closes any open offline window (the ledger measures it).
                 self.auth_voided = false;
@@ -793,6 +879,9 @@ impl Agent {
                 // The server answered: the control plane is reachable, the plan is
                 // just not ready yet — the SLO timing must not misclassify it.
                 self.slo.note_plan_fetch(true);
+                // Reachable control plane: close the fresh-start gate (this
+                // device has no established tunnel to replay anyway).
+                self.fresh_start = false;
                 // NET-STAB-03: an ambiguous 404 is no verdict — the ledger
                 // records it as the open offline window it is.
                 self.note_control_plane_contact(&e);
@@ -812,6 +901,26 @@ impl Agent {
             Err(e) => {
                 self.slo.note_plan_fetch(false);
                 self.note_control_plane_contact(&e);
+                // P0 offline-restart (architecture review 2026-12-15 §3):
+                // the control plane is unreachable and this process has not
+                // reconciled once yet — the kernel may have lost the tunnel
+                // across the restart, and nothing else would bring it back
+                // until the control plane returns. Replay the persisted
+                // last-good plan under the same red lines as the restore
+                // path (no replay under an explicit 401/403/410 void). A
+                // replay failure is logged, never replacing the fetch error:
+                // the loop keeps its backoff and SLO visibility either way.
+                if let Some(plan) = self.take_last_good_for_offline_replay(&e) {
+                    match self.replay_last_good_offline(&plan, &e) {
+                        Ok(()) => self.fresh_start = false,
+                        Err(replay_error) => {
+                            // Stay armed: the next backoff tick retries the
+                            // replay until it lands or the control plane
+                            // answers (which closes the gate on its own).
+                            tracing::error!(error = %replay_error, "offline last-good replay failed");
+                        }
+                    }
+                }
                 // NET-DIAG-4: the hub is unreachable at the transport layer —
                 // find out which network layer actually broke (local link /
                 // upstream egress / resolver) and record the verdict in the
