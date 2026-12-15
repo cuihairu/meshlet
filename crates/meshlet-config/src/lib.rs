@@ -32,6 +32,12 @@ pub enum ConfigError {
     InvalidOverlayCidr(String),
     #[error("invalid server url {0:?} (expected http(s)://host)")]
     InvalidServerUrl(String),
+    #[error(
+        "insecure server url {0:?}: cleartext http:// to a non-loopback host exposes the \
+         control plane (bearer token, plans, heartbeats) to the network; deploy HTTPS or set \
+         allow_insecure_http = true to acknowledge the risk"
+    )]
+    InsecureServerUrl(String),
     #[error("invalid tunnel_mtu {0} (1280..=65535 required: below 1280 breaks IPv6-in-tunnel and common TLS paths, §7.5)")]
     InvalidTunnelMtu(u32),
     #[error("invalid dataplane config: {0}")]

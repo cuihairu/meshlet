@@ -98,6 +98,9 @@ struct RawProbeConfig {
 #[serde(default, deny_unknown_fields)]
 struct RawAgentConfig {
     server_url: Option<String>,
+    /// Explicit opt-in for a cleartext `http://` server_url pointing at a non-loopback
+    /// host (P0 control-plane exposure). Default false = config load refuses it.
+    allow_insecure_http: Option<bool>,
     state_dir: Option<String>,
     device_token: Option<String>,
     /// Bootstrap code (the entry credential for ZeroTier-style bootstrap registration): when `device_token` is absent, use it against
@@ -587,6 +590,45 @@ impl DataplaneConfig {
     }
 }
 
+/// P0 guard: is `url` a cleartext `http://` request to a non-loopback host?
+///
+/// Loopback (literal `127.0.0.0/8` / `::1` / `localhost`) stays allowed without an
+/// opt-in so test rigs and local dev keep working; anything else — literal LAN/public
+/// IPs and hostnames alike — must be HTTPS or carry `allow_insecure_http = true`.
+fn is_cleartext_non_loopback(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .split('@')
+        .next_back()
+        .unwrap_or("");
+    let host = authority
+        .rsplit_once(':')
+        .map(|(h, port)| {
+            if port.chars().all(|c| c.is_ascii_digit()) {
+                h
+            } else {
+                authority
+            }
+        })
+        .unwrap_or(authority);
+    let host = host.trim_matches(|c| c == '[' || c == ']');
+    let is_loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false)
+        || host
+            .parse::<std::net::Ipv6Addr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false);
+    !is_loopback
+}
+
 impl Default for AgentConfig {
     fn default() -> Self {
         Self {
@@ -612,6 +654,14 @@ impl AgentConfig {
         let server_url = raw.server_url.unwrap_or(default.server_url);
         if !(server_url.starts_with("http://") || server_url.starts_with("https://")) {
             return Err(ConfigError::InvalidServerUrl(server_url));
+        }
+        // P0 control-plane exposure: cleartext http:// to anything but loopback puts the
+        // bearer token, desired plans and heartbeats on the wire unencrypted. Refuse unless
+        // the operator explicitly acknowledges with allow_insecure_http = true (e.g. a
+        // lab hub behind a private LAN, or a loopback-only test rig using a hostname).
+        let allow_insecure_http = raw.allow_insecure_http.unwrap_or(false);
+        if !allow_insecure_http && is_cleartext_non_loopback(&server_url) {
+            return Err(ConfigError::InsecureServerUrl(server_url));
         }
         let dataplane = raw.dataplane;
         let tray = match raw.tray {

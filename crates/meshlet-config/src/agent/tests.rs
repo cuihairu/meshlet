@@ -17,6 +17,46 @@ fn agent_config_validates_url_scheme() {
 }
 
 #[test]
+fn cleartext_http_to_non_loopback_is_refused_without_opt_in() {
+    // P0: bearer token / plans / heartbeats must not go out in the clear.
+    let err = AgentConfig::from_toml("server_url = \"http://106.14.216.177:8080\"").unwrap_err();
+    assert!(matches!(err, ConfigError::InsecureServerUrl(_)), "{err:?}");
+
+    let err = AgentConfig::from_toml("server_url = \"http://vps.example.com\"").unwrap_err();
+    assert!(matches!(err, ConfigError::InsecureServerUrl(_)), "{err:?}");
+
+    // Explicit operator acknowledgement loads.
+    let c = AgentConfig::from_toml(
+        "server_url = \"http://106.14.216.177:8080\"\nallow_insecure_http = true",
+    )
+    .unwrap();
+    assert_eq!(c.server_url, "http://106.14.216.177:8080");
+
+    // https is unaffected by the flag either way.
+    let c = AgentConfig::from_toml("server_url = \"https://vps.example.com\"").unwrap();
+    assert_eq!(c.server_url, "https://vps.example.com");
+}
+
+#[test]
+fn cleartext_loopback_stays_allowed() {
+    // Local dev / test rigs keep working without the opt-in.
+    for url in [
+        "http://127.0.0.1",
+        "http://127.0.0.1:8080",
+        "http://localhost:8080",
+        "http://[::1]:8080",
+    ] {
+        let c = AgentConfig::from_toml(&format!("server_url = \"{url}\""))
+            .unwrap_or_else(|e| panic!("{url} should load: {e}"));
+        assert_eq!(c.server_url, url);
+    }
+
+    // ...but a private-LAN literal is still non-loopback (10.x is not exempt).
+    let err = AgentConfig::from_toml("server_url = \"http://192.168.1.10:8080\"").unwrap_err();
+    assert!(matches!(err, ConfigError::InsecureServerUrl(_)), "{err:?}");
+}
+
+#[test]
 fn agent_tray_integrations_default_off_and_parse_independently() {
     assert!(!AgentConfig::default().tray.notifications);
     assert!(!AgentConfig::default().tray.status_notifier_item);
