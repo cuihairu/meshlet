@@ -95,38 +95,63 @@ unsafe extern "system" fn control_handler(control: u32) {
     }
 }
 
-/// Parse the config path out of the service arguments.
+/// Scan a decoded argument vector for the config path: the entry after
+/// `--service`, or a bare `*.toml` argument. The service-name entry SCM puts
+/// in `argv[0]` is skipped.
+fn config_path_from_strs(args: &[String]) -> Option<String> {
+    let mut after_marker = false;
+    for value in args {
+        if value == "--service" {
+            after_marker = true;
+            continue;
+        }
+        if value.eq_ignore_ascii_case(SERVICE_NAME) {
+            continue; // SCM argv[0] is the service name
+        }
+        if after_marker || value.ends_with(".toml") {
+            return Some(value.clone());
+        }
+    }
+    None
+}
+
+/// Parse the config path out of the ServiceMain argument vector.
 ///
 /// SCM passes `argv[0] = service name` and the remaining entries come from the
-/// `binPath=` command line. `install-agent-service.ps1` writes
-/// `meshlet-agent.exe --service "<config>"`, so the config is the entry after
-/// `--service`. Also accepts a bare path for robustness.
+/// `StartService` call (normally none). The `binPath=` tail —
+/// `meshlet-agent.exe --service "<config>"`, written by
+/// `install-agent-service.ps1` — is NOT forwarded here; use
+/// [`config_path_from_command_line`] for that.
 fn config_path_from_args(argc: u32, argv: *mut *mut u16) -> Option<String> {
     if argv.is_null() || argc == 0 {
         return None;
     }
     // SAFETY: SCM guarantees `argc` wide, NUL-terminated string pointers.
     let args = unsafe { std::slice::from_raw_parts(argv, argc as usize) };
-    let mut after_marker = false;
+    let mut owned = Vec::with_capacity(args.len());
     for &raw in args {
         if raw.is_null() {
             continue;
         }
         // SAFETY: SCM-owned NUL-terminated wide string, valid during ServiceMain.
         let os = unsafe { OsString::from_wide(std::slice::from_raw_parts(raw, wide_len(raw))) };
-        let value = os.to_string_lossy().into_owned();
-        if value == "--service" {
-            after_marker = true;
-            continue;
-        }
-        if value.eq_ignore_ascii_case(SERVICE_NAME) {
-            continue; // argv[0] is the service name
-        }
-        if after_marker || value.ends_with(".toml") {
-            return Some(value);
-        }
+        owned.push(os.to_string_lossy().into_owned());
     }
-    None
+    config_path_from_strs(&owned)
+}
+
+/// Parse the config path out of the *process* command line — the one place the
+/// `binPath=` tail survives. SCM never forwards those arguments to
+/// `service_main`; without this fallback a `--service` host silently starts on
+/// `AgentConfig::default()` (dataplane off, `state_dir = /var/lib/meshlet`)
+/// and, because the status-only path documents "no instance lock", coexists
+/// with the real agent as a second `meshlet-agent.exe` for the whole boot
+/// (field defect 2026-12-14, both processes alive at boot with only one lock).
+fn config_path_from_command_line() -> Option<String> {
+    let owned: Vec<String> = std::env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    config_path_from_strs(&owned)
 }
 
 unsafe fn wide_len(ptr: *const u16) -> usize {
@@ -149,7 +174,10 @@ unsafe extern "system" fn service_main(argc: u32, argv: *mut *mut u16) {
     STATUS_HANDLE.store(handle as usize, Ordering::SeqCst);
     set_status(SERVICE_START_PENDING, 1, 3000, NO_ERROR);
 
-    let config_path = config_path_from_args(argc, argv);
+    // SCM never forwards the `binPath=` tail to ServiceMain, so the argv scan
+    // is only a courtesy for a StartService-supplied override; the supported
+    // and documented path is the process command line.
+    let config_path = config_path_from_args(argc, argv).or_else(config_path_from_command_line);
     let flag = shutdown_flag();
     let result = crate::runner::run(config_path, Some(flag), || {
         set_status(SERVICE_RUNNING, 0, 0, NO_ERROR);
@@ -244,5 +272,48 @@ mod tests {
     #[test]
     fn no_arguments_yields_none() {
         assert_eq!(config_path_from_args(0, std::ptr::null_mut()), None);
+    }
+
+    #[test]
+    fn parses_bin_path_command_line_tail() {
+        // The real `meshlet-agent.exe --service <cfg>` process command line as
+        // seen via GetCommandLineW: argv[0] is the exe path, not the service
+        // name — the exe path must not be mistaken for a bare toml argument.
+        let args = vec![
+            r"C:\Users\admin\AppData\Local\meshlet\meshlet-agent.exe".to_string(),
+            "--service".to_string(),
+            r"C:\Users\admin\AppData\Local\meshlet\agent.toml".to_string(),
+        ];
+        assert_eq!(
+            config_path_from_strs(&args).as_deref(),
+            Some(r"C:\Users\admin\AppData\Local\meshlet\agent.toml")
+        );
+    }
+
+    #[test]
+    fn exe_path_is_never_taken_for_a_config() {
+        // Regression: no marker and no *.toml entry must yield None so the
+        // service host does not "parse" its own exe path as a config file.
+        let args = vec![r"C:\Users\admin\AppData\Local\meshlet\meshlet-agent.exe".to_string()];
+        assert_eq!(config_path_from_strs(&args), None);
+        let args = vec![
+            r"C:\Program Files\Meshlet\meshlet-agent.exe".to_string(),
+            "MeshletAgent".to_string(),
+            "--service".to_string(),
+        ];
+        assert_eq!(config_path_from_strs(&args), None);
+    }
+
+    #[test]
+    fn service_name_entry_is_skipped_in_str_scan() {
+        let args = vec![
+            "MeshletAgent".to_string(),
+            "--service".to_string(),
+            r"C:\cfg\agent.toml".to_string(),
+        ];
+        assert_eq!(
+            config_path_from_strs(&args).as_deref(),
+            Some(r"C:\cfg\agent.toml")
+        );
     }
 }
