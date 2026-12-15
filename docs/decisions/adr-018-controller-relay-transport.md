@@ -1,0 +1,111 @@
+# ADR-018: Controller / Relay / Connector / Transport Domain Boundaries
+
+Status: Proposed 2026-12-15 (source: docs/analysis/architecture-review-2026-12-15.md §6.1–6.3)
+
+## Context
+
+The word "hub" currently conflates four separable concerns: control-plane
+orchestration, overlay traffic forwarding, the set of addresses a relay listens
+on, and the protocol those addresses speak. This blocks multi-account operation
+(ADR-016), multi-relay load/failover, and multi-protocol fallback — each needs a
+distinct object with its own lifecycle. The review concluded the architecture
+direction is sound but the domain vocabulary must be split before further code
+lands; this ADR records the split, the transport-fallback design, and the
+consequences for ADR-001/002/009.
+
+## Decision
+
+### Domain vocabulary
+
+| Name | Definition | Explicitly not responsible for |
+|---|---|---|
+| Account | A loginable principal holding/managing Networks via Membership | representing devices |
+| Network | Independent address space / members / routing / policy / revision boundary | binding to one VPS |
+| Controller | Accounts, admission, IPAM, policy, revisions, receipts, audit, topology | **forwarding traffic; NET_ADMIN on the host** |
+| Device / Agent | Endpoint host + local execution proxy | account management |
+| Relay | An overlay forwarding node inside a network, with its own identity and run state | accounts / fleet-wide policy |
+| Connector | One relay's set of ingress addresses (protocol + IP + port) | being the relay's identity |
+| Transport | The protocol carrying a Connector (WG-UDP / QUIC / WSS / TLS-443) | deciding VIP or routes |
+| Path | The actually-selected peer + Connector + Transport + quality state | being persistent configuration |
+| Gateway / ExitNode | Subnet publication / `0.0.0.0/0` exit | being automatically a relay |
+
+One VPS may run Controller + Relay + ExitNode together, but code and API treat
+them as three objects. Evolution mapping for existing code:
+`hub_endpoint → relay_connectors`, `HubPlan → RelayPlan`,
+`hub_deployments → relay_deployments`. **The Controller stops operating the
+local kernel; a separate relay-agent owns relay data-plane execution**
+(plan pull / apply / read-back / receipt), reusing the agent's existing
+desired/applied discipline.
+
+### Multi-protocol fallback below WireGuard
+
+```
+virtual IP / routes / ACL / revisions
+        ↓
+WireGuard security layer          (identity, crypto — unchanged)
+        ↓
+Transport adapter layer
+        WG-UDP (preferred) → QUIC (UDP-path enhancement) → WSS / TLS-443 (last resort)
+```
+
+- Local adapter shape: `kernel WG → local UDP adapter → WSS/TLS/QUIC → peer
+  adapter → peer WG`. The WG handshake and keys never change; only the carrier
+  under it changes.
+- A protocol switch changes only the **Path**; device identity and VIP stay
+  fixed.
+- TCP-based carriers must be marked so TCP-over-TCP is not misjudged as the
+  healthy path.
+- First closed loop (implementation order): WG-UDP → UDP blocked/sustained
+  degradation → WSS/TLS-443 → UDP recovery confirmed across consecutive probes
+  → switch back.
+
+### Multi-relay: three capabilities kept separate
+
+1. **Load sharing** (first) — distribute devices across relays of a network.
+2. **Failover** (sticky home relay) — each device gets a sticky home relay; the
+   VIP does not move with the relay; a backup relay completes a handshake before
+   taking over; the original does not preempt after recovery; P2P direct paths
+   stay preferred (existing direct-first behavior from ADR-002 lineage).
+3. **Multi-path aggregation** — explicitly out of scope.
+
+Cross-relay reachability requires a **backbone** full-mesh plan computed by the
+Controller (no OSPF / no distributed routing protocol — EasyTier comparison §4
+"抄方法不抄栈"). Relay process identity is separate from each network's WG
+identity.
+
+### ADRs being revisited by this decision
+
+- **ADR-001 (WireGuard transport)** — reaffirmed: WG remains the security
+  layer; this ADR adds carriers *under* it, not alternatives to it.
+- **ADR-002 (VPS hub relay)** — extended: "hub" becomes Controller+Relay
+  objects; single-hub deployments keep working as the one-relay case.
+- **ADR-009 (config revisions/rollback)** — extended: revisions now span
+  relay/connector/transport objects; the desired-config hash must include the
+  transport choice so a Path fallback is a recorded, rollback-able revision.
+
+## Consequences
+
+- The API surface grows three new object families (Relay, Connector, Transport);
+  migration renames are mechanical but touch plan serialization — needs a
+  hash-version bump like `meshlet-desired-v5` did for ADR-015.
+- Controller losing kernel access removes a class of host coupling but requires
+  the relay-agent to exist before any migration — single-binary deployments
+  initially run both roles in one process, split later (same pattern as
+  server/agent today).
+- Sticky-home failover is deliberately conservative (backup pre-handshake, no
+  preempt) — failover is slower than hot-swap but never flaps.
+- Transport fallback adds probe traffic and a path-quality state machine; it
+  must not feed the *routing* layer — only Path selection — to keep the
+  "no distributed routing" line from ADR-001/002 intact.
+- Prerequisite from review §7.4: MeshState write paths converge to
+  network-scoped mutations before multi-network Accounts (ADR-016) and relay
+  pools are meaningful.
+
+## Revisit
+
+If QUIC proves redundant once WSS/TLS-443 works (both TCP/UDP-covered), drop it
+from the adapter list rather than carrying a half-tested transport. If backbone
+meshing between relays shows hub-like trust concentration, revisit relay-to-relay
+authorization (per-link keys) before adding more relays. If a deployment needs
+relays that also act as Controllers, allow co-location but keep the objects
+separate in API and storage — never merge the tables back.
