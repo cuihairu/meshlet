@@ -25,6 +25,16 @@ use serde::{Deserialize, Serialize};
 pub struct AgentState {
     /// Applied `desired_config_hash` (same source as revision bookkeeping).
     pub desired_config_hash: String,
+    /// Applied **kernel sub-plan** hash ([`kernel_replay_hash`]): the identity
+    /// of the kernel-facing slice (tunnel/routes/NAT) of the plan that was
+    /// actually pushed. It changes only when the kernel must replay; the
+    /// publish/SSH side segments are converged every round by their own
+    /// consumers, so an alias/heartbeat-only revision must not force a tunnel
+    /// rebuild. Older ledgers lack the field (empty = judge only against the
+    /// full hash, i.e. the pre-split behaviour; naturally filled after one
+    /// replay), same convention as `local_public_key`.
+    #[serde(default)]
+    pub kernel_hash: String,
     /// Applied tunnel address (`a.b.c.d`): direct evidence whether the
     /// tunnel is still the same one.
     #[serde(default)]
@@ -69,6 +79,7 @@ impl AgentState {
     pub fn from_plan(plan: &DevicePlan) -> Self {
         Self {
             desired_config_hash: plan.desired_config_hash.clone(),
+            kernel_hash: kernel_replay_hash(plan),
             tunnel_address: plan.tunnel.address.to_string(),
             routes: prefixes(plan.routes.iter().map(|r| r.destination)),
             nat_rules: rule_signatures(&plan.nat_rules),
@@ -112,9 +123,11 @@ pub struct Decision {
 /// Replay reason: any one of these forces a replay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
-    /// No change needed (replay only on change, §10.1).
+    /// UpToDate (no change needed, §10.1).
     UpToDate,
-    /// Desired config hash changed: the server has a new revision.
+    /// The plan's **kernel sub-plan** changed (see [`kernel_replay_hash`]):
+    /// tunnel/routes/NAT inputs differ from what the ledger applied, so the
+    /// server has a new revision for this device.
     DesiredConfigChanged,
     /// No local ledger (first install / state file lost).
     NoLocalLedger,
@@ -145,17 +158,50 @@ impl Reason {
 /// direct state converges via the manager itself; the plan is never replayed
 /// repeatedly just because "the direct peer isn't added yet").
 ///
-/// Order of judgment: desired hash first (a real change gets reported as one),
-/// then the ledger, then kernel drift.
+/// Order of judgment: kernel sub-plan identity first (a real change gets
+/// reported as one), then the ledger's full plan identity (a revision that
+/// touches only the publish/SSH side segments), then kernel drift.
+///
+/// ## Why the kernel decision uses a sub-plan hash (architecture review
+/// 2026-12-15 §3, P1 "数据面/发布/SSH 捆同一 plan/hash")
+///
+/// `state.desired_config_hash` is the hash of the **whole** plan — it is the
+/// plan identity the server receipts, the convergence view and the revision
+/// bookkeeping all speak, and it must stay that way. But its inputs include
+/// segments the kernel never sees: the SSH alias distribution (whose peer
+/// addresses are re-derived from **dynamic heartbeats**, so a laptop moving
+/// between LANs rewrites it on every reconcile) and the service-publish
+/// catalog. Judging the kernel replay on that hash made "SSH-only" and
+/// "publish-only" revisions rebuild tunnels network-wide.
+///
+/// So the kernel gate compares [`kernel_replay_hash`] — the identity of the
+/// kernel-facing slice — while the full hash stays the plan's global
+/// identity:
+///
+/// - tunnel slice changes (MTU, AllowedIPs, full-tunnel switch, hub key,
+///   listen port) → sub-plan changes → replay;
+/// - SSH-only or publish-only changes → full hash changes, sub-plan does not
+///   → no replay. The side segments are still converged **every round** by
+///   their own consumers (`apply_ssh_sync`, `apply_publish` run outside
+///   `needs_apply`), so nothing is skipped — only the needless tunnel rebuild
+///   is;
+/// - an older ledger without the sub-plan field (`kernel_hash` empty) keeps
+///   judging on the full hash — the pre-split behaviour — and the next
+///   replay backfills the field (same convention as `local_public_key`).
 pub fn needs_apply(
     state: &AgentState,
     snapshot: &NetworkSnapshot,
     plan: &DevicePlan,
     extra_peer_keys: &BTreeSet<String>,
 ) -> Decision {
+    let desired_changed = if state.kernel_hash.is_empty() {
+        state.desired_config_hash != plan.desired_config_hash
+    } else {
+        state.kernel_hash != kernel_replay_hash(plan)
+    };
     let reason = if state.desired_config_hash.is_empty() {
         Reason::NoLocalLedger
-    } else if state.desired_config_hash != plan.desired_config_hash {
+    } else if desired_changed {
         Reason::DesiredConfigChanged
     } else if drifted(state, snapshot, plan, extra_peer_keys) {
         Reason::KernelDrift
@@ -400,6 +446,78 @@ fn owners(rules: &[NatRule]) -> Vec<String> {
         .collect()
 }
 
+/// **Kernel sub-plan identity**: SHA-256 over the kernel-facing slice of a
+/// plan (tunnel/routes/NAT + the diagnostic hub address), serialised exactly
+/// like the wire plan with the bookkeeping and side segments blanked.
+///
+/// This is the identity the kernel replay gate compares (see [`needs_apply`]):
+/// it changes when — and only when — the kernel must replay, so SSH-only
+/// revisions (peer addresses re-derived from dynamic heartbeats) and
+/// publish-only revisions (R-06 catalog edits) stop rebuilding tunnels
+/// network-wide while [`AgentState::desired_config_hash`] keeps the whole
+/// plan's global identity for receipts and convergence.
+///
+/// Blanked on purpose:
+/// - `desired_config_hash` — the global identity, itself derived from this
+///   slice plus the side segments (comparing it here would reintroduce the
+///   coupling this split removes);
+/// - `desired_revision` — revision bookkeeping. A revision bump whose kernel
+///   state is identical (publish/SSH edits record a revision too) must not
+///   replay; the number still travels in the full hash and the receipts;
+/// - `publish` / `ssh_config` — side segments consumed every round by
+///   `apply_publish` / `apply_ssh_sync`, outside `needs_apply`.
+///
+/// Normalised on purpose — the agent rewrites the received plan before the
+/// kernel push, and the same identity is later recomputed over the persisted
+/// last-good plan (the offline replay path), so both bases must hash alike:
+/// - `tunnel.peers[].endpoint`: filled locally from `[dataplane]
+///   hub_endpoint` (the server never sends one for a client plan);
+/// - `tunnel.listen_port`: pinned locally by the direct-connect port
+///   resolution (the server sends `None`);
+/// - keepalive: the applier floors it at
+///   [`meshlet_network::HUB_KEEPALIVE_SECS`], so hash it floored — a plan
+///   value below the floor cannot change the kernel;
+/// - `tunnel.name`, `routes[].interface`, `nat_rules[].incoming_interface`,
+///   `tunnel.private_key`: rewritten to the agent's own config/key before the
+///   push (the server cannot know the agent's local interface). The interface
+///   is still verified by the kernel readback / drift verdict, so excluding it
+///   here costs nothing and keeps the identity comparable across both bases.
+///
+/// Deterministic by construction: `DevicePlan` is field-ordered (serde field
+/// order) and every input segment is canonically sorted at the plan layer
+/// (routes/NAT by canonical key, SSH hosts by name). SHA-256 lives in the
+/// server's `meshlet-netdriver` dependency next to the full plan hash, so the
+/// one definition of "which fields the kernel sees" serves both sides.
+pub fn kernel_replay_hash(plan: &DevicePlan) -> String {
+    use sha2::{Digest, Sha256};
+    let mut kernel_plan = plan.clone();
+    kernel_plan.desired_revision = 0;
+    kernel_plan.publish = None;
+    kernel_plan.ssh_config = None;
+    kernel_plan.desired_config_hash = String::new();
+    kernel_plan.tunnel.name = String::new();
+    kernel_plan.tunnel.listen_port = None;
+    kernel_plan.tunnel.private_key = None;
+    for peer in &mut kernel_plan.tunnel.peers {
+        peer.endpoint = None;
+        peer.persistent_keepalive_secs = Some(
+            peer.persistent_keepalive_secs
+                .unwrap_or(0)
+                .max(meshlet_network::HUB_KEEPALIVE_SECS),
+        );
+    }
+    for route in &mut kernel_plan.routes {
+        route.interface = String::new();
+    }
+    for rule in &mut kernel_plan.nat_rules {
+        rule.incoming_interface = None;
+    }
+    format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&kernel_plan).expect("DevicePlan serialises"))
+    )
+}
+
 /// P0 offline-restart gate (architecture review 2026-12-15 §3): with the
 /// control plane unreachable, a **fresh process start** must replay the
 /// persisted last-good plan — the kernel lost the tunnel across the restart
@@ -560,10 +678,117 @@ mod tests {
     #[test]
     fn new_server_revision_triggers_apply() {
         let old = plan("hash-a", false);
-        let new = plan("hash-b", false);
+        let mut new = plan("hash-b", false);
+        // The revision must change the kernel slice; a revision that only
+        // touches the publish/SSH side segments is pinned separately below.
+        new.routes.push(RouteConfig {
+            destination: "192.168.10.0/24".parse().unwrap(),
+            interface: "wg0".into(),
+            gateway: None,
+        });
         let d = apply(&state_of(&old), &healthy(&new), &new);
         assert!(d.needs_apply);
         assert_eq!(d.reason, Reason::DesiredConfigChanged);
+    }
+
+    /// P1 (architecture review 2026-12-15 §3): the kernel replay gate judges
+    /// the **kernel sub-plan**, not the whole plan hash — an SSH-only or
+    /// publish-only revision must not rebuild the tunnel (its consumers run
+    /// every round anyway), while any kernel-slice edit still replays.
+    #[test]
+    fn side_segment_revisions_do_not_replay_the_kernel() {
+        let base = plan("hash-a", true);
+        let state = state_of(&base);
+
+        // Server issued a new revision whose only delta is the SSH alias
+        // segment (peer addresses re-derived from dynamic heartbeats — the
+        // review's exact scenario) with a new global hash.
+        let mut ssh_only = base.clone();
+        ssh_only.desired_config_hash = "hash-ssh".into();
+        ssh_only.ssh_config = Some(meshlet_network::SshConfigPlan { hosts: Vec::new() });
+        let d = apply(&state, &healthy(&ssh_only), &ssh_only);
+        assert!(!d.needs_apply, "SSH-only revision must not replay");
+        assert_eq!(d.reason, Reason::UpToDate);
+
+        // Publish-only revision (R-06 catalog edit): same verdict.
+        let mut publish_only = base.clone();
+        publish_only.desired_config_hash = "hash-pub".into();
+        publish_only.publish = Some(meshlet_publish::PublishPlan::default());
+        let d = apply(&state, &healthy(&publish_only), &publish_only);
+        assert!(!d.needs_apply, "publish-only revision must not replay");
+        assert_eq!(d.reason, Reason::UpToDate);
+
+        // A revision-number bump with an identical kernel slice (publish/SSH
+        // edits record a revision too) must not replay either.
+        let mut bump_only = base.clone();
+        bump_only.desired_revision += 1;
+        let d = apply(&state, &healthy(&bump_only), &bump_only);
+        assert!(!d.needs_apply, "revision bump alone must not replay");
+
+        // ...but every kernel-slice edit still does.
+        let mut mtu = base.clone();
+        mtu.desired_config_hash = "hash-mtu".into();
+        mtu.tunnel.mtu = Some(1380);
+        let d = apply(&state, &healthy(&mtu), &mtu);
+        assert!(d.needs_apply, "an MTU change is a kernel change");
+        assert_eq!(d.reason, Reason::DesiredConfigChanged);
+
+        let mut routes = base.clone();
+        routes.desired_config_hash = "hash-rt".into();
+        routes.routes.clear();
+        let d = apply(&state, &healthy(&routes), &routes);
+        assert!(d.needs_apply, "a routes change is a kernel change");
+
+        // An older ledger without the sub-plan field keeps judging on the
+        // full hash: one extra replay backfills it (same convention as
+        // `local_public_key`), never a silent no-op on a real change.
+        let mut legacy = state.clone();
+        legacy.kernel_hash = String::new();
+        let d = apply(&legacy, &healthy(&ssh_only), &ssh_only);
+        assert!(d.needs_apply, "a legacy ledger still replays once");
+        assert_eq!(d.reason, Reason::DesiredConfigChanged);
+    }
+
+    /// The sub-plan hash is deterministic and covers exactly the
+    /// kernel-facing slice: side segments and bookkeeping are excluded,
+    /// every kernel input is included.
+    #[test]
+    fn kernel_replay_hash_covers_the_kernel_slice_only() {
+        let base = plan("hash-a", true);
+        let k = kernel_replay_hash(&base);
+        assert_eq!(k.len(), 64, "sha256 hex, got {k}");
+
+        // Side segments and bookkeeping: excluded.
+        let mut ssh_only = base.clone();
+        ssh_only.desired_config_hash = "other".into();
+        ssh_only.desired_revision = 99;
+        ssh_only.ssh_config = Some(meshlet_network::SshConfigPlan { hosts: Vec::new() });
+        assert_eq!(
+            kernel_replay_hash(&ssh_only),
+            k,
+            "ssh/revision/hash excluded"
+        );
+        let mut publish_only = base.clone();
+        publish_only.publish = Some(meshlet_publish::PublishPlan::default());
+        assert_eq!(kernel_replay_hash(&publish_only), k, "publish excluded");
+
+        // Kernel inputs: included.
+        let mut mtu = base.clone();
+        mtu.tunnel.mtu = Some(1380);
+        assert_ne!(kernel_replay_hash(&mtu), k, "tunnel MTU enters the slice");
+        let mut port = base.clone();
+        port.hub_port = Some(51820);
+        assert_ne!(kernel_replay_hash(&port), k, "hub port enters the slice");
+        let mut routes = base.clone();
+        routes.routes.clear();
+        assert_ne!(kernel_replay_hash(&routes), k, "routes enter the slice");
+        let mut nat = base.clone();
+        nat.nat_rules.clear();
+        assert_ne!(kernel_replay_hash(&nat), k, "NAT rules enter the slice");
+
+        // Determinism: identical input, identical hash (serde field order is
+        // fixed; every plan segment is canonically sorted upstream).
+        assert_eq!(kernel_replay_hash(&base.clone()), k);
     }
 
     #[test]
