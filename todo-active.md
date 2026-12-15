@@ -25,6 +25,8 @@
 
 - [ ] Clash TUN 共存策略面（ADR-015 deferred，2026-12-15 拆出）：full_tunnel bypass 前缀列表（clash 上游节点 IP 不在 pin 集，开 full_tunnel 后 clash 上游会被抓进 meshlet 隧道）、egress 与代理 auto-route 的让出/钉死策略档位、共存验收矩阵（Clash TUN / ZeroTier 等纳入验收清单）。**检测告警已落**（d27b371：`classify_media` 识别 meta tunnel/mihomo/clash/sing-box 等 + `proxy_tun_findings()` 三级 findings 随心跳上报），策略面未立项。
 
+- [ ] 目标架构三件套 ADR 立项（2026-12-15 架构评审产出，docs/analysis/architecture-review-2026-12-15.md §6-7，先 ADR 后代码）：ADR-016 Account/RBAC/注册策略（实例级+网络级角色、closed|invite|open、三注册分离、防锁死规则）；ADR-017 外部身份源（OIDC AC+PKCE / LDAP StartTLS、组映射、本地救援账号）；Controller-Relay 分离 + Relay 池（sticky home relay）+ Transport 回退（WG-UDP→WSS/TLS-443 首条闭环）领域 ADR（重审 ADR-001/002/009）。前置：MeshState 写路径收敛为 network-scoped mutation；P0 两条（HTTPS 强制+发布签名、last-good 离线重启恢复）先行。
+
 - [ ] 本机 meshlet-agent.exe 换装 56600d0+ 构建：停 MeshletAgent 服务+杀双进程+覆盖 exe+重启服务（瞬断隧道，需用户点头）。修复内容=服务宿主 binPath 配置解析（56600d0，双进程共存根因）+ 代理 TUN 告警（d27b371）。另：#109 托盘实机验收等用户桌面会话回报。
 
 - [ ] [P2] SEL-002 直连切换在 Windows 数据面接线后的端到端验收（crates/meshlet-network/src/dial.rs 切换事件+迟滞闸已实现，Linux 已验；P0 探测接线已落地 df21f88，Windows 真机验收待 R-05 席位，不冒充已验）；2026-11-13 imac↔openclaw 双机注入未复现 demote（handshake_fresh 短路 + 直连面骑匿名 ZT 成员 .17 中继面，docs/acceptance-evidence/sel-002-imac-openclaw-2026-11-13.md，详见「SEL-002 真机验收与三机 nightly 升级」批 103 行）
