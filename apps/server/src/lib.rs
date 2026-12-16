@@ -59,6 +59,9 @@ pub struct UpdateManifest {
     pub version: String,
     pub url: String,
     pub sha256: String,
+    /// P0 detached Ed25519 release signature (`None` = unsigned legacy manifest).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
 }
 
 pub fn update_manifest(url: impl Into<String>, sha256: impl Into<String>) -> UpdateManifest {
@@ -66,6 +69,7 @@ pub fn update_manifest(url: impl Into<String>, sha256: impl Into<String>) -> Upd
         version: env!("CARGO_PKG_VERSION").into(),
         url: url.into(),
         sha256: sha256.into(),
+        signature: None,
     }
 }
 

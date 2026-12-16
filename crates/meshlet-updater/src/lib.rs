@@ -21,11 +21,17 @@ use std::path::{Path, PathBuf};
 
 pub mod channel;
 pub mod check;
+pub mod sign;
 
 pub use channel::{decide_update, ChannelRelease, ReleaseChannel, ReleaseIndex, UpdateDecision};
 pub use check::{
     check_state_path, read_check_state, verify_sha256, write_check_state, CheckStatus,
     PendingStage, PendingUpdate, UpdateCheckState, CHECK_STATE_FILENAME, CHECK_STATE_SCHEMA,
+};
+pub use sign::{
+    enforce_release_signature, release_signing_message, validate_signature_encoding,
+    verify_detached, verify_release_signature, ReleasePublicKey, ReleaseSigningKey, SignError,
+    SignatureAssurance, EMBEDDED_RELEASE_PUBLIC_KEY_HEX, RELEASE_SIGNATURE_DOMAIN,
 };
 
 /// Marker schema version. Bump when fields change incompatibly; readers must

@@ -30,6 +30,8 @@ struct RawReleaseEntry {
     version: String,
     url: String,
     sha256: String,
+    #[serde(default)]
+    signature: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -160,6 +162,9 @@ pub struct ReleaseEntry {
     pub url: String,
     /// SHA-256 of the artifact, lowercase hex (64 chars).
     pub sha256: String,
+    /// P0 detached Ed25519 release signature (base64 of 64 bytes) over
+    /// `meshlet_updater::release_signing_message`. `None` = unsigned.
+    pub signature: Option<String>,
 }
 
 /// Hub-side SSH alias distribution config (`[ssh_config]`). `overrides` rewrites alias/user/port
@@ -349,11 +354,20 @@ fn validate_release_entry(raw: RawReleaseEntry) -> Result<ReleaseEntry, ConfigEr
             raw.sha256.trim()
         )));
     }
+    let signature = raw
+        .signature
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(sig) = signature.as_deref() {
+        meshlet_updater::validate_signature_encoding(sig)
+            .map_err(|e| ConfigError::InvalidUpgrade(format!("release_index.signature: {e}")))?;
+    }
     Ok(ReleaseEntry {
         channel: channel.to_string(),
         version: version.to_string(),
         url: url.to_string(),
         sha256,
+        signature,
     })
 }
 
@@ -638,6 +652,40 @@ sha256 = "0011223344556677889900aabbccddeeff0011223344556677889900aabbccdd"
         );
         assert_eq!(c.release_index[1].channel, "dev");
         assert_eq!(c.release_index[1].version, "0.3.0-rc.1");
+        assert_eq!(c.release_index[0].signature, None);
+    }
+
+    #[test]
+    fn release_index_signature_is_validated_and_preserved() {
+        let key = meshlet_updater::ReleaseSigningKey::generate();
+        let sha = "ab".repeat(32);
+        let sig = key.sign_release(
+            meshlet_updater::ReleaseChannel::Stable,
+            "0.2.0",
+            "https://dl.example.invalid/a.zip",
+            &sha,
+        );
+        let toml = format!(
+            "[[release_index]]\nchannel = \"stable\"\nversion = \"0.2.0\"\nurl = \"https://dl.example.invalid/a.zip\"\nsha256 = \"{sha}\"\nsignature = \"{sig}\"\n"
+        );
+        let c = ServerConfig::from_toml(&toml).unwrap();
+        assert_eq!(c.release_index[0].signature.as_deref(), Some(sig.as_str()));
+        meshlet_updater::verify_release_signature(
+            &key.public_key(),
+            meshlet_updater::ReleaseChannel::Stable,
+            "0.2.0",
+            "https://dl.example.invalid/a.zip",
+            &sha,
+            c.release_index[0].signature.as_deref().unwrap(),
+        )
+        .unwrap();
+
+        // Malformed signature (valid base64 but wrong length) fails closed.
+        let bad = toml.replace(&sig, "c2hvcnQ=");
+        assert!(matches!(
+            ServerConfig::from_toml(&bad).unwrap_err(),
+            ConfigError::InvalidUpgrade(_)
+        ));
     }
 
     #[test]

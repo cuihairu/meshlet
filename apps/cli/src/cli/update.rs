@@ -49,9 +49,23 @@ pub(crate) fn cmd_update(args: &[String]) {
         Ok(index) => {
             let decision = decide_update(current_version, channel, &index);
             state.record_decision(&decision, now);
-            if let UpdateDecision::Available { url, sha256, .. } = &decision {
+            if let UpdateDecision::Available {
+                url,
+                sha256,
+                signature,
+                ..
+            } = &decision
+            {
                 println!("artifact:  {url}");
                 println!("sha256:    {sha256}");
+                println!(
+                    "signature: {}",
+                    if signature.is_some() {
+                        "present (Ed25519)"
+                    } else {
+                        "absent"
+                    }
+                );
             }
         }
         Err(error) => {
@@ -254,6 +268,7 @@ mod tests {
                 version: semver::Version::parse("0.9.0").unwrap(),
                 url: "https://x.invalid/a.zip".into(),
                 sha256: "ab".repeat(32),
+                signature: None,
             },
             1_764_000_000,
         );
@@ -274,6 +289,7 @@ mod tests {
                 version: semver::Version::parse("0.9.0").unwrap(),
                 url: "https://x.invalid/a.zip".into(),
                 sha256: "ab".repeat(32),
+                signature: None,
             },
             1_764_000_000,
         );
@@ -303,6 +319,7 @@ mod tests {
                 version: semver::Version::parse("1.1.0").unwrap(),
                 url: "https://x.invalid/a.zip".into(),
                 sha256: "ab".repeat(32),
+                signature: None,
             },
             1_000,
         );
@@ -316,6 +333,7 @@ mod tests {
                 version: "1.1.0".into(),
                 url: "https://x.invalid/a.zip".into(),
                 sha256: "ab".repeat(32),
+                signature: None,
                 detected_at_secs: 1_000,
                 stage: PendingStage::Downloaded {
                     staged_path: "/tmp/.meshlet-agent.update".into()

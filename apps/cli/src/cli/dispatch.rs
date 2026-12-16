@@ -82,6 +82,7 @@ pub(crate) fn dispatch(args: Vec<String>) {
         "join" => cmd_join(args.get(1).map(String::as_str)),
         "config" => cmd_config(),
         "update" => crate::cli::update::cmd_update(&args[1..]),
+        "release-sign" => crate::cli::release_sign::cmd_release_sign(&args[1..]),
         "version" | "--version" | "-V" => {
             println!("meshlet-cli {}", meshlet_domain::build_version());
         }

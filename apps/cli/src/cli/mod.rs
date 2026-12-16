@@ -6,6 +6,7 @@ pub(crate) mod join;
 pub(crate) mod local_state;
 pub(crate) mod netcheck;
 pub(crate) mod peer_dial;
+pub(crate) mod release_sign;
 pub(crate) mod render;
 pub(crate) mod task_client;
 pub(crate) mod update;

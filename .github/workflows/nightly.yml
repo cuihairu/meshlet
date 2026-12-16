@@ -280,26 +280,39 @@ jobs:
           path: dist/
       - name: Publish rolling nightly release (single release)
         shell: bash
+        env:
+          MESHLET_RELEASE_SIGNING_KEY: ${{ secrets.MESHLET_RELEASE_SIGNING_KEY }}
         run: |
           set -euo pipefail
           cp scripts/install.sh dist/install.sh
           cp scripts/install.ps1 dist/install.ps1
+          EXTRA_ASSETS=()
+          if [[ -n "${MESHLET_RELEASE_SIGNING_KEY:-}" ]]; then
+            echo "Building meshlet-cli to sign SHA256SUMS (Ed25519)..."
+            cargo build --locked --release -p meshlet-cli
+          else
+            echo "::warning::MESHLET_RELEASE_SIGNING_KEY secret is not set; publishing SHA-256-only nightly (SHA256SUMS.sig skipped)."
+          fi
           cd dist
           sha256sum meshlet-linux-*.tar.gz meshlet-*.deb meshlet-*.rpm meshlet-nightly-openwrt-*.ipk meshlet-nightly-windows-x86_64.zip meshlet-nightly-windows-x86_64.msi install.sh install.ps1 > SHA256SUMS
-                    cat > notes.md <<NOTES
+          if [[ -n "${MESHLET_RELEASE_SIGNING_KEY:-}" ]]; then
+            ../target/release/meshlet-cli release-sign checksums --sums SHA256SUMS --out SHA256SUMS.sig
+            EXTRA_ASSETS+=(SHA256SUMS.sig)
+          fi
+          cat > notes.md <<NOTES
           Automated prerelease from commit ${GITHUB_SHA}.
           Linux x86_64 and ARM64 static binaries, web console, systemd units, and per-component deb/rpm packages
           (meshlet-server / meshlet-agent / meshlet-cli) are included, plus OpenWrt .ipk packages
           (meshlet-nightly-openwrt-<arch>.ipk with luci-app and iStore metadata companions), a Windows agent+CLI zip,
           a Windows MSI installer (meshlet-nightly-windows-x86_64.msi) and install.ps1 / install.sh one-command installers.
-          SHA256SUMS verifies the downloaded assets. BUILD_INFO inside each archive records the source commit.
+          SHA256SUMS verifies the downloaded assets; when the offline release key is configured, SHA256SUMS.sig carries its detached Ed25519 signature. BUILD_INFO inside each archive records the source commit.
           This build passed the workspace checks and required Linux kernel dataplane tests.
           The nightly tag tracks the most recent successful build.
           NOTES
           if gh release view nightly --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true
-            gh release upload nightly meshlet-linux-*.tar.gz meshlet-*.deb meshlet-*.rpm meshlet-nightly-openwrt-*.ipk meshlet-nightly-windows-x86_64.zip meshlet-nightly-windows-x86_64.msi install.sh install.ps1 SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload nightly meshlet-linux-*.tar.gz meshlet-*.deb meshlet-*.rpm meshlet-nightly-openwrt-*.ipk meshlet-nightly-windows-x86_64.zip meshlet-nightly-windows-x86_64.msi install.sh install.ps1 "${EXTRA_ASSETS[@]}" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit nightly --repo "$GITHUB_REPOSITORY" --prerelease --title 'Nightly' --notes-file notes.md
           else
-            gh release create nightly meshlet-linux-*.tar.gz meshlet-*.deb meshlet-*.rpm meshlet-nightly-openwrt-*.ipk meshlet-nightly-windows-x86_64.zip meshlet-nightly-windows-x86_64.msi install.sh install.ps1 SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title 'Nightly' --notes-file notes.md
+            gh release create nightly meshlet-linux-*.tar.gz meshlet-*.deb meshlet-*.rpm meshlet-nightly-openwrt-*.ipk meshlet-nightly-windows-x86_64.zip meshlet-nightly-windows-x86_64.msi install.sh install.ps1 "${EXTRA_ASSETS[@]}" SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title 'Nightly' --notes-file notes.md
           fi

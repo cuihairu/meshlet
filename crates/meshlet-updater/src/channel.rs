@@ -51,6 +51,12 @@ pub struct ChannelRelease {
     pub version: String,
     pub url: String,
     pub sha256: String,
+    /// P0 independent release signature: base64 Ed25519 detached signature over
+    /// [`crate::sign::release_signing_message`]. `#[serde(default)]` = older
+    /// indexes omit it (`None`); verification policy lives in
+    /// [`crate::sign::enforce_release_signature`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
 }
 
 /// The remote release index document (`{"releases": [...]}`). One document
@@ -94,6 +100,8 @@ pub enum UpdateDecision {
         version: Version,
         url: String,
         sha256: String,
+        /// Detached Ed25519 signature carried by the release (`None` = unsigned).
+        signature: Option<String>,
     },
     /// The current version (or every same-channel candidate) is not valid
     /// semver — refuse to order, refuse to update (fail closed).
@@ -125,6 +133,7 @@ pub fn decide_update(
             version: order.version,
             url: release.url.clone(),
             sha256: release.sha256.clone(),
+            signature: release.signature.clone(),
         },
         None => UpdateDecision::UpToDate,
     }
@@ -140,6 +149,7 @@ mod tests {
             version: version.into(),
             url: format!("https://example.invalid/{channel:?}/{version}.zip"),
             sha256: format!("sha256-{version}"),
+            signature: None,
         }
     }
 
@@ -173,10 +183,12 @@ mod tests {
                 version,
                 url,
                 sha256,
+                signature,
             } => {
                 assert_eq!(version, Version::parse("0.2.0").unwrap());
                 assert!(url.ends_with("0.2.0.zip"));
                 assert_eq!(sha256, "sha256-0.2.0");
+                assert_eq!(signature, None);
             }
             other => panic!("expected Available, got {other:?}"),
         }

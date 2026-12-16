@@ -378,6 +378,13 @@
           "sha256": {
             "type": "string"
           },
+          "signature": {
+            "description": "P0 independent release signature: base64 Ed25519 detached signature over\n[`crate::sign::release_signing_message`]. `#[serde(default)]` = older\nindexes omit it (`None`); verification policy lives in\n[`crate::sign::enforce_release_signature`].",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "url": {
             "type": "string"
           },
@@ -4090,6 +4097,13 @@
         "properties": {
           "sha256": {
             "type": "string"
+          },
+          "signature": {
+            "description": "P0 detached Ed25519 release signature (`None` = unsigned legacy manifest).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "url": {
             "type": "string"

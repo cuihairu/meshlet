@@ -31,12 +31,14 @@ fn sample_entries() -> Vec<meshlet_config::ReleaseEntry> {
             version: "0.2.0".into(),
             url: "https://dl.example.invalid/meshlet-agent-0.2.0.zip".into(),
             sha256: "ab".repeat(32),
+            signature: None,
         },
         meshlet_config::ReleaseEntry {
             channel: "dev".into(),
             version: "0.3.0-rc.1".into(),
             url: "https://dl.example.invalid/meshlet-agent-0.3.0-rc.1.zip".into(),
             sha256: "cd".repeat(32),
+            signature: None,
         },
     ]
 }

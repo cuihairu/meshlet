@@ -121,6 +121,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         args: &[],
     },
     CommandSpec {
+        name: "release-sign",
+        group: GROUP_SERVICE,
+        summary: "Offline Ed25519 release signing & verification (keygen/checksums/entry/verify-checksums)",
+        args: &["<subcommand>"],
+    },
+    CommandSpec {
         name: "version",
         group: GROUP_SERVICE,
         summary: "Show version",

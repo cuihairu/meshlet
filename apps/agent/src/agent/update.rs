@@ -52,16 +52,37 @@ impl super::Agent {
             let Ok(manifest) = self_update::fetch_manifest(&self.server_url) else {
                 return;
             };
-            match self_update::plan_update(current, manifest) {
+            match self_update::plan_update(current, self.upgrade.channel, manifest) {
                 Ok(self_update::UpdateCheck::Available(plan)) => plan,
                 _ => return,
             }
         };
-        let staged = self_update::stage_and_handoff(&plan, &self.state_dir, self.hosting);
+        // P0: resolve the trusted release key (config validated at startup;
+        // a bad embedded key fails closed rather than skipping verification).
+        let trusted_key = match self.upgrade.trusted_public_key() {
+            Ok(key) => key,
+            Err(error) => {
+                tracing::warn!(error = %error, "invalid release public key; update refused");
+                return;
+            }
+        };
+        let staged = self_update::stage_and_handoff(
+            &plan,
+            &self.state_dir,
+            self.hosting,
+            trusted_key.as_ref(),
+            self.upgrade.require_signature,
+        );
         let result = match staged {
             Ok(result) => result,
             Err(error) => {
                 tracing::warn!(error = %error, "update staging failed; agent keeps running");
+                if self.upgrade.index_url.is_some() {
+                    let mut state = read_check_state(Path::new(&self.state_dir))
+                        .unwrap_or_else(|| UpdateCheckState::new(self.upgrade.channel));
+                    state.record_failure(&error, unix_secs());
+                    let _ = write_check_state(Path::new(&self.state_dir), &state);
+                }
                 return;
             }
         };
@@ -133,6 +154,7 @@ impl super::Agent {
                 version,
                 url,
                 sha256,
+                signature,
             } => {
                 let current = meshlet_domain::parse_build_version(current_version)?.version;
                 Some(self_update::UpdatePlan {
@@ -140,6 +162,8 @@ impl super::Agent {
                     target_version: version,
                     url,
                     sha256,
+                    channel: self.upgrade.channel,
+                    signature,
                 })
             }
             _ => None,

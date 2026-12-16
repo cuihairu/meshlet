@@ -88,6 +88,7 @@ fn release_index_document(
                     version: entry.version.clone(),
                     url: entry.url.clone(),
                     sha256: entry.sha256.clone(),
+                    signature: entry.signature.clone(),
                 })
             })
             .collect(),
@@ -106,12 +107,14 @@ mod tests {
                 version: "0.2.0".into(),
                 url: "https://dl.example.invalid/a.zip".into(),
                 sha256: "ab".repeat(32),
+                signature: None,
             },
             meshlet_config::ReleaseEntry {
                 channel: "dev".into(),
                 version: "0.3.0-rc.1".into(),
                 url: "https://dl.example.invalid/b.zip".into(),
                 sha256: "cd".repeat(32),
+                signature: None,
             },
             // Injection-only row (config rejects it): dropped, not mislabeled.
             meshlet_config::ReleaseEntry {
@@ -119,6 +122,7 @@ mod tests {
                 version: "9.9.9".into(),
                 url: "https://dl.example.invalid/c.zip".into(),
                 sha256: "ee".repeat(32),
+                signature: None,
             },
         ];
         let doc = release_index_document(&entries);

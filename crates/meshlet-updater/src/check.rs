@@ -28,6 +28,9 @@ pub struct PendingUpdate {
     pub version: String,
     pub url: String,
     pub sha256: String,
+    /// P0 detached Ed25519 release signature (`None` = unsigned release).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
     /// Unix seconds when the check that found it ran.
     pub detected_at_secs: u64,
     /// How far the pending update has progressed.
@@ -110,6 +113,7 @@ impl UpdateCheckState {
                 version,
                 url,
                 sha256,
+                signature,
             } => {
                 self.last_status = Some(CheckStatus::UpdateAvailable {
                     version: version.to_string(),
@@ -119,6 +123,7 @@ impl UpdateCheckState {
                     version: version.to_string(),
                     url: url.clone(),
                     sha256: sha256.clone(),
+                    signature: signature.clone(),
                     detected_at_secs: now_secs,
                     stage: PendingStage::Detected,
                 });
@@ -243,6 +248,7 @@ mod tests {
                 version: version.into(),
                 url: "https://example.invalid/agent.zip".into(),
                 sha256: "aa".repeat(32),
+                signature: None,
             }],
         }
     }

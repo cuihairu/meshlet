@@ -218,11 +218,14 @@ mod tests {
                 .unwrap_or_default()
         };
         assert_eq!(fields("SystemStatus"), vec!["status", "version"]);
-        assert_eq!(fields("UpdateManifest"), vec!["sha256", "url", "version"]);
+        assert_eq!(
+            fields("UpdateManifest"),
+            vec!["sha256", "signature", "url", "version"]
+        );
         assert_eq!(fields("ReleaseIndex"), vec!["releases"]);
         assert_eq!(
             fields("ChannelRelease"),
-            vec!["channel", "sha256", "url", "version"]
+            vec!["channel", "sha256", "signature", "url", "version"]
         );
     }
 }

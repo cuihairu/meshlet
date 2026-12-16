@@ -275,6 +275,35 @@ fn upgrade_index_url_parses_and_blank_becomes_none() {
 }
 
 #[test]
+fn upgrade_release_public_key_and_signature_policy_validate() {
+    // Default: auto policy, no configured key (embedded key empty in dev builds).
+    let d = AgentConfig::from_toml("").unwrap().upgrade;
+    assert_eq!(d.require_signature, None);
+    assert_eq!(d.release_public_key, None);
+    assert!(d.trusted_public_key().unwrap().is_none());
+
+    // Valid key + require_signature = true resolves the trusted key.
+    let key = meshlet_updater::ReleaseSigningKey::generate().public_key();
+    let toml = format!(
+        "[upgrade]\nenabled = true\nrelease_public_key = \"{}\"\nrequire_signature = true\n",
+        key.to_hex()
+    );
+    let c = AgentConfig::from_toml(&toml).unwrap().upgrade;
+    assert_eq!(c.require_signature, Some(true));
+    assert_eq!(c.trusted_public_key().unwrap(), Some(key));
+
+    // Invalid / non-point key fails closed at config load.
+    for bad in ["abcd", &"00".repeat(32)] {
+        let bad_toml = format!("[upgrade]\nrelease_public_key = \"{bad}\"\n");
+        let err = AgentConfig::from_toml(&bad_toml).unwrap_err();
+        assert!(
+            matches!(err, crate::ConfigError::InvalidUpgrade(_)),
+            "{err}"
+        );
+    }
+}
+
+#[test]
 fn agent_direct_connect_defaults_on_and_parses_section() {
     // §12 P2P: a direct connection is the core goal; after batch ④ firewall
     // integration landed and the walk-through passed on two real machines, the

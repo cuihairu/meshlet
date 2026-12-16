@@ -8,12 +8,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::server;
+use meshlet_updater::{ReleaseChannel, ReleasePublicKey, SignatureAssurance};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct UpdateManifest {
     pub version: String,
     pub url: String,
     pub sha256: String,
+    /// P0 detached Ed25519 release signature (`None` = unsigned legacy hub).
+    #[serde(default)]
+    pub signature: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +26,10 @@ pub struct UpdatePlan {
     pub target_version: Version,
     pub url: String,
     pub sha256: String,
+    /// Channel the signature was issued for (the node's own channel).
+    pub channel: ReleaseChannel,
+    /// Detached Ed25519 release signature (`None` = unsigned).
+    pub signature: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,7 +104,11 @@ pub fn download_binary(
     Ok(body)
 }
 
-pub fn plan_update(current_version: &str, manifest: UpdateManifest) -> Result<UpdateCheck, String> {
+pub fn plan_update(
+    current_version: &str,
+    channel: ReleaseChannel,
+    manifest: UpdateManifest,
+) -> Result<UpdateCheck, String> {
     // Daily builds share one package version; the commit date in the build
     // metadata is what tells two of them apart. Compare with the same ordering
     // the tray and the channel-scoped decision use, not bare SemVer precedence.
@@ -112,6 +124,8 @@ pub fn plan_update(current_version: &str, manifest: UpdateManifest) -> Result<Up
         target_version: target.version,
         url: manifest.url,
         sha256: manifest.sha256,
+        channel,
+        signature: manifest.signature,
     }))
 }
 
@@ -119,11 +133,47 @@ pub fn plan_update(current_version: &str, manifest: UpdateManifest) -> Result<Up
 /// for the independent updater. This function NEVER overwrites the running exe:
 /// on Windows it is locked, and on POSIX writing a mapped binary in place is unsafe.
 /// The actual swap happens in a separate process after this agent exits.
+///
+/// **P0 two-gate verification**: (1) Ed25519 release signature is enforced
+/// *before* downloading a single byte (fail closed — no staging file, no marker,
+/// no SHA-256-only downgrade once a key is configured); (2) the downloaded
+/// payload's SHA-256 must match the signed digest.
 pub fn stage_and_handoff(
     plan: &UpdatePlan,
     state_dir: &str,
     hosting: meshlet_updater::Hosting,
+    trusted_key: Option<&ReleasePublicKey>,
+    require_signature: Option<bool>,
 ) -> Result<InstallResult, String> {
+    // Canonical SemVer Display round-trips the exact signed version string.
+    let version_str = plan.target_version.to_string();
+    let assurance = meshlet_updater::enforce_release_signature(
+        trusted_key,
+        require_signature,
+        plan.channel,
+        &version_str,
+        &plan.url,
+        &plan.sha256,
+        plan.signature.as_deref(),
+    )
+    .map_err(|e| format!("update refused by release signature policy: {e}"))?;
+    match assurance {
+        SignatureAssurance::Verified => {
+            tracing::info!(version = %version_str, "update release signature verified (Ed25519)");
+        }
+        SignatureAssurance::Unprovisioned => {
+            tracing::warn!(
+                version = %version_str,
+                "update release signature NOT verified: no trusted public key configured (SHA-256 only)"
+            );
+        }
+        SignatureAssurance::Disabled => {
+            tracing::warn!(
+                version = %version_str,
+                "update release signature check disabled by config (SHA-256 only)"
+            );
+        }
+    }
     let body = download_binary(&plan.url, &plan.sha256, Duration::from_secs(300))?;
     let current = current_binary()?;
     let staging = stage_payload(&current, &body)?;
@@ -216,39 +266,102 @@ mod tests {
             version: "0.2.0".into(),
             url: "https://example.com/meshlet-agent".into(),
             sha256: format!("{:x}", Sha256::digest(b"binary")),
+            signature: None,
         }
     }
 
     #[test]
     fn semantic_version_update_selects_strictly_newer_manifest() {
         assert_eq!(
-            plan_update("0.1.0", manifest()).unwrap(),
+            plan_update("0.1.0", ReleaseChannel::Stable, manifest()).unwrap(),
             UpdateCheck::Available(UpdatePlan {
                 current_version: "0.1.0".parse().unwrap(),
                 target_version: "0.2.0".parse().unwrap(),
                 url: "https://example.com/meshlet-agent".into(),
                 sha256: manifest().sha256,
+                channel: ReleaseChannel::Stable,
+                signature: None,
             })
         );
         assert_eq!(
-            plan_update("0.2.0", manifest()).unwrap(),
+            plan_update("0.2.0", ReleaseChannel::Stable, manifest()).unwrap(),
             UpdateCheck::Current
         );
         assert_eq!(
-            plan_update("0.3.0", manifest()).unwrap(),
+            plan_update("0.3.0", ReleaseChannel::Stable, manifest()).unwrap(),
             UpdateCheck::Current
         );
     }
 
     #[test]
     fn invalid_version_or_hash_fails_closed() {
-        assert!(plan_update("not-semver", manifest()).is_err());
+        assert!(plan_update("not-semver", ReleaseChannel::Stable, manifest()).is_err());
         let bad = UpdateManifest {
             version: "x".into(),
             ..manifest()
         };
-        assert!(plan_update("0.1.0", bad).is_err());
+        assert!(plan_update("0.1.0", ReleaseChannel::Stable, bad).is_err());
         assert!(download_binary("http://127.0.0.1:1", "bad", Duration::from_secs(1)).is_err());
+    }
+
+    /// P0: with a trusted key configured, an unsigned plan (or a tampered
+    /// digest/url) is refused *before* any download or staging write — the
+    /// running binary stays untouched and no marker is left behind.
+    #[test]
+    fn stage_and_handoff_refuses_unsigned_or_tampered_plan_before_download() {
+        let key = meshlet_updater::ReleaseSigningKey::generate();
+        let pk = key.public_key();
+        let plan = UpdatePlan {
+            current_version: "0.1.0".parse().unwrap(),
+            target_version: "0.2.0".parse().unwrap(),
+            // Unreachable URL: if signature verification were bypassed, the
+            // error would be a download error instead of a signature refusal.
+            url: "http://127.0.0.1:1/meshlet-agent".into(),
+            sha256: format!("{:x}", Sha256::digest(b"binary")),
+            channel: ReleaseChannel::Dev,
+            signature: None,
+        };
+        let root = std::env::temp_dir().join(format!(
+            "meshlet-self-update-sig-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let state = root.display().to_string();
+
+        // Unsigned with a trusted key → refused, nothing staged.
+        let err = stage_and_handoff(
+            &plan,
+            &state,
+            meshlet_updater::Hosting::User,
+            Some(&pk),
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("unsigned release refused"), "{err}");
+
+        // Signed over a *different* sha256 (attacker swapped hash+url) → refused.
+        let mut tampered = plan.clone();
+        tampered.signature = Some(key.sign_release(
+            ReleaseChannel::Dev,
+            "0.2.0",
+            "http://127.0.0.1:1/meshlet-agent",
+            &"00".repeat(32),
+        ));
+        let err = stage_and_handoff(
+            &tampered,
+            &state,
+            meshlet_updater::Hosting::User,
+            Some(&pk),
+            Some(true),
+        )
+        .unwrap_err();
+        assert!(err.contains("does not match"), "{err}");
+        assert!(!meshlet_updater::marker_path(&root).exists());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

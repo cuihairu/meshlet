@@ -141,6 +141,13 @@ struct RawUpgradeConfig {
     /// Release index URL (the `{"releases":[{channel,version,url,sha256},...]}` document).
     /// Unset = the legacy single-manifest face from the hub (`/api/v1/update-manifest`).
     index_url: Option<String>,
+    /// P0 independent release signature trust anchor: Ed25519 public key (64
+    /// hex chars or base64 of 32 bytes). Overrides the build-embedded key.
+    release_public_key: Option<String>,
+    /// P0 signature policy: `true` = require a valid signature (fail closed if
+    /// no key or no signature); unset = auto (enforced whenever a trusted key
+    /// exists); `false` = explicitly disabled (SHA-256 only).
+    require_signature: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -229,6 +236,29 @@ pub struct UpgradeConfig {
     pub channel: ReleaseChannel,
     /// Release index URL; `None` = legacy single-manifest face from the hub.
     pub index_url: Option<String>,
+    /// P0 trusted Ed25519 release public key (validated at config load).
+    /// Overrides `EMBEDDED_RELEASE_PUBLIC_KEY_HEX` when set.
+    pub release_public_key: Option<String>,
+    /// P0 signature policy: `None` = auto (enforced once a trusted key exists),
+    /// `Some(true)` = mandatory, `Some(false)` = explicitly disabled.
+    pub require_signature: Option<bool>,
+}
+
+impl UpgradeConfig {
+    /// Resolve the effective trusted release public key: explicit config first,
+    /// then the build-embedded key (`None` = neither provisioned).
+    pub fn trusted_public_key(
+        &self,
+    ) -> Result<Option<meshlet_updater::ReleasePublicKey>, meshlet_updater::SignError> {
+        if let Some(configured) = self.release_public_key.as_deref() {
+            return meshlet_updater::ReleasePublicKey::parse(configured).map(Some);
+        }
+        let embedded = meshlet_updater::EMBEDDED_RELEASE_PUBLIC_KEY_HEX.trim();
+        if embedded.is_empty() {
+            return Ok(None);
+        }
+        meshlet_updater::ReleasePublicKey::parse(embedded).map(Some)
+    }
 }
 
 impl Default for UpgradeConfig {
@@ -238,6 +268,8 @@ impl Default for UpgradeConfig {
             check_interval_secs: 86_400,
             channel: ReleaseChannel::Stable,
             index_url: None,
+            release_public_key: None,
+            require_signature: None,
         }
     }
 }
@@ -694,11 +726,21 @@ impl AgentConfig {
             .index_url
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        let release_public_key = raw_upgrade
+            .release_public_key
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(key) = release_public_key.as_deref() {
+            meshlet_updater::ReleasePublicKey::parse(key)
+                .map_err(|e| ConfigError::InvalidUpgrade(e.to_string()))?;
+        }
         let upgrade = UpgradeConfig {
             enabled: raw_upgrade.enabled.unwrap_or(default.upgrade.enabled),
             check_interval_secs,
             channel,
             index_url,
+            release_public_key,
+            require_signature: raw_upgrade.require_signature,
         };
         let dp_interface = dataplane
             .interface
