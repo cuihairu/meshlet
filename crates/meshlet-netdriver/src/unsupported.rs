@@ -151,6 +151,15 @@ impl UnsupportedBackend {
         Err(self.refuse("handshake_ages"))
     }
 
+    /// P1 打洞引擎弱 ①: reading back the real peer endpoint table has no
+    /// implementation on this platform — explicitly refused (an error is
+    /// visible evidence; it never fabricates an endpoint candidate).
+    pub fn peer_endpoints_sync(
+        &self,
+    ) -> Result<BTreeMap<String, std::net::SocketAddrV4>, NetworkError> {
+        Err(self.refuse("peer_endpoints"))
+    }
+
     /// No implementation of P2P direct peer application on this platform:
     /// explicitly refused.
     pub fn set_direct_peer_sync(

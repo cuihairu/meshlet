@@ -1,5 +1,6 @@
 use super::{MESHLET_NAT_COMMENT_PREFIX, MESHLET_ROUTE_PROTO};
 use crate::nat::NatChain;
+use crate::reconcile::parse_wg_dump_peer_endpoints;
 use crate::{parse_handshake_ages, NetworkError, PeerObserved, TunnelConfig};
 use meshlet_domain::Ipv4Cidr;
 use std::collections::{BTreeMap, BTreeSet};
@@ -234,6 +235,23 @@ impl LinuxNetworkBackend {
             &String::from_utf8_lossy(&out.stdout),
             now_secs,
         ))
+    }
+
+    /// P1 打洞引擎弱 ① (2026-12-15 architecture review): read the hub's own
+    /// **real** peer endpoint table back from the kernel (`wg show <if> dump`
+    /// endpoint column) — public key -> the address WireGuard last received
+    /// packets from. This is the true NAT mapping, strictly more truthful than
+    /// the heartbeat "HTTP source IP + self-reported listen port" guess; the
+    /// hub-side distribution layer merges it into the candidate list as
+    /// evidence ([`meshlet_domain::EndpointCandidate`] `kind` tagging happens
+    /// there). Peers that never handshaked simply carry no endpoint and are
+    /// absent — absence, never an invented address. Read failure is an error
+    /// (fail closed); an empty map is a legitimate "no live sessions" reading.
+    pub fn peer_endpoints_sync(&self) -> Result<BTreeMap<String, SocketAddrV4>, NetworkError> {
+        let dump = self.run(&["wg", "show", &self.interface, "dump"])?;
+        Ok(parse_wg_dump_peer_endpoints(&String::from_utf8_lossy(
+            &dump.stdout,
+        )))
     }
 
     /// Apply a direct peer (P2P, §12): `allowed-ips` only carries the peer's

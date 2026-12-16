@@ -4,7 +4,7 @@
 //! public address comes from the hub observing the HTTP source address; the agent never self-reports it (self-reports behind NAT are untrustworthy).
 
 use std::collections::BTreeMap;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 
 use crate::cidr::Ipv4Cidr;
 use crate::entities::{Device, DeviceId};
@@ -203,6 +203,29 @@ pub fn peer_endpoints_for(
     devices: &[Device],
     direct: &BTreeMap<DeviceId, DeviceDirectState>,
 ) -> Vec<PeerEndpoints> {
+    peer_endpoints_for_with_observed(scope_cidr, self_id, devices, direct, &BTreeMap::new())
+}
+
+/// Hub-side aggregation with the **kernel's real peer-endpoint read-back**
+/// merged in (P1 打洞引擎弱 ①, 2026-12-15 architecture review: "hub 已能看到
+/// 真实 WG 来源端点，是比 STUN 更便宜的候选源").
+///
+/// `observed` = the hub's own `wg show <if> dump` endpoint table (peer wg
+/// public key -> the address WireGuard last received packets from), read by the
+/// caller. It is strictly better evidence than the heartbeat guess
+/// (`observed_ip` + self-reported `listen_port`), so where it covers an
+/// address it **replaces** the guess for that IP; the merged list then flows
+/// through the same AGENT-ISO overlay filter and same-NAT suppression as every
+/// other candidate. An empty map (dataplane off / read failed / never
+/// handshaked) degrades to exactly [peer_endpoints_for]'s behaviour — absence
+/// of evidence never invents a candidate and never fails the distribution.
+pub fn peer_endpoints_for_with_observed(
+    scope_cidr: Ipv4Cidr,
+    self_id: &DeviceId,
+    devices: &[Device],
+    direct: &BTreeMap<DeviceId, DeviceDirectState>,
+    observed: &BTreeMap<String, SocketAddrV4>,
+) -> Vec<PeerEndpoints> {
     // Plan C (same-NAT suppression): the hub observed this device's own public
     // IP at heartbeat time. A peer whose public candidate shares that IP is
     // behind the same NAT — two endpoints on one public address cannot hairpin
@@ -215,7 +238,18 @@ pub fn peer_endpoints_for(
     let self_public_ip = direct
         .get(self_id)
         .and_then(|s| s.observed_ip)
-        .filter(|ip| !is_private_ip(*ip));
+        .filter(|ip| !is_private_ip(*ip))
+        // P1 ①: prefer the kernel's own reading of *this* host's public address
+        // (the hub's real WG endpoint) over the heartbeat source-IP guess —
+        // both are hub observations, the WG one is the mapping peers actually dial.
+        .or_else(|| {
+            devices
+                .iter()
+                .find(|d| &d.id == self_id)
+                .and_then(|d| observed.get(&d.public_key))
+                .map(|addr| *addr.ip())
+                .filter(|ip| !is_private_ip(*ip))
+        });
 
     let mut out = Vec::new();
     for device in devices {
@@ -232,6 +266,44 @@ pub fn peer_endpoints_for(
             continue;
         }
         let mut endpoints = endpoint_candidates(state.observed_ip, report);
+        // P1 打洞引擎弱 ①: merge the kernel's real endpoint read-back. The two
+        // sources can describe *different* paths (a peer on the hub's LAN sends
+        // WG via the LAN address while its HTTP egress shows the WAN address),
+        // so supersession is per face class, never blanket:
+        // - a real **public** mapping replaces the heartbeat-derived public
+        //   guess entirely — same face, but the true NAT mapping incl. port
+        //   (the HTTP source port is only a guess at it);
+        // - a real **private** address supersedes the guessed LAN candidate on
+        //   that IP (port may differ) but leaves the public guess alone — they
+        //   are different paths and a third-party peer may only reach one.
+        // A trusted Underlay face is operator config, not re-labelled by a
+        // kernel reading (and not duplicated beside it).
+        if let Some(real) = observed.get(&device.public_key) {
+            let real_ip = *real.ip();
+            if is_private_ip(real_ip) {
+                endpoints.retain(|c| !(c.kind == EndpointKind::Lan && c.ip == real_ip));
+            } else {
+                endpoints.retain(|c| c.kind != EndpointKind::Public);
+            }
+            let covered_by_underlay = endpoints
+                .iter()
+                .any(|c| c.ip == real_ip && c.kind == EndpointKind::Underlay);
+            if !covered_by_underlay {
+                let kind = if is_private_ip(real_ip) {
+                    EndpointKind::Lan
+                } else {
+                    EndpointKind::Public
+                };
+                let real_candidate = EndpointCandidate {
+                    ip: real_ip,
+                    port: real.port(),
+                    kind,
+                };
+                if !endpoints.contains(&real_candidate) {
+                    endpoints.push(real_candidate);
+                }
+            }
+        }
         // Defence in depth for AGENT-ISO-2/3: never hand a candidate that sits
         // inside the meshlet overlay itself (tunnel-in-tunnel hairpin). The
         // agent filters this too, but a stale/buggy agent must not receive it.
@@ -258,13 +330,14 @@ pub fn peer_endpoints_for(
 #[cfg(test)]
 mod tests {
     use super::{
-        endpoint_candidates, peer_endpoints_for, peer_versions_for, DeviceDirectState,
-        DirectEndpointReport, PeerEndpoints, PeerVersion,
+        endpoint_candidates, peer_endpoints_for, peer_endpoints_for_with_observed,
+        peer_versions_for, DeviceDirectState, DirectEndpointReport, PeerEndpoints, PeerVersion,
     };
     use crate::entities::{Device, DeviceId, DeviceStatus, NetworkId, Platform, SegmentId};
     use crate::p2p::test_support::{cidr, lan, public, OVERLAY};
     use crate::EndpointKind;
     use std::collections::BTreeMap;
+    use std::net::SocketAddrV4;
 
     fn device(id: &str, ip: &str, status: DeviceStatus) -> Device {
         Device {
@@ -610,6 +683,215 @@ mod tests {
             .iter()
             .any(|c| c.kind == EndpointKind::Public && c.ip.to_string() == "203.0.113.9"));
         assert!(list.iter().all(|p| p.device_id.0 != "dev-c"));
+    }
+
+    // --------------------------------- real WG endpoint merge (P1 ①) ----
+
+    /// Helper: build `observed` maps from `key -> "ip:port"` strings.
+    fn observed(map: &[(&str, &str)]) -> BTreeMap<String, SocketAddrV4> {
+        map.iter()
+            .map(|(k, addr)| (k.to_string(), addr.parse().unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn with_observed_empty_map_is_identical_to_the_legacy_distribution() {
+        // The dataplane-off / read-failed path must be byte-for-byte the old
+        // behaviour: absence of evidence never invents a candidate.
+        let devices = vec![
+            device("dev-a", "10.240.0.2", DeviceStatus::Active),
+            device("dev-b", "10.240.0.3", DeviceStatus::Active),
+        ];
+        let mut direct = BTreeMap::new();
+        direct.insert(
+            DeviceId("dev-a".into()),
+            DeviceDirectState {
+                observed_ip: Some("203.0.113.1".parse().unwrap()),
+                report: Some(report(51821, &["192.168.1.10"])),
+                links: Vec::new(),
+            },
+        );
+        let legacy =
+            peer_endpoints_for(cidr(OVERLAY), &DeviceId("dev-b".into()), &devices, &direct);
+        let merged = peer_endpoints_for_with_observed(
+            cidr(OVERLAY),
+            &DeviceId("dev-b".into()),
+            &devices,
+            &direct,
+            &BTreeMap::new(),
+        );
+        assert_eq!(legacy, merged);
+    }
+
+    #[test]
+    fn with_observed_public_mapping_replaces_the_heartbeat_public_guess() {
+        // The real NAT mapping (true port) supersedes the HTTP-source-IP +
+        // listen_port guess on the same face; LAN faces are untouched.
+        let devices = vec![
+            device("dev-a", "10.240.0.2", DeviceStatus::Active),
+            device("dev-b", "10.240.0.3", DeviceStatus::Active),
+        ];
+        let mut direct = BTreeMap::new();
+        direct.insert(
+            DeviceId("dev-a".into()),
+            DeviceDirectState {
+                observed_ip: Some("203.0.113.1".parse().unwrap()),
+                report: Some(report(51821, &["192.168.1.10"])),
+                links: Vec::new(),
+            },
+        );
+        let obs = observed(&[("pub-dev-a", "198.51.100.7:40001")]);
+        let list = peer_endpoints_for_with_observed(
+            cidr(OVERLAY),
+            &DeviceId("dev-b".into()),
+            &devices,
+            &direct,
+            &obs,
+        );
+        assert_eq!(list.len(), 1);
+        let eps = &list[0].endpoints;
+        assert!(
+            eps.contains(&public("198.51.100.7", 40001)),
+            "real mapping must be present: {eps:?}"
+        );
+        assert!(
+            !eps.contains(&public("203.0.113.1", 51821)),
+            "heartbeat public guess must be superseded: {eps:?}"
+        );
+        assert!(
+            eps.contains(&lan("192.168.1.10", 51821)),
+            "LAN face is a different path and survives: {eps:?}"
+        );
+    }
+
+    #[test]
+    fn with_observed_private_mapping_supersedes_only_the_same_ip_lan_guess() {
+        // A real private address tops the guessed LAN candidate on that IP
+        // (the port may differ) but leaves the public guess alone — the two
+        // describe different paths.
+        let devices = vec![
+            device("dev-a", "10.240.0.2", DeviceStatus::Active),
+            device("dev-b", "10.240.0.3", DeviceStatus::Active),
+        ];
+        let mut direct = BTreeMap::new();
+        direct.insert(
+            DeviceId("dev-a".into()),
+            DeviceDirectState {
+                observed_ip: Some("203.0.113.1".parse().unwrap()),
+                report: Some(report(51820, &["192.168.1.10"])),
+                links: Vec::new(),
+            },
+        );
+        // Real kernel mapping: same LAN IP, different port.
+        let obs = observed(&[("pub-dev-a", "192.168.1.10:51877")]);
+        let list = peer_endpoints_for_with_observed(
+            cidr(OVERLAY),
+            &DeviceId("dev-b".into()),
+            &devices,
+            &direct,
+            &obs,
+        );
+        assert_eq!(list.len(), 1);
+        let eps = &list[0].endpoints;
+        assert!(
+            eps.contains(&lan("192.168.1.10", 51877)),
+            "real LAN endpoint with true port must be present: {eps:?}"
+        );
+        assert!(
+            !eps.contains(&lan("192.168.1.10", 51820)),
+            "same-IP guessed LAN candidate must be superseded: {eps:?}"
+        );
+        assert!(
+            eps.contains(&public("203.0.113.1", 51820)),
+            "public guess is a different path and survives: {eps:?}"
+        );
+    }
+
+    #[test]
+    fn with_observed_does_not_relabel_a_trusted_underlay_face() {
+        // A trusted underlay address is operator config, not kernel evidence:
+        // the read-back must neither duplicate nor re-label it.
+        let devices = vec![
+            device("dev-a", "10.240.0.2", DeviceStatus::Active),
+            device("dev-b", "10.240.0.3", DeviceStatus::Active),
+        ];
+        let mut direct = BTreeMap::new();
+        direct.insert(
+            DeviceId("dev-a".into()),
+            DeviceDirectState {
+                observed_ip: None,
+                report: Some(DirectEndpointReport {
+                    listen_port: 51820,
+                    lan_addrs: vec![],
+                    underlay_addrs: vec!["100.64.0.9".parse().unwrap()],
+                    punch_suitability: None,
+                }),
+                links: Vec::new(),
+            },
+        );
+        // Kernel read-back reports the underlay IP as the WG endpoint source.
+        let obs = observed(&[("pub-dev-a", "100.64.0.9:51820")]);
+        let list = peer_endpoints_for_with_observed(
+            cidr(OVERLAY),
+            &DeviceId("dev-b".into()),
+            &devices,
+            &direct,
+            &obs,
+        );
+        assert_eq!(list.len(), 1);
+        let eps = &list[0].endpoints;
+        let underlay_hits = eps
+            .iter()
+            .filter(|c| c.ip.to_string() == "100.64.0.9")
+            .count();
+        assert_eq!(
+            underlay_hits, 1,
+            "underlay face must appear exactly once: {eps:?}"
+        );
+        assert_eq!(eps[0].kind, EndpointKind::Underlay);
+    }
+
+    #[test]
+    fn with_observed_self_public_ip_falls_back_to_the_real_wg_reading() {
+        // Same-NAT suppression: when the hub never observed a public HTTP
+        // source for *itself*, the real WG read-back of its own endpoint
+        // supplies the public IP that must be suppressed on peers.
+        let devices = vec![
+            device("dev-a", "10.240.0.2", DeviceStatus::Active),
+            device("dev-self", "10.240.0.3", DeviceStatus::Active),
+        ];
+        let mut direct = BTreeMap::new();
+        // dev-a's heartbeat guess points at the same public IP as self's WG mapping.
+        direct.insert(
+            DeviceId("dev-a".into()),
+            DeviceDirectState {
+                observed_ip: Some("180.152.54.66".parse().unwrap()),
+                report: Some(report(51820, &[])),
+                links: Vec::new(),
+            },
+        );
+        // Self has no public HTTP observation (private observed_ip) — only the
+        // kernel reading knows its public address.
+        direct.insert(
+            DeviceId("dev-self".into()),
+            DeviceDirectState {
+                observed_ip: Some("192.168.1.5".parse().unwrap()),
+                report: Some(report(51820, &[])),
+                links: Vec::new(),
+            },
+        );
+        let obs = observed(&[("pub-dev-self", "180.152.54.66:40001")]);
+        let list = peer_endpoints_for_with_observed(
+            cidr(OVERLAY),
+            &DeviceId("dev-self".into()),
+            &devices,
+            &direct,
+            &obs,
+        );
+        assert!(
+            list.is_empty(),
+            "same-NAT public face must be suppressed via the real self reading: {list:?}"
+        );
     }
 
     #[test]

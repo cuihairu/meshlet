@@ -47,6 +47,6 @@ pub use nat::{
     StunProbeOutcome,
 };
 pub use report::{
-    endpoint_candidates, peer_endpoints_for, peer_versions_for, public_candidate,
-    DeviceDirectState, DirectEndpointReport, PeerEndpoints, PeerVersion,
+    endpoint_candidates, peer_endpoints_for, peer_endpoints_for_with_observed, peer_versions_for,
+    public_candidate, DeviceDirectState, DirectEndpointReport, PeerEndpoints, PeerVersion,
 };

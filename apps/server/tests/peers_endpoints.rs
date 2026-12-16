@@ -39,6 +39,14 @@ impl meshlet_domain::ConfigApplyBackend for OkBackend {
 
 /// Build the router (dataplane off by default: this endpoint does not depend on the dataplane switch).
 async fn app() -> Router {
+    app_with_reader(meshlet_server::agent::unconfigured_peer_endpoints_reader()).await
+}
+
+/// Same as [app], but with an injected real-WG-endpoint reader (P1 打洞引擎弱 ①):
+/// tests exercise the kernel read-back merge without needing a live WireGuard
+/// interface. The default (unconfigured) reader yields an empty map, exactly
+/// like a control-plane-only deployment.
+async fn app_with_reader(reader: meshlet_server::agent::PeerEndpointsReader) -> Router {
     let pool = meshlet_server::store::connect("sqlite::memory:")
         .await
         .unwrap();
@@ -54,7 +62,8 @@ async fn app() -> Router {
             false,
         )
         .with_dataplane(meshlet_config::DataPlaneConfig::default())
-        .with_apply_backend(Arc::new(|_, _| Box::new(OkBackend))),
+        .with_apply_backend(Arc::new(|_, _| Box::new(OkBackend)))
+        .with_peer_endpoints_reader(reader),
     );
     meshlet_server::router(state)
 }
@@ -108,7 +117,12 @@ async fn admin_get(app: &Router, cookie: &str, path: &str) -> serde_json::Value 
 
 /// bootstrap → create network → create invite → first device joins. Returns the ctx and the first device's agent_token.
 async fn bootstrap(name: &str, public_key: &str) -> (Ctx, String) {
-    let app = app().await;
+    bootstrap_in(&app().await, name, public_key).await
+}
+
+/// [bootstrap] against an already-built router (used by the injected-reader tests).
+async fn bootstrap_in(app: &Router, name: &str, public_key: &str) -> (Ctx, String) {
+    let app = app.clone();
     let res = app
         .clone()
         .oneshot(
@@ -764,4 +778,80 @@ async fn no_forwarded_header_falls_back_to_socket() {
         endpoint_of_device(&ctx.app, &ctx.cookie, &ctx.network_id, &b_id).await;
     assert_eq!(observed.as_deref(), Some("127.0.0.1:51820"));
     assert_eq!(public, None, "回环观测不构成公网候选");
+}
+
+// ---------------------------------------------------------------------------
+// P1 打洞引擎弱 ①: the hub's real WG endpoint read-back merged into the
+// distributed candidates (injected reader, no live interface needed).
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn injected_real_wg_endpoint_supersedes_the_heartbeat_public_guess() {
+    // The reader reports B's *real* NAT mapping (different IP + true port);
+    // the distribution must carry it instead of the HTTP-source guess.
+    let reader: meshlet_server::agent::PeerEndpointsReader = Arc::new(|_net| {
+        let mut map = std::collections::BTreeMap::new();
+        map.insert(
+            "pub-peer-b".to_string(),
+            "198.51.100.7:40001"
+                .parse::<std::net::SocketAddrV4>()
+                .unwrap(),
+        );
+        Ok(map)
+    });
+    run_real_endpoint_merge(reader, |eps| {
+        let pub_candidates: Vec<_> = eps.iter().filter(|c| c["kind"] == "public").collect();
+        assert_eq!(pub_candidates.len(), 1, "{eps:?}");
+        assert_eq!(pub_candidates[0]["ip"], "198.51.100.7", "{eps:?}");
+        assert_eq!(pub_candidates[0]["port"], 40001, "{eps:?}");
+        assert!(
+            eps.iter().any(|c| c["ip"] == "192.168.1.51"),
+            "LAN face survives: {eps:?}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn injected_reader_error_degrades_to_heartbeat_only_candidates() {
+    // A failed kernel read (dataplane off / no privileges) must never fail
+    // the distribution — it degrades to exactly the heartbeat-only list.
+    let reader: meshlet_server::agent::PeerEndpointsReader =
+        Arc::new(|_net| Err("wg0 is down".to_string()));
+    run_real_endpoint_merge(reader, |eps| {
+        let pub_candidates: Vec<_> = eps.iter().filter(|c| c["kind"] == "public").collect();
+        assert_eq!(pub_candidates.len(), 1, "{eps:?}");
+        assert_eq!(pub_candidates[0]["ip"], "203.0.113.7", "{eps:?}");
+        assert_eq!(pub_candidates[0]["port"], 51820, "{eps:?}");
+    })
+    .await;
+}
+
+/// Shared fixture: bootstrap with the given reader, B heartbeats with a
+/// public observation (203.0.113.7:51820 guessed) + LAN, then asserts on the
+/// distributed endpoint list seen by A via `/agent/device/peers/endpoints`.
+async fn run_real_endpoint_merge(
+    reader: meshlet_server::agent::PeerEndpointsReader,
+    check: impl FnOnce(&Vec<serde_json::Value>),
+) {
+    let app = app_with_reader(reader).await;
+    let (ctx, a_token) = bootstrap_in(&app, "edge-merge", "pub-edge-merge").await;
+    let (_, b_token) = enroll(&ctx, "peer-b", "pub-peer-b").await;
+    assert_eq!(
+        heartbeat(
+            &ctx.app,
+            &b_token,
+            &["192.168.1.51"],
+            51820,
+            "203.0.113.7:40001"
+        )
+        .await,
+        StatusCode::OK
+    );
+    let (st, body) = agent_peers(&ctx.app, Some(&a_token)).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let arr = body.as_array().unwrap();
+    assert_eq!(arr.len(), 1, "{body}");
+    let eps = arr[0]["endpoints"].as_array().unwrap();
+    check(eps);
 }

@@ -143,6 +143,15 @@ async fn main() {
             )
         } else {
             meshlet_server::revision::unconfigured_backend_factory()
+        })
+        // P1 打洞引擎弱 ①: read the hub's real WG endpoint table back into
+        // /peers/endpoints candidate distribution. Dataplane off → the
+        // unconfigured reader yields an empty map, so a pure control-plane
+        // deployment keeps heartbeat-only candidates (behaviour unchanged).
+        .with_peer_endpoints_reader(if config.dataplane.enabled {
+            meshlet_server::agent::system_peer_endpoints_reader(config.dataplane.clone())
+        } else {
+            meshlet_server::agent::unconfigured_peer_endpoints_reader()
         }),
     );
     meshlet_server::convergence::start_recovery(state.clone());

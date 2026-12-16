@@ -164,6 +164,12 @@ impl MacSystemBackend {
         self.base.handshake_ages_sync()
     }
 
+    /// P1 打洞引擎弱 ①: no real peer endpoint read-back on macOS yet — the
+    /// placeholder base refuses explicitly (never invents an endpoint).
+    pub fn peer_endpoints_sync(&self) -> Result<BTreeMap<String, SocketAddrV4>, NetworkError> {
+        self.base.peer_endpoints_sync()
+    }
+
     pub fn set_direct_peer_sync(
         &self,
         public_key: &str,

@@ -3,6 +3,8 @@
 //! both platforms, testable on a local Linux box).
 
 use crate::{DevicePlan, NetworkSnapshot};
+use std::collections::BTreeMap;
+use std::net::SocketAddrV4;
 
 /// Parse the output of `wg show <if> latest-handshakes` (each line is `public key  handshake unix time  seconds ago`):
 /// returns public key → seconds ago. The third column wins (the age WireGuard already computed); when
@@ -54,6 +56,41 @@ pub fn parse_wg_dump_local_public_key(dump: &str) -> Option<String> {
 /// (empty / partial line) → `None` (the caller treats it as missing evidence and does not call it drift).
 pub fn parse_wg_dump_listen_port(dump: &str) -> Option<u16> {
     dump.lines().next()?.split_whitespace().nth(2)?.parse().ok()
+}
+
+/// Parse the **peer endpoint table** out of `wg show <if> dump` — public key → the address
+/// WireGuard last received packets from (P1 打洞引擎弱 ①, 2026-12-15 architecture review:
+/// the hub's own kernel already holds each peer's *real* NAT mapping, a strictly cheaper and
+/// more truthful candidate source than "heartbeat HTTP source IP + self-reported listen port").
+///
+/// Dump column order (shared by Linux `wg` and Windows `wg.exe`): line 0 is this interface
+/// (private key, public key, listen port, …) and each following line is
+/// `pubkey presharedkey endpoint allowed-ips …`. Skipped as missing evidence, never invented:
+/// the interface line, lines failing the 44-char base64 public-key identity check, `(none)`
+/// (peer never handshaked / no endpoint set), unspecified addresses, port 0, and non-IPv4
+/// endpoints (meshlet is IPv4-only). Pure function, covered directly by unit tests.
+pub fn parse_wg_dump_peer_endpoints(dump: &str) -> BTreeMap<String, SocketAddrV4> {
+    dump.lines()
+        .skip(1) // line 0 is this interface, not a peer
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let public_key = fields.next()?;
+            if public_key.len() != 44 || !public_key.ends_with('=') {
+                return None;
+            }
+            // fields: [0] pubkey, [1] presharedkey, [2] endpoint — after `next()` the
+            // iterator sits on the preshared key, so `nth(1)` yields the endpoint.
+            let endpoint = fields.nth(1)?;
+            if endpoint == "(none)" {
+                return None;
+            }
+            let addr: SocketAddrV4 = endpoint.parse().ok()?;
+            if addr.ip().is_unspecified() || addr.port() == 0 {
+                return None;
+            }
+            Some((public_key.to_string(), addr))
+        })
+        .collect()
 }
 
 /// Item-by-item reconciliation between the plan and the kernel snapshot (a pure function, no IO,
@@ -372,5 +409,48 @@ mod device_plan_matches_tests {
             parse_wg_dump_local_public_key("priv\tPLACEHOLDER\t51820\t0\n"),
             None
         );
+    }
+
+    /// P1 打洞引擎弱 ① (2026-12-15 architecture review): the hub's own
+    /// `wg show dump` carries each peer's **real** endpoint — the address
+    /// WireGuard last received packets from (the true NAT mapping), a strictly
+    /// more truthful candidate source than "heartbeat HTTP source IP +
+    /// self-reported listen port". Missing evidence is never invented: the
+    /// interface line, `(none)` (never handshaked), port 0 / unspecified /
+    /// non-IPv4 endpoints, and lines failing the public-key identity check
+    /// are all skipped.
+    #[test]
+    fn wg_dump_peer_endpoints_read_the_real_kernel_mapping() {
+        let key_a = "A".repeat(43) + "=";
+        let key_b = "B".repeat(43) + "=";
+        let key_c = "C".repeat(43) + "=";
+        let dump = format!(
+            "priv {key_a} 51820 0\n\
+             {key_a} (none) 203.0.113.7:51821 10.240.0.2/32 0 0 0 0\n\
+             {key_b} (none) (none) 10.240.0.3/32 0 0 0 0\n\
+             {key_c} (none) 192.168.1.50:51821 10.240.0.4/32 0 0 0 0\n\
+             garbage-line\n\
+             0.0.0.0 (none) 0.0.0.0:0 10.240.0.5/32 0 0 0 0\n\
+             {bad} (none) 198.51.100.9:51821 10.240.0.6/32 0 0 0 0\n",
+            bad = "D".repeat(44), // 44 chars but no trailing '=' -> not a key identity
+        );
+        let endpoints = parse_wg_dump_peer_endpoints(&dump);
+
+        // Real mapping read back for A (public) and C (private — still real
+        // evidence; classification into Lan/Public happens in the domain layer,
+        // the parser only reports what the kernel holds).
+        assert_eq!(endpoints.len(), 2, "{endpoints:?}");
+        assert_eq!(
+            endpoints[&key_a],
+            "203.0.113.7:51821".parse::<SocketAddrV4>().unwrap()
+        );
+        assert_eq!(
+            endpoints[&key_c],
+            "192.168.1.50:51821".parse::<SocketAddrV4>().unwrap()
+        );
+
+        // Empty / interface-only tables yield nothing.
+        assert!(parse_wg_dump_peer_endpoints("").is_empty());
+        assert!(parse_wg_dump_peer_endpoints(&format!("priv {key_a} 51820 0\n")).is_empty());
     }
 }

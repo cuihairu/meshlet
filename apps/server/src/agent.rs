@@ -23,7 +23,9 @@ use meshlet_domain::{
 };
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
-use std::net::SocketAddr;
+use std::collections::BTreeMap;
+use std::net::{SocketAddr, SocketAddrV4};
+use std::sync::Arc;
 
 use crate::auth::SharedAppState;
 use crate::service;
@@ -187,6 +189,48 @@ fn real_ip_client(headers: &HeaderMap) -> Option<std::net::Ipv4Addr> {
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
+
+/// P1 打洞引擎弱 ① (2026-12-15 architecture review): reader for this host's
+/// **real** WireGuard peer-endpoint table — peer wg public key → the live NAT
+/// mapping the kernel last received packets from. The `peers/endpoints`
+/// handlers merge this as extra candidate evidence
+/// ([`meshlet_domain::peer_endpoints_for_with_observed`]), strictly better
+/// than the heartbeat "HTTP source IP + self-reported listen port" guess.
+///
+/// `Ok(empty)` is a legitimate "no live sessions" reading; `Err` means the
+/// reading is unavailable (interface down, no privileges, dataplane off) and
+/// the caller degrades to heartbeat-only candidates — a missing reading never
+/// fails candidate distribution and never invents an endpoint.
+pub type PeerEndpointsReader =
+    Arc<dyn Fn(&str) -> Result<BTreeMap<String, SocketAddrV4>, String> + Send + Sync>;
+
+/// Default reader: the data plane is not wired up, so there is no endpoint
+/// table to read — an empty map, i.e. exactly the pre-read behaviour
+/// (`[dataplane] enabled = false` never touches the kernel).
+pub fn unconfigured_peer_endpoints_reader() -> PeerEndpointsReader {
+    Arc::new(|_interface: &str| Ok(BTreeMap::new()))
+}
+
+/// Production reader (P1 ①): builds the platform `SystemBackend` bound to the
+/// network's managed interface and reads the real endpoint table from it.
+/// Installed by `main` only when `[dataplane] enabled = true`.
+///
+/// `network_id` → interface goes through [`crate::revision::network_dataplane`]
+/// (net-1 keeps `wg0`, net-N → `mltN`), the same mapping the hub apply path
+/// uses, so the read always names the interface that actually carries the
+/// peers. A read error is returned as `Err` (the handler logs and degrades);
+/// it never fabricates candidates.
+pub fn system_peer_endpoints_reader(
+    dataplane: meshlet_config::DataPlaneConfig,
+) -> PeerEndpointsReader {
+    Arc::new(move |network_id: &str| {
+        let scoped = crate::revision::network_dataplane(&dataplane, network_id)?;
+        let backend = meshlet_network::SystemBackend::new().with_interface(scoped.interface);
+        backend
+            .peer_endpoints_sync()
+            .map_err(|error| error.to_string())
+    })
+}
 
 #[derive(Debug)]
 pub enum AgentApiError {
@@ -738,11 +782,16 @@ pub(crate) async fn peers_endpoints_handler(
             "device {device_id} has no segment assignment"
         )));
     };
-    let peers = meshlet_domain::peer_endpoints_for(
+    // P1 打洞引擎弱 ①: merge the hub's real WG endpoint read-back as extra
+    // candidate evidence. A failed/absent reading degrades to heartbeat-only
+    // candidates (logged, distribution never fails on missing evidence).
+    let observed = observed_peer_endpoints(&state, &network_id);
+    let peers = meshlet_domain::peer_endpoints_for_with_observed(
         source_segment.cidr,
         &device_id,
         guard.registry.devices(),
         &guard.direct_states,
+        &observed,
     );
     Ok(Json(peers))
 }
@@ -789,11 +838,38 @@ pub(crate) async fn agent_peers_endpoints_handler(
             "device {device_id} has no segment assignment"
         )));
     };
-    let peers = meshlet_domain::peer_endpoints_for(
+    // P1 打洞引擎弱 ①: same real-endpoint merge as [`peers_endpoints_handler`].
+    let observed = observed_peer_endpoints(&state, &network_id);
+    let peers = meshlet_domain::peer_endpoints_for_with_observed(
         source_segment.cidr,
         &device_id,
         guard.registry.devices(),
         &guard.direct_states,
+        &observed,
     );
     Ok(Json(peers))
+}
+
+/// Read this hub's real WG peer-endpoint table for one network (P1 ①): the
+/// injected reader builds the platform backend on the network's managed
+/// interface and returns `key -> SocketAddrV4`. Any failure (dataplane off /
+/// interface down / no privileges) logs once and yields an empty map — a
+/// missing reading degrades to heartbeat-only candidates and never fails the
+/// distribution. Called with the mesh lock held (the reader is a bounded
+/// kernel read, same discipline as the other handler-side readings).
+fn observed_peer_endpoints(
+    state: &SharedAppState,
+    network_id: &str,
+) -> BTreeMap<String, SocketAddrV4> {
+    match (state.peer_endpoints_reader)(network_id) {
+        Ok(map) => map,
+        Err(error) => {
+            tracing::debug!(
+                %error,
+                network_id,
+                "real WG peer endpoint read unavailable; distributing heartbeat-only candidates"
+            );
+            BTreeMap::new()
+        }
+    }
 }

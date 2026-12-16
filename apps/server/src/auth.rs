@@ -93,6 +93,13 @@ pub struct AppState {
     /// private key file); when `enabled = false`,
     /// `GET /agent/device/desired` returns 503.
     pub dataplane: meshlet_config::DataPlaneConfig,
+    /// P1 打洞引擎弱 ① (2026-12-15 architecture review): the hub's **real**
+    /// WG peer-endpoint reader (peer wg public key → the live NAT mapping the
+    /// kernel observed), merged into `peers/endpoints` as extra candidate
+    /// evidence. Default = no reading (`[dataplane] enabled = false` keeps
+    /// the pre-read behaviour byte for byte); tests inject a fixture to
+    /// exercise the merge end to end.
+    pub peer_endpoints_reader: crate::agent::PeerEndpointsReader,
     /// SSH alias distribution section (in production from `[ssh_config]`): `None` =
     /// the hub side is not enabled, so the plan carries no `ssh_config` section;
     /// `Some` = the plan carries the alias table of all Active nodes in the mesh.
@@ -142,6 +149,7 @@ impl AppState {
             backup_dir: None,
             tunnel_mtu: None,
             dataplane: meshlet_config::DataPlaneConfig::default(),
+            peer_endpoints_reader: crate::agent::unconfigured_peer_endpoints_reader(),
             ssh_config: None,
             trusted_proxies: meshlet_config::TrustedProxyConfig::default(),
             release_index: Vec::new(),
@@ -173,6 +181,16 @@ impl AppState {
     /// branch).
     pub fn with_dataplane(mut self, dataplane: meshlet_config::DataPlaneConfig) -> Self {
         self.dataplane = dataplane;
+        self
+    }
+
+    /// Inject the real WG peer-endpoint reader (P1 打洞引擎弱 ①). In
+    /// production `main` installs a [`crate::agent::system_peer_endpoints_reader`]
+    /// when `[dataplane] enabled = true`; tests inject a fixture. The default
+    /// (`unconfigured_peer_endpoints_reader`) reads nothing, so a pure
+    /// control-plane deployment keeps its exact pre-read behaviour.
+    pub fn with_peer_endpoints_reader(mut self, reader: crate::agent::PeerEndpointsReader) -> Self {
+        self.peer_endpoints_reader = reader;
         self
     }
 

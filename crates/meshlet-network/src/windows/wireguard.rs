@@ -214,6 +214,35 @@ impl WindowsNetworkBackend {
             .collect())
     }
 
+    /// P1 打洞引擎弱 ① (2026-12-15 architecture review): read this tunnel's
+    /// **real** peer endpoint table back from the wireguard-nt driver
+    /// (`get_config`, one round trip, same discipline as
+    /// [`Self::handshake_ages_sync`]): peer public key -> the address
+    /// WireGuard last received packets from — the true NAT mapping incl.
+    /// port, strictly more truthful than the heartbeat "HTTP source IP +
+    /// self-reported listen port" guess. Never handshaked / unspecified
+    /// endpoints are skipped (absence, never an invented address); a read
+    /// failure is an error (fail closed), the caller degrades to "no extra
+    /// evidence" without failing candidate distribution.
+    pub fn peer_endpoints_sync(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, std::net::SocketAddrV4>, NetworkError> {
+        let adapter = self.nt_session()?;
+        let config = Self::nt_config(&adapter)?;
+        Ok(config
+            .peers
+            .iter()
+            .filter_map(|peer| match peer.endpoint {
+                std::net::SocketAddr::V4(addr)
+                    if !addr.ip().is_unspecified() && addr.port() != 0 =>
+                {
+                    Some((BASE64.encode(peer.public_key), addr))
+                }
+                _ => None,
+            })
+            .collect())
+    }
+
     /// P2P direct connect peer push (§12): driver-side single-peer patch —
     /// same parameter shape as Linux
     /// [`crate::linux::LinuxNetworkBackend::set_direct_peer_sync`]
