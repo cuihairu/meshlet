@@ -1625,6 +1625,7 @@ fn punch_plan(
         &BTreeMap::new(),
         &PathHealthContext::inert(),
         local,
+        usize::MAX,
     )
 }
 
@@ -1768,6 +1769,7 @@ fn both_costly_leaves_lan_faces_and_established_links_alone() {
         &BTreeMap::new(),
         &PathHealthContext::inert(),
         Some(&costly()),
+        usize::MAX,
     );
     assert!(
         !updates
@@ -1806,6 +1808,7 @@ fn task84_lan_face_does_not_flip_to_underlay_on_a_single_jitter_round() {
         &BTreeMap::new(),
         &PathHealthContext::inert(),
         None,
+        usize::MAX,
     );
     assert!(u1.iter().any(|u| matches!(u, DirectUpdate::Promote { endpoint, .. } if *endpoint == lan_face.socket())),
         "round 1 promotes via the LAN face");
@@ -1827,6 +1830,7 @@ fn task84_lan_face_does_not_flip_to_underlay_on_a_single_jitter_round() {
         &BTreeMap::new(),
         &PathHealthContext::inert(),
         None,
+        usize::MAX,
     );
     assert!(
         u2.is_empty(),
@@ -1849,6 +1853,7 @@ fn task84_lan_face_does_not_flip_to_underlay_on_a_single_jitter_round() {
         &BTreeMap::new(),
         &PathHealthContext::inert(),
         None,
+        usize::MAX,
     );
     assert!(
         u3.is_empty(),

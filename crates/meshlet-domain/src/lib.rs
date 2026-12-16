@@ -59,10 +59,12 @@ pub use p2p::{
     peer_versions_for, punch_suitability, punch_worth_attempting, DeviceDirectState,
     DirectCandidateStatus, DirectDecision, DirectEndpointReport, DirectLinkStatus, DirectPeerError,
     EndpointCandidate, EndpointKind, FaceStabilizer, NatMappingBehavior, PeerEndpoints,
-    PeerLinkAction, PeerLinkState, PeerVersion, ProbeResult, PunchSuitability, StunFailure,
+    PeerLinkAction, PeerLinkState, PeerVersion, ProbeResult, PunchRound, PunchRoundOutcome,
+    PunchSession, PunchSessionEnd, PunchSessionRegistry, PunchSuitability, StunFailure,
     StunProbeOutcome, DIRECT_HEALTH_WINDOW_SECS, DIRECT_PERSISTENT_KEEPALIVE_SECS,
     DIRECT_PROBE_INTERVAL_SECS, DIRECT_PROMOTE_FRESH_SECS, FACE_SWITCH_CONFIRM_ROUNDS,
-    FACE_SWITCH_COOLDOWN_ROUNDS, MAX_PROMOTE_ATTEMPTS,
+    FACE_SWITCH_COOLDOWN_ROUNDS, MAX_OPEN_PUNCH_SESSIONS, MAX_PROMOTE_ATTEMPTS,
+    PUNCH_SESSION_TTL_ROUNDS,
 };
 pub use peer_routes::{
     all_published_routes, client_hub_peer_allowed_ips, hub_device_peers, hub_peer_allowed_ips,

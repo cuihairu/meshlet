@@ -120,6 +120,20 @@ pub fn decide_direct_path(
     decide_direct_path_with_trust(my_lan_subnets, &[], peer_candidates)
 }
 
+impl DirectDecision {
+    /// The candidate carried by this decision (`None` for
+    /// [`DirectDecision::Relay`]) — the face a `Promote` would dial, used by
+    /// the punch-session ledger to key sessions on the dialed face.
+    pub fn candidate(self) -> Option<EndpointCandidate> {
+        match self {
+            DirectDecision::SameLan(c)
+            | DirectDecision::TrustedUnderlay(c)
+            | DirectDecision::HolePunch(c) => Some(c),
+            DirectDecision::Relay => None,
+        }
+    }
+}
+
 /// Whether a candidate is a trusted underlay face: explicitly tagged `Underlay`
 /// **and** its address falls inside one of the operator-configured CIDRs. The
 /// kind tag alone never suffices (a peer could label an arbitrary address).

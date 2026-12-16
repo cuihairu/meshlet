@@ -75,6 +75,7 @@ fn filter_and_plan(
         &BTreeMap::new(),
         &crate::direct::PathHealthContext::inert(),
         None,
+        usize::MAX,
     )
     .0
 }

@@ -31,9 +31,10 @@ use meshlet_domain::{
     arbitrate_path_health, classify_probe, classify_promote_probe, decide_direct_path_with_trust,
     direct_peer_allowed_ips, is_lan_reachable, is_trusted_underlay, on_probe, DirectDecision,
     DirectLinkStatus, EndpointCandidate, EndpointKind, HandshakeEvidence, Ipv4Cidr, PathSignals,
-    PathVerdict, PeerEndpoints, PeerLinkAction, PeerLinkState, ProbeEvidence, TrafficEvidence,
-    DIRECT_HEALTH_WINDOW_SECS, DIRECT_PERSISTENT_KEEPALIVE_SECS, DIRECT_PROMOTE_FRESH_SECS,
-    MAX_PROMOTE_ATTEMPTS,
+    PathVerdict, PeerEndpoints, PeerLinkAction, PeerLinkState, ProbeEvidence, PunchRound,
+    PunchSessionEnd, PunchSessionRegistry, TrafficEvidence, DIRECT_HEALTH_WINDOW_SECS,
+    DIRECT_PERSISTENT_KEEPALIVE_SECS, DIRECT_PROMOTE_FRESH_SECS, MAX_OPEN_PUNCH_SESSIONS,
+    MAX_PROMOTE_ATTEMPTS, PUNCH_SESSION_TTL_ROUNDS,
 };
 
 /// Per-peer direct-connection management state (domain state machine state +
@@ -112,6 +113,14 @@ pub struct DirectManager {
     nat_verdict: Option<meshlet_domain::PunchSuitability>,
     /// NET-STAB-11: when the last STUN evidence round ran (the cadence gate).
     last_nat_probe: Option<std::time::Instant>,
+    /// P1 打洞事务 (PunchSession): one open hole-punch spend per peer at a
+    /// *public* face — TTL / cancel / budget ledger, round-driven by
+    /// [`DirectManager::apply_plan`] (one reconcile round per call, same
+    /// discipline as the FLIP-002 backoff). Public promotes open / supersede,
+    /// pending keeps refresh the idle clock, terminal verdicts close, and the
+    /// budget gates the next Relay→public promote. `Default` = empty registry
+    /// (restart starts with zero open sessions).
+    punch_sessions: PunchSessionRegistry,
 }
 
 /// NET-STAB-11: STUN evidence cadence — one round per interval (NAT mappings
@@ -281,6 +290,17 @@ impl DirectManager {
             underlay_changed: health.underlay_changed,
             traffic: &self.traffic_evidence,
         };
+        // P1 打洞事务: one registry round per reconcile — reap the sessions
+        // that closed *last* round (a terminal record keeps one full round of
+        // diagnostic visibility, reaped here) and advance the TTL clock before
+        // this round's verdicts observe it.
+        self.punch_sessions.tick();
+        // P1 打洞事务: free PunchSession slots at round start — the planner
+        // decrements once per public promote, so one busy round can never
+        // oversubscribe MAX_OPEN_PUNCH_SESSIONS (the registry records the
+        // spends only after the batch).
+        let free_punch_slots =
+            MAX_OPEN_PUNCH_SESSIONS.saturating_sub(self.punch_sessions.open_count());
         let (updates, mut records) = plan_updates_logged_with_trust(
             wanted,
             my_lan_subnets,
@@ -295,10 +315,167 @@ impl DirectManager {
             suppress_promote,
             &health,
             self.nat_verdict.as_ref(),
+            free_punch_slots,
         );
         // NET-STAB-11: advisory NAT-evidence annotation on punch-exhausted
         // demotes (the decision log and mode_flip events render this reason).
         self.annotate_punch_failure(&mut records);
+        // P1 打洞事务: feed one PunchSession verdict per managed peer per
+        // round (the planner produced the batch; the registry records the
+        // spend / refresh / close). Verdict priority follows what this round
+        // actually did: a demote closes, a promote opens (public face) or
+        // supersedes (LAN/underlay face — no NAT spend), otherwise the state
+        // itself is the verdict (pending keeps the idle clock fresh, direct
+        // closes as handshake-verified, relay runs the TTL stale check).
+        for peer in wanted {
+            let key = peer.public_key.as_str();
+            let state = self
+                .peers
+                .get(key)
+                .map(|p| p.state)
+                .unwrap_or(PeerLinkState::Relay);
+            let promote_issued = updates.iter().any(
+                |u| matches!(u, DirectUpdate::Promote { public_key, .. } if public_key == key),
+            );
+            let demote_issued = updates
+                .iter()
+                .any(|u| matches!(u, DirectUpdate::Demote { public_key } if public_key == key));
+            let session_face = self.punch_sessions.latest(key).map(|s| s.target);
+            let active_face = self.peers.get(key).and_then(|p| p.last_direct);
+            if demote_issued {
+                // Fell back this round (attempts exhausted / degraded /
+                // handshake stale): close the spend. Evictions outside the
+                // candidate set are not in `wanted` — retain_live cancels
+                // those below.
+                if let Some(target) = session_face.or(active_face) {
+                    self.punch_sessions
+                        .observe(key, target, PunchRound::Demoted);
+                }
+                continue;
+            }
+            if promote_issued {
+                // The face actually dialed this round (the planner commits
+                // every promote variant to `last_direct`).
+                let Some(face) = active_face else {
+                    continue;
+                };
+                // Pending → Direct verification also issues a Promote (the
+                // /32 install after the fresh handshake): that is the spend
+                // landing, not a new one — close as handshake-verified.
+                let pending_verified = records.iter().any(|r| {
+                    r.public_key == key
+                        && r.action == "promote"
+                        && r.from_mode == "direct_pending"
+                        && r.to_mode == "p2p_direct"
+                });
+                if pending_verified {
+                    if let Some(target) = session_face.or(active_face) {
+                        self.punch_sessions
+                            .observe(key, target, PunchRound::HandshakeVerified);
+                    }
+                    continue;
+                }
+                if face.kind == EndpointKind::Public {
+                    self.punch_sessions.observe(key, face, PunchRound::Promote);
+                } else {
+                    // LAN / trusted-underlay face: no NAT mapping is spent,
+                    // so no session opens — and any open public session for
+                    // this peer is superseded by the new face.
+                    self.punch_sessions.observe(key, face, PunchRound::Cancel);
+                }
+                continue;
+            }
+            let Some(target) = session_face.or(active_face) else {
+                continue;
+            };
+            let round = match state {
+                PeerLinkState::DirectPending { .. } => PunchRound::PendingKeep,
+                PeerLinkState::Direct => PunchRound::HandshakeVerified,
+                // Relay with no action this round: TTL safety net (a session
+                // left open with no verdict goes stale after
+                // PUNCH_SESSION_TTL_ROUNDS and frees its budget slot; no
+                // session = a no-op).
+                PeerLinkState::Relay => PunchRound::StaleCheck,
+            };
+            self.punch_sessions.observe(key, target, round);
+        }
+        // Peers that left the candidate set: cancel their sessions here (the
+        // planner's stale demote already covers the update side) — before the
+        // end-label pass so an eviction's `cancel` verdict rides its demote
+        // record.
+        let wanted_keys: Vec<String> = wanted.iter().map(|p| p.public_key.clone()).collect();
+        self.punch_sessions.retain_live(&wanted_keys);
+        // P1 打洞事务: terminal closes append the end label to
+        // the planner's terminal record (after annotate_punch_failure, so
+        // `records.last()` still holds the planner's own record for existing
+        // assertions); stale closes get one diagnostic record each. All
+        // appended after the planner wrote the batch.
+        let mut end_labels: Vec<(usize, String)> = Vec::new();
+        for (idx, record) in records.iter().enumerate() {
+            let Some(session) = self.punch_sessions.latest(&record.public_key) else {
+                continue;
+            };
+            let Some(end) = session.ended else {
+                continue;
+            };
+            // Only the record that *caused* (or survived alongside) the close
+            // claims the label — a different-action record in the same batch
+            // must not. `stale` never rides a planner record: it gets its own
+            // `punch_stale` diagnostic below.
+            let matches_action = matches!(
+                (record.action, end),
+                ("demote", PunchSessionEnd::Demoted | PunchSessionEnd::Cancelled)
+                    | ("promote", PunchSessionEnd::HandshakeVerified | PunchSessionEnd::Cancelled)
+            );
+            if !matches_action {
+                continue;
+            }
+            // One label per peer per batch: the record that ends the batch for
+            // this peer (planner records are per-peer sequential).
+            let last = records[idx + 1..]
+                .iter()
+                .all(|l| l.public_key != record.public_key);
+            if last {
+                end_labels.push((idx, format!("; punch session: {}", end.as_str())));
+            }
+        }
+        for (idx, label) in end_labels {
+            records[idx].reason.push_str(&label);
+        }
+        // Stale closes (TTL exceeded): the planner issued no terminal this
+        // round, so one diagnostic record per affected peer stands in for
+        // them. The session stays visible one more round (reaped by the
+        // next tick) for `open_count` / latest() consumers.
+        let stale_keys: Vec<String> = self
+            .peers
+            .keys()
+            .filter(|key| {
+                self.punch_sessions
+                    .latest(key)
+                    .is_some_and(|s| s.ended == Some(PunchSessionEnd::Stale))
+            })
+            .cloned()
+            .collect();
+        for key in stale_keys {
+            let peer = self.peers.get(&key);
+            let from_mode = peer.map(|p| mode_str(p.state)).unwrap_or("hub_relay");
+            records.push(PeerDecisionRecord {
+                public_key: key,
+                peer_name: peer.map(|p| p.peer_name.clone()).unwrap_or_default(),
+                from_mode,
+                to_mode: from_mode,
+                action: "punch_stale",
+                reason: format!(
+                    "punch session closed: stale (idle > {PUNCH_SESSION_TTL_ROUNDS} rounds)"
+                ),
+                handshake_age_secs: None,
+                degraded: false,
+                endpoint: peer.map(|p| p.endpoint.clone()).unwrap_or_default(),
+            });
+        }
+        // Budget defer verdict: emitted by the planner's gate itself (the
+        // `punch_budget == 0` arm above) — nothing to append here; the
+        // records already carry `punch deferred: open punch sessions at budget`.
         (updates, records)
     }
 
@@ -338,13 +515,39 @@ impl DirectManager {
 
     /// Direct toggle turned off: clear management state and fall back all
     /// established direct links (hand back to hub). Returns the actions to
-    /// issue (all [DirectUpdate::Demote]).
+    /// issue (all [DirectUpdate::Demote]). Every open punch session is
+    /// cancelled too — the toggle off is an administrative cancel (P1
+    /// 打洞事务), never a stale/TTL death.
     pub fn demote_all(&mut self) -> Vec<DirectUpdate> {
         let keys: Vec<String> = self.peers.keys().cloned().collect();
+        for key in &keys {
+            self.punch_sessions.observe(
+                key,
+                EndpointCandidate::public(Ipv4Addr::UNSPECIFIED, 0),
+                PunchRound::Cancel,
+            );
+        }
         self.peers.clear();
         keys.into_iter()
             .map(|public_key| DirectUpdate::Demote { public_key })
             .collect()
+    }
+
+    /// P1 打洞事务: the open punch-session count (SLO / diagnostics).
+    pub fn open_punch_sessions(&self) -> usize {
+        self.punch_sessions.open_count()
+    }
+
+    /// P1 打洞事务: this peer's live punch session (`None` = none / closed).
+    pub fn punch_session(&self, public_key: &str) -> Option<&meshlet_domain::PunchSession> {
+        self.punch_sessions.get(public_key)
+    }
+
+    /// P1 打洞事务: record a punch the **peer** landed toward us (the
+    /// bidirectional rendezvous half — the peer spends its own budget, we
+    /// mirror the session so the evidence chain sees both directions).
+    pub fn note_peer_punch(&mut self, public_key: &str, target: EndpointCandidate) {
+        self.punch_sessions.note_peer_initiated(public_key, target);
     }
 
     /// Persist the keep set (`{state_dir}/direct.json`): the restart recovery
@@ -665,6 +868,10 @@ pub fn plan_updates_logged(
         // Legacy callers pass no local NAT evidence: the punch-budget gate
         // then cannot fire (absence of evidence never suppresses a punch).
         None,
+        // ...and no punch-session table: an unlimited slot budget, so the
+        // session-budget defer never fires either (tests / callers without
+        // the registry keep pre-PunchSession behaviour).
+        usize::MAX,
     )
 }
 
@@ -688,7 +895,16 @@ pub fn plan_updates_logged_with_trust(
     // in the punch-budget gate below — only both ends `Costly` defers a
     // public punch.
     nat_verdict: Option<&meshlet_domain::PunchSuitability>,
+    // P1 打洞事务: free PunchSession slots at round start (open sessions <
+    // MAX_OPEN_PUNCH_SESSIONS). Consulted in the same Relay→HolePunch arm as
+    // the NAT-evidence gate — pending / established links keep waiting on
+    // their own evidence clock, never yanked by the budget. Decremented once
+    // per public promote this round, so one busy round can never oversubscribe
+    // the budget (the registry records the spends only after the batch).
+    // `usize::MAX` = no gate (legacy callers).
+    punch_budget: usize,
 ) -> (Vec<DirectUpdate>, Vec<PeerDecisionRecord>) {
+    let mut punch_budget = punch_budget;
     let mut updates = Vec::new();
     let mut records = Vec::new();
 
@@ -935,9 +1151,20 @@ pub fn plan_updates_logged_with_trust(
         // older peer) keeps attempting: absence of evidence never suppresses
         // the punch (the row's red line). Defer only — the peer stays on
         // relay, demote and degradation checks are untouched.
+        //
+        // P1 打洞事务: the same Relay→HolePunch arm also consults the
+        // PunchSession budget (open sessions < MAX_OPEN_PUNCH_SESSIONS) — a
+        // half-open punch transaction is a spend, and beyond the budget the
+        // next public promote waits a round instead of piling on. Same
+        // defer-only shape: pending / established links are never yanked
+        // (they keep their own evidence clock, exactly like the NAT gate).
         if matches!(state, PeerLinkState::Relay)
             && matches!(decision, DirectDecision::HolePunch(_))
-            && !meshlet_domain::punch_worth_attempting(nat_verdict, peer.punch_suitability.as_ref())
+            && (punch_budget == 0
+                || !meshlet_domain::punch_worth_attempting(
+                    nat_verdict,
+                    peer.punch_suitability.as_ref(),
+                ))
         {
             let behavior_label = |v: Option<&meshlet_domain::PunchSuitability>| match v {
                 Some(meshlet_domain::PunchSuitability::Costly { behavior }) => behavior.as_str(),
@@ -950,11 +1177,17 @@ pub fn plan_updates_logged_with_trust(
                 from_mode: "hub_relay",
                 to_mode: "hub_relay",
                 action: "defer",
-                reason: format!(
-                    "punch deferred by nat evidence: local {} and remote {} mappings both per-destination — hub-observed endpoints miss in both directions",
-                    behavior_label(nat_verdict),
-                    behavior_label(peer.punch_suitability.as_ref()),
-                ),
+                reason: if punch_budget == 0 {
+                    format!(
+                        "punch deferred: open punch sessions at budget ({MAX_OPEN_PUNCH_SESSIONS})"
+                    )
+                } else {
+                    format!(
+                        "punch deferred by nat evidence: local {} and remote {} mappings both per-destination — hub-observed endpoints miss in both directions",
+                        behavior_label(nat_verdict),
+                        behavior_label(peer.punch_suitability.as_ref()),
+                    )
+                },
                 handshake_age_secs: handshake_ages.get(&key).copied(),
                 degraded: degraded.get(&key).copied().unwrap_or(false),
                 endpoint: String::new(),
@@ -1335,6 +1568,17 @@ pub fn plan_updates_logged_with_trust(
                     // (or is an endpoint re-selection) and may own the /32.
                     verified: !matches!(state, PeerLinkState::Relay),
                 });
+                // P1 打洞事务: a Relay→public (HolePunch) promote spends one
+                // session slot this round; LAN / underlay faces spend nothing
+                // (no NAT mapping). Decremented here so a busy round can never
+                // oversubscribe MAX_OPEN_PUNCH_SESSIONS — the registry records
+                // the spends after the batch.
+                if punch_budget != usize::MAX
+                    && matches!(state, PeerLinkState::Relay)
+                    && matches!(path, DirectDecision::HolePunch(_))
+                {
+                    punch_budget = punch_budget.saturating_sub(1);
+                }
             }
         }
     }

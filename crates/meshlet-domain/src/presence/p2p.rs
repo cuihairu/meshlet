@@ -25,6 +25,7 @@ mod allowed_ips;
 mod endpoint;
 mod link;
 mod nat;
+mod punch;
 mod report;
 
 #[cfg(test)]
@@ -45,6 +46,10 @@ pub use link::{
 pub use nat::{
     punch_suitability, punch_worth_attempting, NatMappingBehavior, PunchSuitability, StunFailure,
     StunProbeOutcome,
+};
+pub use punch::{
+    PunchRound, PunchRoundOutcome, PunchSession, PunchSessionEnd, PunchSessionRegistry,
+    MAX_OPEN_PUNCH_SESSIONS, PUNCH_SESSION_TTL_ROUNDS,
 };
 pub use report::{
     endpoint_candidates, peer_endpoints_for, peer_endpoints_for_with_observed, peer_versions_for,

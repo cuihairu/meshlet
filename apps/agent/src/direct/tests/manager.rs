@@ -856,3 +856,519 @@ fn punch_demote_reason_stays_clean_without_a_costly_verdict() {
         demote.reason
     );
 }
+
+// ----------------------------------------------------- punch sessions ----
+
+/// P1 打洞事务 ②: one PunchSession per public promote — the first public
+/// dial opens it (one budget slot), a pending keep refreshes the idle clock,
+/// the pending→direct verification closes it as `handshake` (the spend
+/// landed), and the next round reaps the terminal record.
+#[test]
+fn punch_session_opens_on_public_promote_and_closes_on_handshake() {
+    let mut manager = DirectManager::new();
+    let wanted = vec![peer("dev-b", "10.240.0.3", &[public("203.0.113.7", 51821)])];
+
+    // Round 1: Relay → DirectPending through the public face = the NAT spend.
+    let (updates, _) = manager.apply_plan(
+        &wanted,
+        &[],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    assert!(matches!(
+        &updates[0],
+        DirectUpdate::Promote { endpoint, .. } if *endpoint == public("203.0.113.7", 51821).socket()
+    ));
+    assert_eq!(
+        manager.open_punch_sessions(),
+        1,
+        "one public dial = one spend"
+    );
+    let session = manager.punch_session("dev-b").expect("session opened");
+    assert_eq!(session.target, public("203.0.113.7", 51821));
+    assert!(!session.peer_initiated);
+
+    // Round 2: still pending (no handshake yet) — PendingKeep refreshes the
+    // idle clock, the session survives.
+    manager.apply_plan(
+        &wanted,
+        &[],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    assert_eq!(
+        manager.open_punch_sessions(),
+        1,
+        "pending keeps the spend open"
+    );
+    assert!(manager.punch_session("dev-b").is_some());
+
+    // Round 3: fresh handshake verifies → Direct; the pending→direct /32
+    // Promote closes the session with the `handshake` label (the evidence
+    // chain contract).
+    let mut ages = BTreeMap::new();
+    ages.insert("dev-b".into(), 5u64);
+    let (_, records) = manager.apply_plan(
+        &wanted,
+        &[],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &ages,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    assert_eq!(
+        manager.open_punch_sessions(),
+        0,
+        "handshake lands the spend"
+    );
+    assert!(
+        manager.punch_session("dev-b").is_none(),
+        "closed sessions leave the live set"
+    );
+    let closed = records
+        .iter()
+        .find(|r| r.public_key == "dev-b" && r.action == "promote")
+        .expect("pending-verified promote record");
+    assert!(
+        closed.reason.contains("punch session: handshake"),
+        "the decision log carries the end label: {}",
+        closed.reason
+    );
+
+    // Round 4: the terminal record was reaped by the tick; steady state.
+    let (_, records) = manager.apply_plan(
+        &wanted,
+        &[],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &ages,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    assert!(
+        !records.iter().any(|r| r.reason.contains("punch session")),
+        "the closed session is visible for exactly one round: {records:?}"
+    );
+}
+
+/// P1 打洞事务 ②: at MAX_OPEN_PUNCH_SESSIONS the next Relay→public promote
+/// is deferred (decision-log verdict, peer stays on relay) while pending /
+/// established links are never yanked; a demote closes one spend and frees
+/// exactly one slot for the next round.
+#[test]
+fn punch_session_budget_defers_new_promotes_and_demote_frees_a_slot() {
+    let mut manager = DirectManager::new();
+    let wanted: Vec<PeerEndpoints> = (0..MAX_OPEN_PUNCH_SESSIONS)
+        .map(|i| {
+            peer(
+                &format!("peer-{i}"),
+                &format!("10.240.0.{}", 10 + i),
+                &[public("203.0.113.7", 51820 + i as u16)],
+            )
+        })
+        .collect();
+    // Fill the budget: four peer-initiated punches mirrored while we sit on
+    // relay (the bidirectional rendezvous half) — one open session each, no
+    // local promote needed.
+    for p in &wanted {
+        manager.note_peer_punch(&p.public_key, p.endpoints[0]);
+    }
+    assert_eq!(manager.open_punch_sessions(), MAX_OPEN_PUNCH_SESSIONS);
+
+    // Budget full: a fresh peer on a public face is deferred — no promote
+    // update, Relay stays, and the decision log names the budget. The four
+    // existing peers ride along in `wanted` (an absent peer would be evicted
+    // by retain_live, closing its session).
+    let fresh = peer("peer-x", "10.240.0.99", &[public("198.51.100.9", 51999)]);
+    let mut all = wanted.clone();
+    all.push(fresh);
+    let (updates, records) = manager.apply_plan(
+        &all,
+        &[],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    assert!(
+        updates.is_empty(),
+        "budget-full must not promote: {updates:?}"
+    );
+    assert_eq!(
+        manager.status_of("peer-x").map(|p| p.state),
+        Some(PeerLinkState::Relay)
+    );
+    let defer = records
+        .iter()
+        .find(|r| r.public_key == "peer-x" && r.action == "defer")
+        .expect("budget defer verdict");
+    assert!(
+        defer.reason.contains("open punch sessions at budget"),
+        "{}",
+        defer.reason
+    );
+    assert_eq!(
+        manager.open_punch_sessions(),
+        MAX_OPEN_PUNCH_SESSIONS,
+        "a defer spends nothing"
+    );
+
+    // One in-flight pending peer is never yanked by the budget (it keeps its
+    // own evidence clock): attempts still advance, no demote.
+    let pending_key = "peer-0";
+    manager.peers.get_mut(pending_key).unwrap().state =
+        PeerLinkState::DirectPending { attempts: 1 };
+    let (_, records) = manager.apply_plan(
+        &all,
+        &[],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    assert!(
+        records.iter().all(|r| r.action != "demote"),
+        "budget never yanks a pending link: {records:?}"
+    );
+    assert_eq!(
+        manager.status_of(pending_key).map(|p| p.state),
+        Some(PeerLinkState::DirectPending { attempts: 2 })
+    );
+    assert_eq!(manager.open_punch_sessions(), MAX_OPEN_PUNCH_SESSIONS);
+
+    // The pending peer's handshake dies with attempts exhausted → demote
+    // closes its session (`demote` label) and frees exactly one slot.
+    manager.peers.get_mut(pending_key).unwrap().state = PeerLinkState::DirectPending {
+        attempts: MAX_PROMOTE_ATTEMPTS,
+    };
+    let mut ages = BTreeMap::new();
+    ages.insert(
+        pending_key.to_string(),
+        DIRECT_HEALTH_WINDOW_SECS.saturating_add(1),
+    );
+    let (_, records) = manager.apply_plan(
+        &all,
+        &[],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &ages,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    let demote = records
+        .iter()
+        .find(|r| r.action == "demote")
+        .expect("exhausted pending must demote");
+    assert!(
+        demote.reason.contains("punch session: demote"),
+        "the demote record carries the end label: {}",
+        demote.reason
+    );
+    assert_eq!(
+        manager.open_punch_sessions(),
+        MAX_OPEN_PUNCH_SESSIONS - 1,
+        "a demote frees exactly one slot"
+    );
+}
+
+/// P1 打洞事务 ②: a LAN / underlay face never opens a session (no NAT
+/// mapping is spent) — and a pending keep on a LAN face mints nothing.
+#[test]
+fn lan_promote_opens_no_punch_session() {
+    let mut manager = DirectManager::new();
+    let wanted = vec![peer("dev-b", "10.240.0.3", &[lan("192.168.1.50", 51821)])];
+    manager.apply_plan(
+        &wanted,
+        &[cidr(HOME)],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    assert!(
+        manager.open_punch_sessions() == 0 && manager.punch_session("dev-b").is_none(),
+        "a LAN dial spends no NAT mapping"
+    );
+    // Still pending through the same LAN face: PendingKeep mints nothing.
+    manager.apply_plan(
+        &wanted,
+        &[cidr(HOME)],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    assert_eq!(manager.open_punch_sessions(), 0);
+}
+
+/// P1 打洞事务 ②: the TTL safety net — a session left open with no verdict
+/// (peer parked on relay, no promote / no state change) goes stale after
+/// PUNCH_SESSION_TTL_ROUNDS idle rounds, gets one `punch_stale` diagnostic
+/// record, and frees its slot; a stale session is not a lock-out (the next
+/// public promote reopens).
+#[test]
+fn punch_session_goes_stale_after_ttl_and_frees_the_slot() {
+    let mut manager = DirectManager::new();
+    // The peer-initiated half mirrors a session while we sit on relay with
+    // no direct path at all — the exact "open, no verdict" shape the TTL net
+    // exists for.
+    let face = public("203.0.113.7", 51821);
+    manager.note_peer_punch("dev-b", face);
+    assert_eq!(manager.open_punch_sessions(), 1);
+    // Wanted with no viable face: the planner emits no record and no update
+    // for the peer (decision = Relay, steady state), so the registry only
+    // sees StaleCheck every round.
+    let idle_wanted = vec![peer("dev-b", "10.240.0.3", &[])];
+
+    // Idle rounds 1..=TTL: StaleCheck keeps the session.
+    for _ in 0..PUNCH_SESSION_TTL_ROUNDS {
+        manager.apply_plan(
+            &idle_wanted,
+            &[],
+            cidr(OVERLAY),
+            "10.240.0.2".parse().unwrap(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &PathHealthContext::inert(),
+        );
+        assert_eq!(
+            manager.open_punch_sessions(),
+            1,
+            "idle within TTL must keep the session"
+        );
+    }
+
+    // One round further: idle > TTL → stale close with its diagnostic
+    // record, slot freed; the terminal record reaps on the next tick.
+    let (_, records) = manager.apply_plan(
+        &idle_wanted,
+        &[],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    let stale = records
+        .iter()
+        .find(|r| r.action == "punch_stale")
+        .expect("stale close leaves a diagnostic record");
+    assert!(stale.reason.contains("stale"), "{}", stale.reason);
+    assert_eq!(manager.open_punch_sessions(), 0, "stale frees the slot");
+    let (_, records) = manager.apply_plan(
+        &idle_wanted,
+        &[],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    assert!(
+        !records.iter().any(|r| r.action == "punch_stale"),
+        "the terminal record is visible for exactly one round"
+    );
+
+    // Not a lock-out: a public promote reopens a session from scratch.
+    let wanted = vec![peer("dev-b", "10.240.0.3", &[face])];
+    let (updates, _) = manager.apply_plan(
+        &wanted,
+        &[],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    assert!(matches!(&updates[0], DirectUpdate::Promote { .. }));
+    assert_eq!(manager.open_punch_sessions(), 1, "a stale face reopens");
+}
+
+/// P1 打洞事务 ②: administrative closes — demote_all (direct toggle off)
+/// cancels every open session; a peer leaving the candidate set cancels
+/// through retain_live and its demote record carries the `cancel` label.
+#[test]
+fn demote_all_and_candidate_eviction_cancel_punch_sessions() {
+    let mut manager = DirectManager::new();
+    let wanted = vec![peer("dev-b", "10.240.0.3", &[public("203.0.113.7", 51821)])];
+    manager.apply_plan(
+        &wanted,
+        &[],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    assert_eq!(manager.open_punch_sessions(), 1);
+
+    // Direct toggle off: every session cancelled, budget empty.
+    let updates = manager.demote_all();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(
+        manager.open_punch_sessions(),
+        0,
+        "toggle off cancels the spend"
+    );
+
+    // Eviction: the peer is re-established, then leaves the candidate set —
+    // its demote record carries the `cancel` end label.
+    manager.apply_plan(
+        &wanted,
+        &[],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    assert_eq!(manager.open_punch_sessions(), 1);
+    let (updates, records) = manager.apply_plan(
+        &[],
+        &[],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    assert!(matches!(&updates[0], DirectUpdate::Demote { .. }));
+    let demote = records
+        .iter()
+        .find(|r| r.action == "demote")
+        .expect("eviction demote record");
+    assert!(
+        demote.reason.starts_with("peer left the candidate set")
+            && demote.reason.contains("punch session: cancel"),
+        "eviction demote carries the cancel end label: {}",
+        demote.reason
+    );
+    assert_eq!(
+        manager.open_punch_sessions(),
+        0,
+        "eviction cancels the spend"
+    );
+}
+
+/// P1 打洞事务: the bidirectional rendezvous half — a punch the *peer*
+/// landed toward us is mirrored as a peer-initiated session (the peer spends
+/// its own budget; we only track the evidence), refreshed by a pending keep
+/// and closed by the handshake verdict.
+#[test]
+fn peer_initiated_punch_is_mirrored_and_closed_on_handshake() {
+    let mut manager = DirectManager::new();
+    let face = public("203.0.113.7", 51821);
+    manager.note_peer_punch("dev-b", face);
+    assert_eq!(manager.open_punch_sessions(), 1);
+    let session = manager.punch_session("dev-b").expect("mirrored session");
+    assert!(session.peer_initiated);
+
+    // Our planner sees the peer pending on that face: PendingKeep refreshes
+    // the mirrored session instead of minting a second one.
+    let mut entry = direct_peer(
+        "dev-b",
+        "10.240.0.3",
+        PeerLinkState::DirectPending { attempts: 1 },
+    );
+    entry.last_direct = Some(face);
+    manager.peers.insert("dev-b".into(), entry);
+    let wanted = vec![peer("dev-b", "10.240.0.3", &[face])];
+    manager.apply_plan(
+        &wanted,
+        &[],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    assert_eq!(manager.open_punch_sessions(), 1, "one session per peer");
+
+    // Handshake verifies → the mirrored session closes like any other.
+    let mut ages = BTreeMap::new();
+    ages.insert("dev-b".into(), 5u64);
+    let (_, records) = manager.apply_plan(
+        &wanted,
+        &[],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &ages,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    assert_eq!(manager.open_punch_sessions(), 0);
+    let promote = records
+        .iter()
+        .find(|r| r.action == "promote")
+        .expect("pending-verified record");
+    assert!(
+        promote.reason.contains("punch session: handshake"),
+        "{}",
+        promote.reason
+    );
+}
