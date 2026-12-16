@@ -306,6 +306,7 @@ fn probe_median_rtt(path: &Path) -> Option<u64> {
         name: "peer".into(),
         endpoints: vec![EndpointCandidate::lan(path.peer_host_ip, 51821)],
         punch_suitability: None,
+        candidate_origins: vec![],
     };
     let mut tracker = ProbeTracker::new(ROUNDS.max(1));
     let peers = std::slice::from_ref(&peer);

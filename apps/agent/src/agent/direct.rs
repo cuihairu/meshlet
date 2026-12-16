@@ -651,6 +651,7 @@ impl super::Agent {
                 endpoint: d.endpoint.clone(),
                 probe_window,
                 correlation_id: Some(correlation_id.to_string()),
+                punch: d.punch.clone(),
             };
             if let Err(e) = dial::append_decision_event(state_dir, &event) {
                 tracing::warn!(error = %e, "decision log not written");
@@ -714,6 +715,7 @@ impl super::Agent {
                 endpoint: face.clone(),
                 probe_window,
                 correlation_id: Some(correlation_id.to_string()),
+                punch: None,
             };
             if let Err(e) = dial::append_decision_event(state_dir, &event) {
                 tracing::warn!(error = %e, "bypass decision log not written");
@@ -843,6 +845,7 @@ impl super::Agent {
                 probe_window: face
                     .and_then(|face| self.probe.window_summary(&peer.public_key, face)),
                 correlation_id: Some(correlation_id.to_string()),
+                punch: None,
             };
             if let Err(e) = dial::append_decision_event(Path::new(&self.state_dir), &event) {
                 tracing::warn!(error = %e, "shadow policy decision not logged");

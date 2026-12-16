@@ -240,6 +240,13 @@ pub fn merge_discovered_faces(
         for candidate in beacon.candidates() {
             if !peer.endpoints.contains(&candidate) {
                 peer.endpoints.push(candidate);
+                // P1 ③ evidence chain: faces learned from the LAN beacon carry
+                // their own provenance (an existing hub face keeps its hub tag).
+                peer.candidate_origins
+                    .push(meshlet_domain::CandidateOriginEntry {
+                        candidate,
+                        origin: meshlet_domain::CandidateOrigin::LanDiscovery,
+                    });
             }
         }
         peer.endpoints.sort();
@@ -443,6 +450,7 @@ mod tests {
                 51820,
             )],
             punch_suitability: None,
+            candidate_origins: vec![],
         }
     }
 

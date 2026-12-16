@@ -42,6 +42,7 @@ fn peer(key: &str, vip: &str, endpoints: &[EndpointCandidate]) -> PeerEndpoints 
         name: format!("{key}-name"),
         endpoints: endpoints.to_vec(),
         punch_suitability: None,
+        candidate_origins: vec![],
     }
 }
 

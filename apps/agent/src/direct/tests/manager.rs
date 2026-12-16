@@ -41,6 +41,7 @@ fn link_statuses_report_active_direct_links_only() {
             rx_bytes: 0,
             tx_bytes: 0,
             candidates: vec![],
+            punch: None,
         }]
     );
 
@@ -75,6 +76,7 @@ fn link_statuses_report_active_direct_links_only() {
             rx_bytes: 0,
             tx_bytes: 0,
             candidates: vec![],
+            punch: None,
         }]
     );
 
@@ -1371,4 +1373,154 @@ fn peer_initiated_punch_is_mirrored_and_closed_on_handshake() {
         "{}",
         promote.reason
     );
+}
+
+// ------------------------------------------- unified evidence chain (P1 ③) ----
+
+/// P1 ③ unified punch evidence chain: hub read-back provenance + peer NAT
+/// verdict → promote decision record → heartbeat `link_statuses` → handshake
+/// close → cumulative counters. One vocabulary across all four surfaces.
+#[test]
+fn unified_evidence_chain_links_origin_nat_session_and_counters() {
+    use meshlet_domain::{CandidateOrigin, CandidateOriginEntry, PunchSuitability};
+
+    let mut manager = DirectManager::new();
+    let face = public("203.0.113.7", 41337); // real NAT port (≠ listen_port)
+    let mut wanted = vec![peer("dev-b", "10.240.0.3", &[face])];
+    wanted[0].candidate_origins = vec![CandidateOriginEntry {
+        candidate: face,
+        origin: CandidateOrigin::WgReadback,
+    }];
+    wanted[0].punch_suitability = Some(PunchSuitability::Suitable {
+        mapping: "203.0.113.7:41337".parse().unwrap(),
+    });
+
+    // Round 1: Relay → DirectPending (public spend).
+    let (_, records) = manager.apply_plan(
+        &wanted,
+        &[],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    let promote = records
+        .iter()
+        .find(|r| r.action == "promote")
+        .expect("promote record");
+    let ev = promote
+        .punch
+        .as_ref()
+        .expect("promote carries punch evidence");
+    assert_eq!(ev.origin, Some(CandidateOrigin::WgReadback));
+    assert_eq!(ev.can_punch, Some(true));
+    assert_eq!(
+        ev.peer_nat,
+        Some(PunchSuitability::Suitable {
+            mapping: "203.0.113.7:41337".parse().unwrap()
+        })
+    );
+    let snap = ev.session.as_ref().expect("session snapshot attached");
+    assert_eq!(snap.target, face);
+    assert_eq!(snap.origin, Some(CandidateOrigin::WgReadback));
+    assert_eq!(snap.ended, None);
+    assert_eq!(
+        (ev.open_sessions, ev.max_sessions),
+        (1, MAX_OPEN_PUNCH_SESSIONS)
+    );
+
+    // Heartbeat surface: `link_statuses` carries the same open session +
+    // provenance + both-ended NAT verdicts.
+    let statuses = manager.link_statuses();
+    assert_eq!(statuses.len(), 1);
+    let hb = statuses[0]
+        .punch
+        .as_ref()
+        .expect("heartbeat carries punch evidence");
+    assert_eq!(hb.origin, Some(CandidateOrigin::WgReadback));
+    assert!(hb.session.as_ref().is_some_and(|s| s.ended.is_none()));
+    assert_eq!(hb.peer_nat, ev.peer_nat);
+
+    // Round 2: fresh handshake verifies → Direct; session closes as handshake.
+    let mut ages = BTreeMap::new();
+    ages.insert("dev-b".into(), 4u64);
+    let (_, records) = manager.apply_plan(
+        &wanted,
+        &[],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &ages,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    let verified = records
+        .iter()
+        .find(|r| r.action == "promote")
+        .expect("pending-verified record");
+    let closed_ev = verified.punch.as_ref().expect("verification evidence");
+    assert_eq!(
+        closed_ev.session.as_ref().and_then(|s| s.ended),
+        Some(meshlet_domain::PunchSessionEnd::HandshakeVerified)
+    );
+    assert_eq!(closed_ev.open_sessions, 0, "handshake frees the slot");
+    let counters = manager.punch_counters();
+    assert_eq!(counters.public_promotes, 1);
+    assert_eq!(counters.handshake_verified, 1);
+    assert_eq!(counters.handshake_rate_pct(), Some(100.0));
+}
+
+/// P1 ③: a both-Costly defer names both NAT verdicts and `can_punch = false`
+/// in the structured evidence, and increments `nat_defers`.
+#[test]
+fn both_costly_defer_records_two_ended_nat_evidence_and_counter() {
+    use meshlet_domain::{CandidateOrigin, CandidateOriginEntry, PunchSuitability};
+
+    let mut manager = DirectManager::new();
+    let face = public("203.0.113.7", 51820);
+    let mut wanted = vec![peer("dev-b", "10.240.0.3", &[face])];
+    wanted[0].candidate_origins = vec![CandidateOriginEntry {
+        candidate: face,
+        origin: CandidateOrigin::HeartbeatGuess,
+    }];
+    wanted[0].punch_suitability = Some(PunchSuitability::Costly {
+        behavior: meshlet_domain::NatMappingBehavior::AddressAndPortDependent,
+    });
+    manager.nat_verdict = Some(PunchSuitability::Costly {
+        behavior: meshlet_domain::NatMappingBehavior::AddressDependent,
+    });
+
+    let (updates, records) = manager.apply_plan(
+        &wanted,
+        &[],
+        cidr(OVERLAY),
+        "10.240.0.2".parse().unwrap(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &PathHealthContext::inert(),
+    );
+    assert!(updates.is_empty());
+    let defer = records
+        .iter()
+        .find(|r| r.action == "defer")
+        .expect("both-Costly defer record");
+    let ev = defer.punch.as_ref().expect("defer carries punch evidence");
+    assert_eq!(ev.origin, Some(CandidateOrigin::HeartbeatGuess));
+    assert_eq!(ev.can_punch, Some(false));
+    assert!(matches!(
+        ev.local_nat,
+        Some(PunchSuitability::Costly { .. })
+    ));
+    assert!(matches!(ev.peer_nat, Some(PunchSuitability::Costly { .. })));
+    assert_eq!(manager.punch_counters().nat_defers, 1);
+    assert_eq!(manager.punch_counters().public_promotes, 0);
 }

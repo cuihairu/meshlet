@@ -9,6 +9,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use crate::cidr::Ipv4Cidr;
 use crate::entities::{Device, DeviceId};
 use crate::p2p::endpoint::{is_private_ip, EndpointCandidate, EndpointKind};
+use crate::p2p::evidence::{CandidateOrigin, CandidateOriginEntry};
 use crate::p2p::link::DirectLinkStatus;
 use crate::p2p::nat::PunchSuitability;
 
@@ -148,6 +149,14 @@ pub struct PeerEndpoints {
     /// agents ignore it (`None` = no evidence, never suppresses a punch).
     #[serde(default)]
     pub punch_suitability: Option<PunchSuitability>,
+    /// P1 ③ unified punch evidence chain: provenance of every surviving face
+    /// in `endpoints` (kernel read-back vs HTTP source-IP guess vs self-report
+    /// vs trusted underlay). Carried alongside `endpoints` — never changes
+    /// [`EndpointCandidate`]'s wire shape or adds an `EndpointKind` variant
+    /// (older agents reject unknown enum variants). Empty = older hub / no
+    /// provenance tracked; never a switching input on its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidate_origins: Vec<CandidateOriginEntry>,
 }
 
 /// One node's reported build version (item of the heartbeat response's
@@ -266,6 +275,16 @@ pub fn peer_endpoints_for_with_observed(
             continue;
         }
         let mut endpoints = endpoint_candidates(state.observed_ip, report);
+        // P1 ③ evidence chain: tag every candidate's provenance alongside the
+        // merge. Endpoints never carry an extra enum variant (wire compat), so
+        // provenance rides in a parallel table filtered by the exact same rules.
+        let origin_of = |c: &EndpointCandidate| match c.kind {
+            EndpointKind::Lan => CandidateOrigin::SelfReportLan,
+            EndpointKind::Underlay => CandidateOrigin::TrustedUnderlay,
+            EndpointKind::Public => CandidateOrigin::HeartbeatGuess,
+        };
+        let mut origins: BTreeMap<EndpointCandidate, CandidateOrigin> =
+            endpoints.iter().map(|c| (*c, origin_of(c))).collect();
         // P1 打洞引擎弱 ①: merge the kernel's real endpoint read-back. The two
         // sources can describe *different* paths (a peer on the hub's LAN sends
         // WG via the LAN address while its HTTP egress shows the WAN address),
@@ -302,6 +321,10 @@ pub fn peer_endpoints_for_with_observed(
                 if !endpoints.contains(&real_candidate) {
                     endpoints.push(real_candidate);
                 }
+                // Even when the kernel reading matches a reported face's
+                // exact ip:port, `WgReadback` is the stronger provenance:
+                // the hub's WireGuard actually received packets from it.
+                origins.insert(real_candidate, CandidateOrigin::WgReadback);
             }
         }
         // Defence in depth for AGENT-ISO-2/3: never hand a candidate that sits
@@ -314,6 +337,13 @@ pub fn peer_endpoints_for_with_observed(
         if endpoints.is_empty() {
             continue;
         }
+        let candidate_origins = endpoints
+            .iter()
+            .map(|c| CandidateOriginEntry {
+                candidate: *c,
+                origin: origins.remove(c).unwrap_or_else(|| origin_of(c)),
+            })
+            .collect();
         out.push(PeerEndpoints {
             device_id: device.id.clone(),
             public_key: device.public_key.clone(),
@@ -321,6 +351,7 @@ pub fn peer_endpoints_for_with_observed(
             name: device.name.clone(),
             endpoints,
             punch_suitability: report.punch_suitability,
+            candidate_origins,
         });
     }
     out.sort_by(|a, b| a.device_id.cmp(&b.device_id));
@@ -903,6 +934,7 @@ mod tests {
             name: "edge-a".into(),
             endpoints: vec![lan("192.168.1.2", 51821), public("203.0.113.1", 51821)],
             punch_suitability: None,
+            candidate_origins: vec![],
         }];
         let json = serde_json::to_string(&list).unwrap();
         assert_eq!(
@@ -911,6 +943,91 @@ mod tests {
         );
         assert!(json.contains(r#""kind":"lan""#));
         assert!(json.contains(r#""kind":"public""#));
+    }
+
+    // ------------------------------------------- candidate provenance (P1 ③) ----
+
+    #[test]
+    fn candidate_origins_track_readback_guess_and_lan_without_orphans() {
+        use crate::p2p::CandidateOrigin;
+        let mut direct = BTreeMap::new();
+        direct.insert(
+            DeviceId("dev-a".into()),
+            DeviceDirectState {
+                observed_ip: Some("203.0.113.1".parse().unwrap()),
+                report: Some(report(51820, &["192.168.1.2"])),
+                links: Vec::new(),
+            },
+        );
+        direct.insert(
+            DeviceId("dev-b".into()),
+            DeviceDirectState {
+                observed_ip: Some("198.51.100.9".parse().unwrap()),
+                report: Some(report(51820, &["10.0.0.2"])),
+                links: Vec::new(),
+            },
+        );
+        let devices = vec![
+            device("dev-a", "10.240.0.2", DeviceStatus::Active),
+            device("dev-b", "10.240.0.3", DeviceStatus::Active),
+        ];
+        // Without a kernel read-back: LAN is self-reported, public is a guess.
+        let plain = peer_endpoints_for(cidr(OVERLAY), &DeviceId("dev-a".into()), &devices, &direct);
+        assert_eq!(plain[0].candidate_origins.len(), 2);
+        assert_eq!(
+            plain[0].candidate_origins[0],
+            crate::p2p::CandidateOriginEntry {
+                candidate: lan("10.0.0.2", 51820),
+                origin: CandidateOrigin::SelfReportLan,
+            }
+        );
+        assert_eq!(
+            plain[0].candidate_origins[1],
+            crate::p2p::CandidateOriginEntry {
+                candidate: public("198.51.100.9", 51820),
+                origin: CandidateOrigin::HeartbeatGuess,
+            }
+        );
+
+        // With a real WG read-back on a different port: the guess is replaced
+        // and tagged `WgReadback`, with no orphan origin left behind.
+        let obs = observed(&[("pub-dev-b", "198.51.100.9:41337")]);
+        let merged = peer_endpoints_for_with_observed(
+            cidr(OVERLAY),
+            &DeviceId("dev-a".into()),
+            &devices,
+            &direct,
+            &obs,
+        );
+        assert_eq!(merged[0].endpoints.len(), 2);
+        assert_eq!(merged[0].candidate_origins.len(), 2);
+        assert_eq!(
+            merged[0]
+                .candidate_origins
+                .iter()
+                .find(|e| e.candidate.kind == EndpointKind::Public)
+                .map(|e| e.origin),
+            Some(CandidateOrigin::WgReadback)
+        );
+        assert!(merged[0]
+            .candidate_origins
+            .iter()
+            .all(|e| merged[0].endpoints.contains(&e.candidate)));
+
+        // Same-NAT suppression removes the face *and* its origin (no orphans).
+        direct
+            .get_mut(&DeviceId("dev-b".into()))
+            .unwrap()
+            .observed_ip = Some("203.0.113.1".parse().unwrap());
+        let same_nat =
+            peer_endpoints_for(cidr(OVERLAY), &DeviceId("dev-a".into()), &devices, &direct);
+        assert_eq!(same_nat.len(), 1);
+        assert_eq!(same_nat[0].endpoints.len(), 1);
+        assert_eq!(same_nat[0].candidate_origins.len(), 1);
+        assert_eq!(
+            same_nat[0].candidate_origins[0].origin,
+            CandidateOrigin::SelfReportLan
+        );
     }
 
     // ------------------------------------------------ peer versions (hub) ----

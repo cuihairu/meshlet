@@ -84,6 +84,13 @@ impl super::Agent {
         // NET-STAB-09: the egress active-backup evidence rides the snapshot
         // the same way — host-level observation, never a decision input.
         let egress = self.egress.as_ref().map(|m| m.evidence().clone());
+        // P1 ③: unified punch evidence summary (budget headroom + outcome
+        // counters + active-face provenance mix). Observation only.
+        let punch = Some(slo::PunchEvidenceSummary::from_parts(
+            self.direct.open_punch_sessions(),
+            self.direct.punch_counters(),
+            &links,
+        ));
         let underlay_changed = self.last_net_wake.is_some_and(|at| {
             at.elapsed() < std::time::Duration::from_secs(meshlet_domain::DIRECT_HEALTH_WINDOW_SECS)
         });
@@ -108,6 +115,7 @@ impl super::Agent {
             applied: applied.as_ref(),
             nat,
             egress,
+            punch,
         };
         let snapshot = slo::collect_snapshot(&input);
         if let Err(e) = slo::write_snapshot(Path::new(&self.state_dir), &snapshot) {

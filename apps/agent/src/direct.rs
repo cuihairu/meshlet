@@ -29,10 +29,11 @@ use std::path::Path;
 
 use meshlet_domain::{
     arbitrate_path_health, classify_probe, classify_promote_probe, decide_direct_path_with_trust,
-    direct_peer_allowed_ips, is_lan_reachable, is_trusted_underlay, on_probe, DirectDecision,
-    DirectLinkStatus, EndpointCandidate, EndpointKind, HandshakeEvidence, Ipv4Cidr, PathSignals,
-    PathVerdict, PeerEndpoints, PeerLinkAction, PeerLinkState, ProbeEvidence, PunchRound,
-    PunchSessionEnd, PunchSessionRegistry, TrafficEvidence, DIRECT_HEALTH_WINDOW_SECS,
+    direct_peer_allowed_ips, is_lan_reachable, is_trusted_underlay, on_probe, CandidateOrigin,
+    DirectDecision, DirectLinkStatus, EndpointCandidate, EndpointKind, HandshakeEvidence, Ipv4Cidr,
+    PathSignals, PathVerdict, PeerEndpoints, PeerLinkAction, PeerLinkState, ProbeEvidence,
+    PunchCounters, PunchEvidence, PunchRound, PunchSessionEnd, PunchSessionRegistry,
+    PunchSessionSnapshot, TrafficEvidence, DIRECT_HEALTH_WINDOW_SECS,
     DIRECT_PERSISTENT_KEEPALIVE_SECS, DIRECT_PROMOTE_FRESH_SECS, MAX_OPEN_PUNCH_SESSIONS,
     MAX_PROMOTE_ATTEMPTS, PUNCH_SESSION_TTL_ROUNDS,
 };
@@ -121,6 +122,14 @@ pub struct DirectManager {
     /// budget gates the next Relay→public promote. `Default` = empty registry
     /// (restart starts with zero open sessions).
     punch_sessions: PunchSessionRegistry,
+    /// P1 ③ unified punch evidence chain: provenance of every known candidate
+    /// face (`(public_key, candidate) -> origin`), refreshed from each round's
+    /// `PeerEndpoints::candidate_origins` (+ LAN discovery / candidate table).
+    candidate_origins: BTreeMap<(String, EndpointCandidate), CandidateOrigin>,
+    /// P1 ③ unified punch evidence chain: each peer's presence-shared STUN
+    /// verdict from the latest round, cached so heartbeat-time
+    /// [`DirectManager::link_statuses`] can render the two-ended NAT evidence.
+    peer_nat: BTreeMap<String, meshlet_domain::PunchSuitability>,
 }
 
 /// NET-STAB-11: STUN evidence cadence — one round per interval (NAT mappings
@@ -290,6 +299,20 @@ impl DirectManager {
             underlay_changed: health.underlay_changed,
             traffic: &self.traffic_evidence,
         };
+        // P1 ③ unified punch evidence chain: refresh candidate provenance and
+        // the peers' shared NAT verdicts for this round (retained afterwards so
+        // heartbeat-time `link_statuses` sees the same two-ended picture).
+        for peer in wanted {
+            for entry in &peer.candidate_origins {
+                self.candidate_origins
+                    .insert((peer.public_key.clone(), entry.candidate), entry.origin);
+            }
+            if let Some(verdict) = peer.punch_suitability {
+                self.peer_nat.insert(peer.public_key.clone(), verdict);
+            } else {
+                self.peer_nat.remove(&peer.public_key);
+            }
+        }
         // P1 打洞事务: one registry round per reconcile — reap the sessions
         // that closed *last* round (a terminal record keeps one full round of
         // diagnostic visibility, reaped here) and advance the TTL clock before
@@ -424,8 +447,13 @@ impl DirectManager {
             // `punch_stale` diagnostic below.
             let matches_action = matches!(
                 (record.action, end),
-                ("demote", PunchSessionEnd::Demoted | PunchSessionEnd::Cancelled)
-                    | ("promote", PunchSessionEnd::HandshakeVerified | PunchSessionEnd::Cancelled)
+                (
+                    "demote",
+                    PunchSessionEnd::Demoted | PunchSessionEnd::Cancelled
+                ) | (
+                    "promote",
+                    PunchSessionEnd::HandshakeVerified | PunchSessionEnd::Cancelled
+                )
             );
             if !matches_action {
                 continue;
@@ -471,12 +499,128 @@ impl DirectManager {
                 handshake_age_secs: None,
                 degraded: false,
                 endpoint: peer.map(|p| p.endpoint.clone()).unwrap_or_default(),
+                punch: None,
             });
         }
-        // Budget defer verdict: emitted by the planner's gate itself (the
-        // `punch_budget == 0` arm above) — nothing to append here; the
-        // records already carry `punch deferred: open punch sessions at budget`.
+        // P1 ③ unified punch evidence chain: attach the structured evidence
+        // (provenance + two-ended NAT + session snapshot + budget headroom) to
+        // every record of this round, and tally planner gate refusals.
+        for record in &mut records {
+            if record.action == "defer" && record.reason.starts_with("punch deferred") {
+                let by_nat = record.reason.contains("nat evidence");
+                self.punch_sessions.note_defer(by_nat);
+            }
+            let wanted_peer = wanted.iter().find(|p| p.public_key == record.public_key);
+            let (candidate, origin) =
+                self.resolve_record_face(wanted_peer, &record.public_key, &record.endpoint);
+            record.punch = self.punch_evidence_for(&record.public_key, candidate, origin);
+        }
         (updates, records)
+    }
+
+    /// P1 ③: resolve the candidate face (and its provenance) behind a decision
+    /// record's `endpoint` (`ip:port` string; empty = no explicit face).
+    /// Prefers the hub/discovered candidate table, then the session target,
+    /// then the remembered face (`CandidateOrigin::MemoryFace`).
+    fn resolve_record_face(
+        &self,
+        peer: Option<&PeerEndpoints>,
+        key: &str,
+        endpoint: &str,
+    ) -> (Option<EndpointCandidate>, Option<CandidateOrigin>) {
+        let addr = endpoint.parse::<SocketAddrV4>().ok();
+        if let (Some(peer), Some(addr)) = (peer, addr) {
+            if let Some(entry) = peer
+                .candidate_origins
+                .iter()
+                .find(|e| e.candidate.socket() == addr)
+            {
+                return (Some(entry.candidate), Some(entry.origin));
+            }
+            if let Some(c) = peer.endpoints.iter().find(|c| c.socket() == addr) {
+                let origin = self.candidate_origins.get(&(key.to_string(), *c)).copied();
+                return (Some(*c), origin);
+            }
+        }
+        if let Some(session) = self.punch_sessions.latest(key) {
+            if addr.is_none() || session.target.socket() == addr.unwrap() {
+                let origin = self
+                    .candidate_origins
+                    .get(&(key.to_string(), session.target))
+                    .copied();
+                return (Some(session.target), origin);
+            }
+        }
+        let memory = self.peers.get(key).and_then(|p| p.last_direct);
+        if let Some(face) = memory {
+            if addr.is_none() || face.socket() == addr.unwrap() {
+                let origin = self
+                    .candidate_origins
+                    .get(&(key.to_string(), face))
+                    .copied()
+                    .or(Some(CandidateOrigin::MemoryFace));
+                return (Some(face), origin);
+            }
+        }
+        // Gate-defer records from Relay carry no active endpoint; still name
+        // the public candidate that was refused so the evidence chain shows
+        // its provenance and `can_punch = Some(false)` on both-Costly defers.
+        if addr.is_none() {
+            if let Some(face) = peer.and_then(|p| {
+                p.endpoints
+                    .iter()
+                    .find(|c| c.kind == EndpointKind::Public)
+                    .copied()
+            }) {
+                let origin = self
+                    .candidate_origins
+                    .get(&(key.to_string(), face))
+                    .copied();
+                return (Some(face), origin);
+            }
+        }
+        (None, None)
+    }
+
+    /// P1 ③: build the unified punch evidence for one peer (used by both the
+    /// decision records and the heartbeat `link_statuses` report).
+    fn punch_evidence_for(
+        &self,
+        key: &str,
+        candidate: Option<EndpointCandidate>,
+        origin: Option<CandidateOrigin>,
+    ) -> Option<PunchEvidence> {
+        let session = self.punch_sessions.latest(key).map(|s| {
+            let origin = self
+                .candidate_origins
+                .get(&(key.to_string(), s.target))
+                .copied();
+            PunchSessionSnapshot::of(s, origin)
+        });
+        let is_public =
+            candidate.is_some_and(|c| c.kind == EndpointKind::Public) || session.is_some();
+        let evidence = PunchEvidence::new(
+            candidate,
+            origin,
+            self.nat_verdict,
+            self.peer_nat.get(key).copied(),
+            is_public,
+            session,
+            meshlet_domain::PunchBudget::new(
+                self.punch_sessions.open_count(),
+                MAX_OPEN_PUNCH_SESSIONS,
+            ),
+        );
+        if evidence.is_empty() {
+            None
+        } else {
+            Some(evidence)
+        }
+    }
+
+    /// P1 ③: cumulative punch-transaction counters (for the SLO snapshot).
+    pub fn punch_counters(&self) -> PunchCounters {
+        self.punch_sessions.counters()
     }
 
     /// NET-STAB-11: the advisory punch-failure annotation derived from the
@@ -623,24 +767,33 @@ impl DirectManager {
         self.peers
             .iter()
             .filter(|(_, peer)| peer.state != PeerLinkState::Relay)
-            .map(|(key, peer)| DirectLinkStatus {
-                public_key: key.clone(),
-                virtual_ipv4: peer.virtual_ipv4,
-                link_state: peer.state.as_str().to_string(),
-                last_handshake_age_secs: peer.last_handshake_age_secs,
-                peer_name: peer.peer_name.clone(),
-                connection_mode: match peer.state {
-                    PeerLinkState::Direct => "p2p_direct".into(),
-                    PeerLinkState::DirectPending { .. } => "direct_pending".into(),
-                    PeerLinkState::Relay => "hub_relay".into(),
-                },
-                endpoint: peer.endpoint.clone(),
-                rtt_ms: peer.rtt_ms,
-                rtt_source: peer.rtt_source.clone(),
-                last_handshake_at: peer.last_handshake_at,
-                rx_bytes: peer.rx_bytes,
-                tx_bytes: peer.tx_bytes,
-                candidates: peer.candidates.clone(),
+            .map(|(key, peer)| {
+                let origin = peer
+                    .last_direct
+                    .and_then(|c| self.candidate_origins.get(&(key.clone(), c)).copied());
+                let punch = self
+                    .punch_evidence_for(key, peer.last_direct, origin)
+                    .filter(|p| p.session.is_some() || p.local_nat.is_some() || p.origin.is_some());
+                DirectLinkStatus {
+                    public_key: key.clone(),
+                    virtual_ipv4: peer.virtual_ipv4,
+                    link_state: peer.state.as_str().to_string(),
+                    last_handshake_age_secs: peer.last_handshake_age_secs,
+                    peer_name: peer.peer_name.clone(),
+                    connection_mode: match peer.state {
+                        PeerLinkState::Direct => "p2p_direct".into(),
+                        PeerLinkState::DirectPending { .. } => "direct_pending".into(),
+                        PeerLinkState::Relay => "hub_relay".into(),
+                    },
+                    endpoint: peer.endpoint.clone(),
+                    rtt_ms: peer.rtt_ms,
+                    rtt_source: peer.rtt_source.clone(),
+                    last_handshake_at: peer.last_handshake_at,
+                    rx_bytes: peer.rx_bytes,
+                    tx_bytes: peer.tx_bytes,
+                    candidates: peer.candidates.clone(),
+                    punch,
+                }
             })
             .collect()
     }
@@ -798,6 +951,10 @@ pub struct PeerDecisionRecord {
     /// Endpoint involved (promote target; the active face on demote; empty =
     /// none).
     pub endpoint: String,
+    /// P1 ③ unified punch evidence chain: candidate provenance, two-ended NAT
+    /// verdicts, the punch-session snapshot and budget headroom for this
+    /// round. `None` = no punch evidence (legacy / nothing to report).
+    pub punch: Option<PunchEvidence>,
 }
 
 /// [`PeerLinkState`] → ledger/report mode string (shared by decision records
@@ -932,6 +1089,7 @@ pub fn plan_updates_logged_with_trust(
             handshake_age_secs,
             degraded: false,
             endpoint: String::new(),
+            punch: None,
         });
         updates.push(DirectUpdate::Demote { public_key: key });
     }
@@ -1080,6 +1238,7 @@ pub fn plan_updates_logged_with_trust(
                 handshake_age_secs: handshake_ages.get(&key).copied(),
                 degraded: degraded.get(&key).copied().unwrap_or(false),
                 endpoint: String::new(),
+                punch: None,
             });
             current.insert(
                 key.clone(),
@@ -1119,6 +1278,7 @@ pub fn plan_updates_logged_with_trust(
                     handshake_age_secs: handshake_ages.get(&key).copied(),
                     degraded: degraded.get(&key).copied().unwrap_or(false),
                     endpoint: String::new(),
+                    punch: None,
                 });
                 current.insert(
                     key.clone(),
@@ -1191,6 +1351,7 @@ pub fn plan_updates_logged_with_trust(
                 handshake_age_secs: handshake_ages.get(&key).copied(),
                 degraded: degraded.get(&key).copied().unwrap_or(false),
                 endpoint: String::new(),
+                punch: None,
             });
             current.insert(
                 key.clone(),
@@ -1230,6 +1391,7 @@ pub fn plan_updates_logged_with_trust(
                 handshake_age_secs: handshake_ages.get(&key).copied(),
                 degraded: true,
                 endpoint: face.socket().to_string(),
+                punch: None,
             });
             current.insert(
                 key.clone(),
@@ -1289,6 +1451,7 @@ pub fn plan_updates_logged_with_trust(
                 handshake_age_secs: handshake_ages.get(&key).copied(),
                 degraded: true,
                 endpoint: prev_endpoint,
+                punch: None,
             });
             current.insert(
                 key.clone(),
@@ -1381,6 +1544,7 @@ pub fn plan_updates_logged_with_trust(
                             .get(&key)
                             .map(|e| e.endpoint.clone())
                             .unwrap_or_default(),
+                        punch: None,
                     });
                     continue;
                 }
@@ -1544,6 +1708,7 @@ pub fn plan_updates_logged_with_trust(
                     PeerLinkAction::Promote(path) => path_endpoint(*path).to_string(),
                     _ => prev_endpoint.clone(),
                 },
+                punch: None,
             });
         }
         match action {

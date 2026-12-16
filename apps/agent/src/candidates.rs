@@ -172,7 +172,25 @@ impl CandidateTable {
                     .map(|(_, candidate)| *candidate)
                     .collect();
                 extra.sort_by_key(|c| (c.ip, c.port));
-                endpoints.extend(extra);
+                endpoints.extend(extra.iter().copied());
+                let mut origins = peer.candidate_origins.clone();
+                for candidate in extra {
+                    // P1 ③: roaming/discovered faces observed locally by the
+                    // kernel carry their own provenance; faces already tagged
+                    // by the hub keep the hub's provenance.
+                    let origin = match candidate.kind {
+                        meshlet_domain::EndpointKind::Lan => {
+                            meshlet_domain::CandidateOrigin::LanDiscovery
+                        }
+                        meshlet_domain::EndpointKind::Underlay => {
+                            meshlet_domain::CandidateOrigin::TrustedUnderlay
+                        }
+                        meshlet_domain::EndpointKind::Public => {
+                            meshlet_domain::CandidateOrigin::WgReadback
+                        }
+                    };
+                    origins.push(meshlet_domain::CandidateOriginEntry { candidate, origin });
+                }
                 PeerEndpoints {
                     device_id: peer.device_id.clone(),
                     public_key: peer.public_key.clone(),
@@ -183,6 +201,7 @@ impl CandidateTable {
                     // cache only ever adds faces; the verdict is the peer's
                     // heartbeat fact, not a face).
                     punch_suitability: peer.punch_suitability,
+                    candidate_origins: origins,
                 }
             })
             .collect()
@@ -274,6 +293,7 @@ mod tests {
             name: String::new(),
             endpoints: endpoints.to_vec(),
             punch_suitability: None,
+            candidate_origins: vec![],
         }
     }
 

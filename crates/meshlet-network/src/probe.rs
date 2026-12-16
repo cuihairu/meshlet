@@ -740,6 +740,7 @@ mod tests {
             name: format!("{key}-name"),
             endpoints: endpoints.to_vec(),
             punch_suitability: None,
+            candidate_origins: vec![],
         }
     }
 

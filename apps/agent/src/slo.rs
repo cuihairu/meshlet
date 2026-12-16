@@ -24,7 +24,8 @@ use std::time::Instant;
 
 use meshlet_domain::{
     arbitrate_path_health, score_path, DirectLinkStatus, EndpointCandidate, HandshakeEvidence,
-    PathEvaluation, PathSignals, ProbeEvidence, PunchSuitability, QualityWindow, TrafficEvidence,
+    PathEvaluation, PathSignals, ProbeEvidence, PunchCounters, PunchSuitability, QualityWindow,
+    TrafficEvidence, MAX_OPEN_PUNCH_SESSIONS,
 };
 use meshlet_network::dial::SwitchEvent;
 use meshlet_network::probe::{ProbeTarget, ProbeWindow};
@@ -320,6 +321,58 @@ pub struct SloSnapshot {
     /// NET-STAB-09: egress active-backup evidence (`None` = not configured;
     /// host-level observation, never a candidate source).
     pub egress: Option<crate::egress::EgressEvidence>,
+    /// P1 ③ unified punch evidence chain: session-budget headroom, cumulative
+    /// transaction outcomes (handshake rate / demotes / cancels / stales /
+    /// gate defers) and active-face provenance mix. `None` = not reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub punch: Option<PunchEvidenceSummary>,
+}
+
+/// P1 ③: one bounded view of the hole-punch engine's health for the SLO
+/// snapshot — pure observation, never a switching input.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PunchEvidenceSummary {
+    /// Open punch sessions right now.
+    pub open_sessions: usize,
+    /// Budget ceiling (`MAX_OPEN_PUNCH_SESSIONS`).
+    pub max_sessions: usize,
+    /// Whether another public promote fits the budget.
+    pub can_spend: bool,
+    /// Cumulative transaction counters since process start.
+    pub counters: PunchCounters,
+    /// Handshake success rate over resolved spends (0..=100, 1 decimal);
+    /// `None` = no spend resolved yet.
+    pub handshake_rate_pct: Option<f64>,
+    /// Provenance mix of currently established/pending direct faces
+    /// (`wg_readback` / `heartbeat_guess` / `self_report_lan` / ...).
+    pub active_face_origins: BTreeMap<String, usize>,
+}
+
+impl PunchEvidenceSummary {
+    /// Assemble from the manager's registry counters and live link statuses.
+    pub fn from_parts(
+        open_sessions: usize,
+        counters: PunchCounters,
+        links: &[DirectLinkStatus],
+    ) -> Self {
+        let mut active_face_origins: BTreeMap<String, usize> = BTreeMap::new();
+        for link in links {
+            if let Some(origin) = link.punch.as_ref().and_then(|p| p.origin) {
+                *active_face_origins
+                    .entry(origin.as_str().to_string())
+                    .or_default() += 1;
+            }
+        }
+        let handshake_rate_pct = counters.handshake_rate_pct().map(round1);
+        Self {
+            open_sessions,
+            max_sessions: MAX_OPEN_PUNCH_SESSIONS,
+            can_spend: open_sessions < MAX_OPEN_PUNCH_SESSIONS,
+            counters,
+            handshake_rate_pct,
+            active_face_origins,
+        }
+    }
 }
 
 /// direct/relay usage mix over the managed peers (the heartbeat-reported set).
@@ -625,6 +678,8 @@ pub struct SloInput<'a> {
     pub nat: Option<NatEvidence>,
     /// NET-STAB-09: egress active-backup evidence (`None` = not configured).
     pub egress: Option<crate::egress::EgressEvidence>,
+    /// P1 ③: unified punch-transaction evidence summary (`None` = not collected).
+    pub punch: Option<PunchEvidenceSummary>,
 }
 
 /// Derive the full SLO snapshot from the resolved state sources. Pure: no IO, no clocks —
@@ -686,6 +741,7 @@ pub fn collect_snapshot(input: &SloInput) -> SloSnapshot {
         gating,
         nat: input.nat.clone(),
         egress: input.egress.clone(),
+        punch: input.punch.clone(),
     }
 }
 
@@ -907,6 +963,7 @@ mod tests {
             rx_bytes: 100,
             tx_bytes: 200,
             candidates: Vec::new(),
+            punch: None,
         }
     }
 
@@ -1017,6 +1074,7 @@ mod tests {
             applied,
             nat: None,
             egress: None,
+            punch: None,
         }
     }
 
@@ -1448,5 +1506,60 @@ mod tests {
         assert_eq!(e.verification.as_deref(), Some("verified"));
         assert_eq!(e.freshest_handshake_age_secs, Some(5));
         assert_eq!(e.broken_reapplies, 0, "repair counter rides the snapshot");
+    }
+
+    #[test]
+    fn punch_evidence_summary_counts_origins_rate_and_budget() {
+        use meshlet_domain::{CandidateOrigin, PunchEvidence};
+        let mut links = vec![
+            link("pk-readback", "direct"),
+            link("pk-guess", "direct_pending"),
+            link("pk-lan", "direct"),
+        ];
+        for (l, origin) in links
+            .iter_mut()
+            .zip([CandidateOrigin::WgReadback, CandidateOrigin::HeartbeatGuess])
+        {
+            l.punch = Some(PunchEvidence::new(
+                Some(lan_face("203.0.113.7")),
+                Some(origin),
+                None,
+                None,
+                true,
+                None,
+                meshlet_domain::PunchBudget::new(1, MAX_OPEN_PUNCH_SESSIONS),
+            ));
+        }
+        // pk-lan has no punch evidence: omitted from origin mix.
+        let punch_counters = PunchCounters {
+            public_promotes: 5,
+            handshake_verified: 3,
+            demoted: 1,
+            cancelled: 2,
+            stale: 1,
+            peer_initiated: 1,
+            budget_defers: 1,
+            nat_defers: 2,
+        };
+        let summary = PunchEvidenceSummary::from_parts(1, punch_counters, &links);
+        assert_eq!(summary.open_sessions, 1);
+        assert_eq!(summary.max_sessions, MAX_OPEN_PUNCH_SESSIONS);
+        assert!(summary.can_spend);
+        assert_eq!(summary.handshake_rate_pct, Some(60.0));
+        assert_eq!(summary.active_face_origins.get("wg_readback"), Some(&1));
+        assert_eq!(summary.active_face_origins.get("heartbeat_guess"), Some(&1));
+        assert_eq!(summary.active_face_origins.len(), 2);
+
+        let faces = BTreeMap::new();
+        let windows = BTreeMap::new();
+        let events = Vec::new();
+        let counters_in = counters();
+        let views = TestViews::default();
+        let mut input = input(&[], &faces, &windows, &events, &counters_in, None, &views);
+        input.punch = Some(summary);
+        let snap = collect_snapshot(&input);
+        let p = snap.punch.expect("punch section rides the snapshot");
+        assert_eq!(p.handshake_rate_pct, Some(60.0));
+        assert_eq!(p.counters.nat_defers, 2);
     }
 }

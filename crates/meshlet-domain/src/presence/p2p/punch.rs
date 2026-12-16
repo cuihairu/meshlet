@@ -26,6 +26,7 @@
 use std::collections::BTreeMap;
 
 use crate::p2p::endpoint::EndpointCandidate;
+use crate::p2p::evidence::PunchCounters;
 
 /// Idle rounds a session may go unrefreshed before it is judged stale
 /// (3 × the 30s probe cadence ≈ 90s, the same order as
@@ -40,18 +41,23 @@ pub const PUNCH_SESSION_TTL_ROUNDS: u8 = 3;
 pub const MAX_OPEN_PUNCH_SESSIONS: usize = 4;
 
 /// Terminal state of a punch session (diagnostics + budget accounting).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum PunchSessionEnd {
     /// WireGuard handshake seen on the promoted face — the spend landed.
+    #[serde(rename = "handshake")]
     HandshakeVerified,
     /// Promote attempts exhausted / degraded / peer died — fell back.
+    #[serde(rename = "demote")]
     Demoted,
     /// A new face superseded it, the peer left the candidate set, or the
     /// direct toggle switched off (never an error).
+    #[serde(rename = "cancel")]
     Cancelled,
     /// No refresh within [`PUNCH_SESSION_TTL_ROUNDS`]; the session closed
     /// itself and the next round may reopen.
+    #[serde(rename = "stale")]
     Stale,
 }
 
@@ -154,6 +160,8 @@ pub struct PunchSessionRegistry {
     /// Current round counter (advanced by [`PunchSessionRegistry::tick`],
     /// once per reconcile round — the TTL clock).
     round: u8,
+    /// Cumulative transaction outcomes since start (P1 ③ evidence chain).
+    counters: PunchCounters,
 }
 
 impl PunchSessionRegistry {
@@ -172,6 +180,21 @@ impl PunchSessionRegistry {
     /// The current round (diagnostics / tests).
     pub fn round(&self) -> u8 {
         self.round
+    }
+
+    /// Cumulative transaction counters (SLO / evidence chain).
+    pub fn counters(&self) -> PunchCounters {
+        self.counters
+    }
+
+    /// Record one gate defer verdict (planner-side refusal: full budget or
+    /// both-ends Costly) in the evidence chain.
+    pub fn note_defer(&mut self, by_nat: bool) {
+        if by_nat {
+            self.counters.nat_defers = self.counters.nat_defers.saturating_add(1);
+        } else {
+            self.counters.budget_defers = self.counters.budget_defers.saturating_add(1);
+        }
     }
 
     /// Sessions currently counting against the budget (open only).
@@ -231,8 +254,10 @@ impl PunchSessionRegistry {
         if let Some(session) = self.sessions.get_mut(public_key) {
             if session.ended.is_none() {
                 session.ended = Some(PunchSessionEnd::Cancelled);
+                self.counters.cancelled = self.counters.cancelled.saturating_add(1);
             }
         }
+        self.counters.peer_initiated = self.counters.peer_initiated.saturating_add(1);
         self.sessions.insert(
             public_key.to_string(),
             PunchSession {
@@ -268,6 +293,8 @@ impl PunchSessionRegistry {
                     session.last_seen_round = self.round;
                     let outcome = PunchRoundOutcome::ended_with(PunchSessionEnd::HandshakeVerified);
                     session.ended = outcome.ended;
+                    self.counters.handshake_verified =
+                        self.counters.handshake_verified.saturating_add(1);
                     outcome
                 }
                 _ => PunchRoundOutcome::OPEN,
@@ -276,6 +303,7 @@ impl PunchSessionRegistry {
                 Some(session) if session.ended.is_none() => {
                     let outcome = PunchRoundOutcome::ended_with(PunchSessionEnd::Demoted);
                     session.ended = outcome.ended;
+                    self.counters.demoted = self.counters.demoted.saturating_add(1);
                     outcome
                 }
                 _ => PunchRoundOutcome::OPEN,
@@ -284,6 +312,7 @@ impl PunchSessionRegistry {
                 Some(session) if session.ended.is_none() => {
                     let outcome = PunchRoundOutcome::CLOSED;
                     session.ended = outcome.ended;
+                    self.counters.cancelled = self.counters.cancelled.saturating_add(1);
                     outcome
                 }
                 _ => PunchRoundOutcome::OPEN,
@@ -307,8 +336,10 @@ impl PunchSessionRegistry {
                 if let Some(session) = self.sessions.get_mut(public_key) {
                     if session.ended.is_none() {
                         session.ended = Some(PunchSessionEnd::Cancelled);
+                        self.counters.cancelled = self.counters.cancelled.saturating_add(1);
                     }
                 }
+                self.counters.public_promotes = self.counters.public_promotes.saturating_add(1);
                 self.sessions.insert(
                     public_key.to_string(),
                     PunchSession {
@@ -351,6 +382,7 @@ impl PunchSessionRegistry {
                     if session.idle_rounds(self.round) > PUNCH_SESSION_TTL_ROUNDS {
                         let outcome = PunchRoundOutcome::ended_with(PunchSessionEnd::Stale);
                         session.ended = outcome.ended;
+                        self.counters.stale = self.counters.stale.saturating_add(1);
                         outcome
                     } else {
                         PunchRoundOutcome {
@@ -373,6 +405,7 @@ impl PunchSessionRegistry {
         for (key, session) in &mut self.sessions {
             if session.ended.is_none() && !wanted.contains(key.as_str()) {
                 session.ended = Some(PunchSessionEnd::Cancelled);
+                self.counters.cancelled = self.counters.cancelled.saturating_add(1);
                 cancelled.push(key.clone());
             }
         }
@@ -610,5 +643,35 @@ mod tests {
         // 254 = 4 idle rounds.
         assert_eq!(session.age_rounds(2), 8);
         assert_eq!(session.idle_rounds(2), 4);
+    }
+
+    #[test]
+    fn counters_track_every_lifecycle_transition() {
+        let mut reg = PunchSessionRegistry::new();
+        assert_eq!(reg.counters(), PunchCounters::default());
+        reg.begin("a", face(1));
+        reg.begin("b", face(2));
+        reg.begin("b", face(3)); // supersedes b → cancelled + public_promotes
+        reg.begin("c", face(4));
+        reg.note_peer_initiated("d", face(5)); // peer_initiated
+        reg.observe("a", face(1), PunchRound::HandshakeVerified);
+        reg.observe("c", face(4), PunchRound::Demoted);
+        for _ in 0..=PUNCH_SESSION_TTL_ROUNDS {
+            reg.tick();
+        }
+        reg.observe("b", face(3), PunchRound::StaleCheck);
+        reg.retain_live(&["a".to_string()]); // cancels "d"
+        let c = reg.counters();
+        assert_eq!(c.public_promotes, 4, "a + b + b supersede + c");
+        assert_eq!(c.handshake_verified, 1);
+        assert_eq!(c.demoted, 1);
+        assert_eq!(c.peer_initiated, 1);
+        assert_eq!(c.stale, 1);
+        assert_eq!(c.cancelled, 2, "b supersede + d retain_live");
+        assert_eq!(c.handshake_rate_pct(), Some(33.3));
+        reg.note_defer(true);
+        reg.note_defer(false);
+        assert_eq!(reg.counters().nat_defers, 1);
+        assert_eq!(reg.counters().budget_defers, 1);
     }
 }

@@ -146,6 +146,7 @@ fn contract_b_trusted_underlay_survives_filter_and_wins_promote() {
         name: "peer-b".into(),
         endpoints: cands.clone(),
         punch_suitability: None,
+        candidate_origins: vec![],
     }];
     let trusted = vec![cidr("10.147.19.0/24")];
     let ctx = DirectContext::new(

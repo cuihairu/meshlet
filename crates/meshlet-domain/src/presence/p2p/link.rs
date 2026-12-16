@@ -236,6 +236,12 @@ pub struct DirectLinkStatus {
     /// Empty = not reported or probing disabled; the console peer details render from this.
     #[serde(default)]
     pub candidates: Vec<DirectCandidateStatus>,
+    /// P1 ③ unified punch evidence chain: the active (or last-dialed) face's
+    /// provenance, both ends' NAT verdicts, the live/just-closed punch session
+    /// and the local session-budget headroom. `None` = older agent / no punch
+    /// evidence yet. Advisory only — never a switching input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub punch: Option<crate::p2p::PunchEvidence>,
 }
 
 #[cfg(test)]
@@ -533,6 +539,7 @@ mod tests {
                 selected: true,
                 reason: "current".into(),
             }],
+            punch: None,
         };
         let json = serde_json::to_string(&status).unwrap();
         assert_eq!(
@@ -555,6 +562,7 @@ mod tests {
             rx_bytes: 0,
             tx_bytes: 0,
             candidates: vec![],
+            punch: None,
         };
         assert_eq!(
             serde_json::from_str::<DirectLinkStatus>(&serde_json::to_string(&pending).unwrap())

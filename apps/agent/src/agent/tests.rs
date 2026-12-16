@@ -534,6 +534,7 @@ mod tests {
                     51821,
                 )],
                 punch_suitability: None,
+                candidate_origins: vec![],
             },
             meshlet_domain::PeerEndpoints {
                 device_id: meshlet_domain::DeviceId("b".into()),
@@ -545,6 +546,7 @@ mod tests {
                     51821,
                 )],
                 punch_suitability: None,
+                candidate_origins: vec![],
             },
         ];
         let links = vec![DirectLinkStatus {
@@ -561,6 +563,7 @@ mod tests {
             rx_bytes: 0,
             tx_bytes: 0,
             candidates: vec![],
+            punch: None,
         }];
         let views = direct_peer_views(&wanted, &links);
         assert_eq!(views.len(), 2);

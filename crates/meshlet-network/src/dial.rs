@@ -280,6 +280,11 @@ pub struct DecisionEvent {
     /// legacy event written before correlation tracking.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correlation_id: Option<String>,
+    /// P1 ③ unified punch evidence chain: candidate provenance, two-ended NAT
+    /// verdicts, the punch-session snapshot and budget headroom behind this
+    /// verdict. `None` = no punch evidence (legacy / non-punch verdict).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub punch: Option<meshlet_domain::PunchEvidence>,
 }
 
 /// Decision log path: `{state_dir}/agent-decisions.jsonl`.
@@ -537,6 +542,7 @@ mod tests {
             endpoint: "10.147.19.49:51820".into(),
             probe_window: Some("23,31,L,L,L loss=60% med=27ms".into()),
             correlation_id: None,
+            punch: None,
         }
     }
 

@@ -23,6 +23,7 @@
 
 mod allowed_ips;
 mod endpoint;
+mod evidence;
 mod link;
 mod nat;
 mod punch;
@@ -36,6 +37,10 @@ pub use endpoint::{
     decide_direct_path, decide_direct_path_with_trust, is_lan_reachable, is_private_ip,
     is_trusted_underlay, DirectDecision, EndpointCandidate, EndpointKind, FaceStabilizer,
     FACE_SWITCH_CONFIRM_ROUNDS, FACE_SWITCH_COOLDOWN_ROUNDS,
+};
+pub use evidence::{
+    CandidateOrigin, CandidateOriginEntry, PunchBudget, PunchCounters, PunchEvidence,
+    PunchSessionSnapshot,
 };
 pub use link::{
     classify_probe, classify_promote_probe, on_probe, DirectCandidateStatus, DirectLinkStatus,

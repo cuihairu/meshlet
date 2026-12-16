@@ -339,6 +339,36 @@
         ],
         "type": "object"
       },
+      "CandidateOrigin": {
+        "description": "Where a candidate face came from (provenance, not a new endpoint class).",
+        "enum": [
+          "self_report_lan",
+          "heartbeat_guess",
+          "trusted_underlay",
+          "wg_readback",
+          "lan_discovery",
+          "memory_face"
+        ],
+        "type": "string"
+      },
+      "CandidateOriginEntry": {
+        "description": "One candidate face paired with its provenance (hub → agent distribution).",
+        "properties": {
+          "candidate": {
+            "$ref": "#/components/schemas/EndpointCandidate",
+            "description": "The candidate face (`ip:port` + endpoint kind)."
+          },
+          "origin": {
+            "$ref": "#/components/schemas/CandidateOrigin",
+            "description": "How this face was obtained."
+          }
+        },
+        "required": [
+          "candidate",
+          "origin"
+        ],
+        "type": "object"
+      },
       "ChannelRelease": {
         "description": "One entry of the remote release index, tagged with its channel.",
         "properties": {
@@ -1222,6 +1252,17 @@
           "public_key": {
             "description": "Peer wg public key (the device's unique identity).",
             "type": "string"
+          },
+          "punch": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PunchEvidence",
+                "description": "P1 ③ unified punch evidence chain: the active (or last-dialed) face's\nprovenance, both ends' NAT verdicts, the live/just-closed punch session\nand the local session-budget headroom. `None` = older agent / no punch\nevidence yet. Advisory only — never a switching input."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "rtt_ms": {
             "description": "Measured RTT of the direct path on the latest probe (milliseconds); `None` = not measured / probe failed.",
@@ -2341,6 +2382,13 @@
       "PeerEndpoints": {
         "description": "Per-node direct-connect info the hub sends to the agent (item of `GET .../peers/endpoints`).",
         "properties": {
+          "candidate_origins": {
+            "description": "P1 ③ unified punch evidence chain: provenance of every surviving face\nin `endpoints` (kernel read-back vs HTTP source-IP guess vs self-report\nvs trusted underlay). Carried alongside `endpoints` — never changes\n[`EndpointCandidate`]'s wire shape or adds an `EndpointKind` variant\n(older agents reject unknown enum variants). Empty = older hub / no\nprovenance tracked; never a switching input on its own.",
+            "items": {
+              "$ref": "#/components/schemas/CandidateOriginEntry"
+            },
+            "type": "array"
+          },
           "device_id": {
             "$ref": "#/components/schemas/DeviceId"
           },
@@ -2951,6 +2999,152 @@
           "enabled",
           "created_at",
           "revision_id"
+        ],
+        "type": "object"
+      },
+      "PunchEvidence": {
+        "description": "The unified per-peer punch evidence for one reconcile round: candidate\nprovenance + two-ended NAT verdicts + transaction snapshot + budget\nheadroom. Attached to `PeerDecisionRecord` (agent), `DecisionEvent`\n(`agent-decisions.jsonl`) and `DirectLinkStatus` (heartbeat → hub/console).",
+        "properties": {
+          "can_punch": {
+            "description": "Result of the two-ended NAT gate (`None` = not a public hole punch).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "candidate": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EndpointCandidate",
+                "description": "The face this verdict concerns (`None` = no direct face / pure relay)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "local_nat": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PunchSuitability",
+                "description": "Local STUN punch-suitability verdict (`None` = not configured / not run)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_sessions": {
+            "description": "Maximum concurrent open punch sessions (budget denominator).",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "open_sessions": {
+            "description": "Open punch sessions on this host (budget numerator).",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "origin": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CandidateOrigin",
+                "description": "Provenance of `candidate` (`None` = unknown / legacy hub)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "peer_nat": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PunchSuitability",
+                "description": "Peer's shared STUN verdict (`None` = not reported by the peer)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PunchSessionSnapshot",
+                "description": "The peer's live (or just-closed) punch session this round."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "open_sessions",
+          "max_sessions"
+        ],
+        "type": "object"
+      },
+      "PunchSessionEnd": {
+        "description": "Terminal state of a punch session (diagnostics + budget accounting).",
+        "enum": [
+          "handshake",
+          "demote",
+          "cancel",
+          "stale"
+        ],
+        "type": "string"
+      },
+      "PunchSessionSnapshot": {
+        "description": "Wire-safe snapshot of one hole-punch session (live or just closed).",
+        "properties": {
+          "ended": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PunchSessionEnd",
+                "description": "Terminal state (`None` = still open)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_seen_round": {
+            "description": "Round of the last refresh.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "opened_round": {
+            "description": "Round the session was opened.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "origin": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CandidateOrigin",
+                "description": "Provenance of `target` (`None` = face not seen in this hub's list,\ne.g. a peer-initiated face outside the advertised table)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "peer_initiated": {
+            "description": "True when the peer's own punch opened/refreshed this session (the\nbidirectional rendezvous half).",
+            "type": "boolean"
+          },
+          "target": {
+            "$ref": "#/components/schemas/EndpointCandidate",
+            "description": "The public face being dialed."
+          }
+        },
+        "required": [
+          "target",
+          "peer_initiated",
+          "opened_round",
+          "last_seen_round"
         ],
         "type": "object"
       },
