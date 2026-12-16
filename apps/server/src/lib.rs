@@ -25,6 +25,7 @@ pub use meshlet_operations::instance_lock;
 pub mod metrics;
 pub mod openapi;
 pub mod persist;
+pub mod plan_cache;
 pub mod presence_watch;
 pub mod publish;
 pub mod publish_check;

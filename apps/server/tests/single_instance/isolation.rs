@@ -7,10 +7,7 @@ use axum::{
 };
 use meshlet_network::{DevicePlan, SystemBackend};
 use serde_json::{json, Value};
-use std::{
-    collections::BTreeSet,
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeSet, sync::Arc};
 use tower::ServiceExt;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -38,7 +35,8 @@ async fn two_networks_isolate_reconcile_and_rollback_on_one_hub() {
     ))
     .await
     .unwrap();
-    let shared = Arc::new(Mutex::new(meshlet_server::service::MeshState::default()));
+    let shared =
+        meshlet_server::service::SharedState::new(meshlet_server::service::MeshState::default());
     let state = Arc::new(
         meshlet_server::auth::AppState::new(
             shared.clone(),

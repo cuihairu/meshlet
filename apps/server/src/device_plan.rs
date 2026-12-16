@@ -72,7 +72,14 @@ fn route_visible(
 /// Hub public key: read from `[dataplane] private_key_file` at apply time and
 /// derived via `wg pubkey` (never persisted, never sent out -- ADR-010). The
 /// hub's first installation must configure that file.
+///
+/// P1 server scaling: on Linux `public_key_from_private` spawns a `wg pubkey`
+/// child process. Device plans call this on every pull and every convergence
+/// pass, so we cache the derived key by **SHA-256 of the key file's exact
+/// bytes** (reading a tiny file from page cache is microseconds; a changed
+/// key file always misses the cache — zero staleness risk).
 pub fn hub_public_key(dataplane: &DataPlaneConfig) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
     let path = dataplane
         .private_key_file
         .as_ref()
@@ -88,9 +95,28 @@ pub fn hub_public_key(dataplane: &DataPlaneConfig) -> Result<String, String> {
     if key.is_empty() {
         return Err(format!("private_key_file {path} is empty"));
     }
-    SystemBackend::new()
+    let fingerprint = format!("{:x}", Sha256::digest(key.as_bytes()));
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, (String, String)>>,
+    > = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Some((cached_fp, public_key)) = cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(path.as_str())
+    {
+        if cached_fp == &fingerprint {
+            return Ok(public_key.clone());
+        }
+    }
+    let public_key = SystemBackend::new()
         .public_key_from_private(&key)
-        .map_err(|e| format!("derive hub public key from private_key_file {path}: {e}"))
+        .map_err(|e| format!("derive hub public key from private_key_file {path}: {e}"))?;
+    cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(path.clone(), (fingerprint, public_key.clone()));
+    Ok(public_key)
 }
 
 /// Translate the desired configuration of a given device into the data-plane

@@ -159,7 +159,7 @@ async fn apply_revision_impl(
     let target_network = network_id_of(&network_id);
     let task_network = target_network.clone();
     let backend_factory = Arc::clone(&state.apply_backend);
-    let mesh = Arc::clone(&state.mesh);
+    let mesh = state.mesh.clone();
     let task_network_id = network_id.clone();
     let task_result = tokio::task::spawn_blocking(move || {
         let _revision_permit = revision_permit;
@@ -185,6 +185,7 @@ async fn apply_revision_impl(
             ));
         }
         guard.ledger.restore_revision(applied.clone());
+        guard.bump_network_epoch(&network_id);
         let (settle, candidate) = {
             // The outcome converges onto each desired item (the route/mapping-layer mirror of §10.1):
             // only prefixes actually pushed into the kernel transition to `applied`, and the
@@ -375,7 +376,7 @@ async fn rollback_revision_impl(
     let target_network = network_id_of(&network_id);
     let task_network = target_network.clone();
     let backend_factory = Arc::clone(&state.apply_backend);
-    let mesh = Arc::clone(&state.mesh);
+    let mesh = state.mesh.clone();
     let task_network_id = network_id.clone();
     let task_result = tokio::task::spawn_blocking(move || {
         let _revision_permit = revision_permit;
@@ -401,6 +402,7 @@ async fn rollback_revision_impl(
             ));
         }
         guard.ledger.restore_revision(rolled.clone());
+        guard.bump_network_epoch(&network_id);
         if rolled.apply_status == meshlet_domain::ApplyStatus::RolledBack && state.dataplane.enabled
         {
             if let Some(mut saved) = guard.deployments.get(&network_id).cloned() {

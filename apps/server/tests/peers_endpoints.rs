@@ -50,8 +50,8 @@ async fn app_with_reader(reader: meshlet_server::agent::PeerEndpointsReader) -> 
     let pool = meshlet_server::store::connect("sqlite::memory:")
         .await
         .unwrap();
-    let mesh = Arc::new(std::sync::Mutex::new(
-        meshlet_server::service::MeshState::new(PresenceThresholds::default()),
+    let mesh = meshlet_server::service::SharedState::new(meshlet_server::service::MeshState::new(
+        PresenceThresholds::default(),
     ));
     let state = Arc::new(
         meshlet_server::auth::AppState::new(

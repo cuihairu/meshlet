@@ -135,10 +135,13 @@ pub(crate) async fn approve_registration_handler(
     CsrfHeader: CsrfHeader,
     axum::extract::Path((network_id, device_id)): axum::extract::Path<(String, String)>,
 ) -> Result<(StatusCode, Json<service::ApproveRegistrationResponse>), service::ServiceError> {
-    let _persist = state.persist.lock().await;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let (registration, device, revision, revision_id, approved_at, audit_detail, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         let (registration, device, revision_id) =
             approve_registration(&mut staged, &network_id, &device_id)?;
         let revision = staged
@@ -178,7 +181,7 @@ pub(crate) async fn approve_registration_handler(
     )
     .await
     .map_err(crate::persist::internal)?;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&network_id, &staged);
     let resp = service::ApproveRegistrationResponse {
         device_id: device.id.to_string(),
         network_id: device.network_id.to_string(),

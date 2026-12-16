@@ -103,9 +103,7 @@ async fn ctx_with_backend_and_mtu(backend: revision::BackendFactory, mtu: Option
 /// A full AppState sharing one pool (audit and credentials in the same db, see auth.rs).
 fn build_state(pool: &sqlx::SqlitePool) -> meshlet_server::auth::AppState {
     meshlet_server::auth::AppState::new(
-        Arc::new(std::sync::Mutex::new(
-            meshlet_server::service::MeshState::default(),
-        )),
+        meshlet_server::service::SharedState::new(meshlet_server::service::MeshState::default()),
         meshlet_server::auth::AuthStore::new(pool.clone()),
         meshlet_server::agent::AgentTokenStore::new(pool.clone()),
         meshlet_server::api_token::ApiTokenStore::new(pool.clone()),

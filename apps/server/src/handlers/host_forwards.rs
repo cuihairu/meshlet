@@ -25,10 +25,13 @@ pub(crate) async fn create_host_forward_handler(
     axum::extract::Path(network_id): axum::extract::Path<String>,
     Json(req): Json<service::CreateHostForwardRequest>,
 ) -> Result<(StatusCode, Json<service::HostForwardView>), service::ServiceError> {
-    let _persist = state.persist.lock().await;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let (view, route, alias, revision, route_seq, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         match create_host_forward(&mut staged, &network_id, req) {
             Ok(view) => {
                 let alias = staged
@@ -89,7 +92,7 @@ pub(crate) async fn create_host_forward_handler(
     )
     .await
     .map_err(crate::persist::internal)?;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&network_id, &staged);
     crate::op_log!(
         info,
         "host_forward",
@@ -120,10 +123,13 @@ pub(crate) async fn delete_host_forward_handler(
     CsrfHeader: CsrfHeader,
     axum::extract::Path((network_id, alias_id)): axum::extract::Path<(String, String)>,
 ) -> Result<StatusCode, service::ServiceError> {
-    let _persist = state.persist.lock().await;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let (route_id, revision, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         let (_, route_id) = delete_host_forward(&mut staged, &network_id, &alias_id)?;
         let revision = staged
             .ledger
@@ -142,7 +148,7 @@ pub(crate) async fn delete_host_forward_handler(
     crate::persist::commit_route_delete(state.auth.pool(), &route_id, &revision, &audit)
         .await
         .map_err(crate::persist::internal)?;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&network_id, &staged);
     crate::op_log!(
         info,
         "host_forward",

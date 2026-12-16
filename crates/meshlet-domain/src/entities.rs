@@ -635,6 +635,24 @@ impl DeviceRegistry {
         self.devices.iter().any(|d| d.name == name)
             || self.registrations.iter().any(|r| r.name == name)
     }
+
+    /// Network-scoped COW commit: replace only `network_id`'s devices and
+    /// pending registrations, preserving every other network's rows untouched
+    /// (even if the staged copy was taken before another network committed).
+    /// Rows are sorted by id so snapshots never depend on commit interleaving.
+    pub fn replace_network(
+        &mut self,
+        network_id: &NetworkId,
+        mut devices: Vec<Device>,
+        mut registrations: Vec<DeviceRegistration>,
+    ) {
+        self.devices.retain(|d| &d.network_id != network_id);
+        self.devices.append(&mut devices);
+        self.devices.sort_by(|a, b| a.id.cmp(&b.id));
+        self.registrations.retain(|r| &r.network_id != network_id);
+        self.registrations.append(&mut registrations);
+        self.registrations.sort_by(|a, b| a.id.cmp(&b.id));
+    }
 }
 
 #[cfg(test)]

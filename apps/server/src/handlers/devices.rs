@@ -47,10 +47,13 @@ pub(crate) async fn revoke_device_handler(
     // Finish revocation + revision bookkeeping + persistence first (in one
     // critical section), then invalidate the agent credential and record the
     // trail outside the lock.
-    let _persist = state.persist.lock().await;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let (rev, device, revision, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         let rev = revoke_device(&mut staged, &network_id, &device_id)?;
         let device = staged
             .registry
@@ -77,7 +80,7 @@ pub(crate) async fn revoke_device_handler(
     crate::persist::commit_revoke_device(state.auth.pool(), &device, &revision, &audit)
         .await
         .map_err(crate::persist::internal)?;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&network_id, &staged);
     crate::op_log!(
         info,
         "device",
@@ -115,14 +118,17 @@ pub(crate) async fn set_device_labels_handler(
     axum::extract::Path((network_id, device_id)): axum::extract::Path<(String, String)>,
     Json(req): Json<service::SetDeviceLabelsRequest>,
 ) -> Result<Json<service::DeviceView>, service::ServiceError> {
-    let _persist = state.persist.lock().await;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     // Clone first → mutate the clone (the mesh lock is released before the
     // await, so the future must be Send) → only swap the staged state into the
     // live state after persistence succeeds ("no persistence, no pass-through",
     // the same discipline as revoke/approve).
     let (device, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         let device = service::set_device_labels(&mut staged, &network_id, &device_id, req.labels)?;
         (device, staged)
     };
@@ -136,7 +142,7 @@ pub(crate) async fn set_device_labels_handler(
     crate::persist::commit_device_labels(state.auth.pool(), &device, &audit)
         .await
         .map_err(crate::persist::internal)?;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&network_id, &staged);
     let view = service::device_view(&state.mesh.lock().unwrap(), &network_id, &device_id)?;
     crate::op_log!(
         info,
@@ -185,10 +191,13 @@ pub(crate) async fn set_device_virtual_ip_handler(
     // Clone first → mutate the clone (the mesh lock is released before the
     // await, so the future must be Send) → persist → swap in, the same
     // discipline as revoke/labels ("no persistence, no pass-through").
-    let _persist = state.persist.lock().await;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let (device, rev, revision_row, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         let rev =
             service::reassign_device_ip(&mut staged, &network_id, &device_id, req.virtual_ipv4)?;
         let device = staged
@@ -219,7 +228,7 @@ pub(crate) async fn set_device_virtual_ip_handler(
     crate::persist::commit_device_virtual_ip(state.auth.pool(), &device, &revision_row, &audit)
         .await
         .map_err(crate::persist::internal)?;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&network_id, &staged);
     let view = service::device_view(&state.mesh.lock().unwrap(), &network_id, &device_id)?;
     crate::op_log!(
         info,

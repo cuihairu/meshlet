@@ -118,6 +118,9 @@ pub struct AppState {
     /// shape, so agents/clients can drive `decide_update` against this hub. Empty
     /// by default (the endpoint then serves an empty release list).
     pub release_index: Vec<meshlet_config::ReleaseEntry>,
+    /// P1 server scaling: version-keyed device-plan cache (invalidated by
+    /// per-network plan epochs + the SSH-inputs epoch; never serves a stale plan).
+    pub plan_cache: Arc<crate::plan_cache::DevicePlanCache>,
 }
 
 pub type SharedAppState = Arc<AppState>;
@@ -153,6 +156,7 @@ impl AppState {
             ssh_config: None,
             trusted_proxies: meshlet_config::TrustedProxyConfig::default(),
             release_index: Vec::new(),
+            plan_cache: Arc::new(crate::plan_cache::DevicePlanCache::new()),
         }
     }
 

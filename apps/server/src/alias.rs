@@ -47,10 +47,13 @@ pub(crate) async fn create_alias_handler(
     axum::extract::Path(network_id): axum::extract::Path<String>,
     Json(req): Json<crate::service::CreateAliasRequest>,
 ) -> Result<(StatusCode, Json<crate::service::AliasView>), crate::service::ServiceError> {
-    let _persist = state.persist.lock().await;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let (view, alias, revision, route_seq, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         match crate::service::create_alias(&mut staged, &network_id, req) {
             Ok(view) => {
                 let alias = staged
@@ -102,7 +105,7 @@ pub(crate) async fn create_alias_handler(
     crate::persist::commit_alias(state.auth.pool(), &alias, route_seq, &revision, &audit)
         .await
         .map_err(crate::persist::internal)?;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&network_id, &staged);
     crate::op_log!(
         info,
         "alias",
@@ -179,10 +182,13 @@ pub(crate) async fn delete_alias_handler(
     CsrfHeader: CsrfHeader,
     axum::extract::Path((network_id, alias_id)): axum::extract::Path<(String, String)>,
 ) -> Result<StatusCode, crate::service::ServiceError> {
-    let _persist = state.persist.lock().await;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let (route_id, revision, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         // Delete = whole unit: the return value carries the bound route id,
         // cleaned up under the same revision.
         let (_, route_id) = crate::service::delete_alias(&mut staged, &network_id, &alias_id)?;
@@ -203,7 +209,7 @@ pub(crate) async fn delete_alias_handler(
     crate::persist::commit_route_delete(state.auth.pool(), &route_id, &revision, &audit)
         .await
         .map_err(crate::persist::internal)?;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&network_id, &staged);
     crate::op_log!(
         info,
         "alias",

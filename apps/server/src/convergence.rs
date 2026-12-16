@@ -47,28 +47,26 @@ pub async fn status(
             return Ok(result);
         }
     };
+    // P1 server scaling: take a point-in-time snapshot and release the mesh
+    // lock BEFORE deriving plan hashes. Steady-state convergence checks hit
+    // the version-keyed plan cache (O(1) per device) instead of rebuilding
+    // every Active device's plan under the global lock on every receipt.
     let (revision, hub_applied, journaled, expected) = {
-        let mesh = state.mesh.lock().unwrap();
+        let mesh = state.mesh.snapshot();
         service::require_network(&mesh, network)?;
         let current = mesh.ledger.current(&NetworkId(network.into()));
-        let expected = mesh
-            .registry
-            .devices()
-            .iter()
-            .filter(|d| d.is_active() && d.network_id.0 == network)
-            .map(|d| {
-                crate::device_plan::build_device_plan(
-                    &mesh,
-                    network,
-                    &d.id,
-                    &state.dataplane,
-                    state.tunnel_mtu,
-                    &key,
-                    state.ssh_config.as_ref(),
-                )
-                .map(|p| (d.id.0.clone(), p.desired_config_hash))
-            })
-            .collect::<Result<Vec<_>, _>>()
+        let expected = state
+            .plan_cache
+            .active_device_hashes(
+                &mesh,
+                network,
+                crate::plan_cache::PlanBuildContext {
+                    dataplane: &state.dataplane,
+                    tunnel_mtu: state.tunnel_mtu,
+                    hub_public_key: &key,
+                    ssh_distribute: state.ssh_config.as_ref(),
+                },
+            )
             .map_err(service::ServiceError::Internal)?;
         (
             current.map(|r| r.revision).unwrap_or(0),
@@ -134,23 +132,34 @@ pub(crate) async fn receipt_handler(
     AuthorizedAgent(id): AuthorizedAgent,
     Json(receipt): Json<ApplyReceipt>,
 ) -> Result<StatusCode, AgentApiError> {
-    let _persist = state.persist.lock().await;
-    if receipt.error.as_ref().is_some_and(|e| e.len() > 4096) {
-        return Err(AgentApiError::InvalidInput(
-            "apply error exceeds 4096 bytes".into(),
-        ));
-    }
+    // P1 server scaling: network-scoped write gate (other networks' receipts
+    // proceed in parallel); plan validation uses a lock-free snapshot + cache.
     let network = {
-        let mesh = state.mesh.lock().unwrap();
+        let mesh = state.mesh.snapshot();
         let device = mesh
             .registry
             .find_by_id(&id)
             .filter(|d| d.is_active())
             .ok_or(AgentApiError::Unauthorized)?;
-        let network = device.network_id.0.clone();
+        device.network_id.0.clone()
+    };
+    let _persist = state.mesh.network_write_lock(&network).lock_owned().await;
+    if receipt.error.as_ref().is_some_and(|e| e.len() > 4096) {
+        return Err(AgentApiError::InvalidInput(
+            "apply error exceeds 4096 bytes".into(),
+        ));
+    }
+    {
+        let mesh = state.mesh.snapshot();
+        let device = mesh
+            .registry
+            .find_by_id(&id)
+            .filter(|d| d.is_active() && d.network_id.0 == network)
+            .ok_or(AgentApiError::Unauthorized)?;
+        let _ = device;
         let current = mesh
             .ledger
-            .current(&device.network_id)
+            .current(&meshlet_domain::NetworkId(network.clone()))
             .ok_or_else(|| AgentApiError::InvalidInput("no desired revision".into()))?;
         if current.apply_status != ApplyStatus::Applied
             || current.revision != receipt.desired_revision
@@ -161,23 +170,26 @@ pub(crate) async fn receipt_handler(
         }
         let key = crate::device_plan::hub_public_key(&state.dataplane)
             .map_err(AgentApiError::Internal)?;
-        let plan = crate::device_plan::build_device_plan(
-            &mesh,
-            &network,
-            &id,
-            &state.dataplane,
-            state.tunnel_mtu,
-            &key,
-            state.ssh_config.as_ref(),
-        )
-        .map_err(AgentApiError::Internal)?;
+        let plan = state
+            .plan_cache
+            .get_or_build(
+                &mesh,
+                &network,
+                &id,
+                crate::plan_cache::PlanBuildContext {
+                    dataplane: &state.dataplane,
+                    tunnel_mtu: state.tunnel_mtu,
+                    hub_public_key: &key,
+                    ssh_distribute: state.ssh_config.as_ref(),
+                },
+            )
+            .map_err(AgentApiError::Internal)?;
         if plan.desired_config_hash != receipt.plan_hash {
             return Err(AgentApiError::InvalidInput(
                 "receipt plan hash does not match desired plan".into(),
             ));
         }
-        network
-    };
+    }
     sqlx::query("INSERT INTO device_apply_receipts(device_id,revision,plan_hash,applied_at,error) VALUES(?,?,?,?,?) ON CONFLICT(device_id) DO UPDATE SET revision=excluded.revision,plan_hash=excluded.plan_hash,applied_at=excluded.applied_at,error=excluded.error")
         .bind(&id.0).bind(receipt.desired_revision as i64).bind(receipt.plan_hash).bind(service::now()).bind(receipt.error).execute(state.auth.pool()).await.map_err(|e| AgentApiError::Internal(e.to_string()))?;
     let convergence = status(&state, &network)

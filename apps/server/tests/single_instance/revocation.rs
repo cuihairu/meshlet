@@ -354,7 +354,7 @@ async fn rolling_back_a_failed_revoke_does_not_reopen_access() {
     let loaded = meshlet_server::persist::load(&boot.pool, Default::default())
         .await
         .unwrap();
-    *boot.shared.lock().unwrap() = loaded.mesh;
+    boot.shared.lock().unwrap().replace_all(loaded.mesh);
     meshlet_server::convergence::recover_once(boot.state.clone())
         .await
         .unwrap();

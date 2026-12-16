@@ -22,13 +22,12 @@ pub(crate) async fn create_network_handler(
     Json(req): Json<service::CreateNetworkRequest>,
 ) -> Result<(StatusCode, Json<service::NetworkView>), service::ServiceError> {
     // Mutate + persist inside one critical section (§17.3): the DB mirror stays in the same order as the in-memory changes.
-    let _persist = state.persist.lock().await;
+    let _persist = state.mesh.global_write_lock().lock_owned().await;
     let (view, network, revision, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         crate::revision::network_dataplane(
             &state.dataplane,
-            &format!("net-{}", guard.network_count() + 1),
+            &format!("net-{}", staged.network_count() + 1),
         )
         .map_err(service::ServiceError::InvalidInput)?;
         let view = create_network(&mut staged, req)?;
@@ -53,7 +52,7 @@ pub(crate) async fn create_network_handler(
     crate::persist::commit_network(state.auth.pool(), &network, &revision, &audit)
         .await
         .map_err(crate::persist::internal)?;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&view.id, &staged);
     crate::op_log!(
         info,
         "network",
@@ -108,10 +107,13 @@ pub(crate) async fn set_network_full_tunnel_handler(
     // await, so the future must be Send) → persist → swap in, the same
     // discipline as revoke/labels/VIP reassignment ("no persistence, no
     // pass-through").
-    let _persist = state.persist.lock().await;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let (network, revision, rev, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         let rev = service::set_network_full_tunnel(&mut staged, &network_id, req.full_tunnel)?;
         let network = staged
             .network_row(&network_id)
@@ -139,7 +141,7 @@ pub(crate) async fn set_network_full_tunnel_handler(
     crate::persist::commit_network_full_tunnel(state.auth.pool(), &network, &revision, &audit)
         .await
         .map_err(crate::persist::internal)?;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&network_id, &staged);
     let view = service::network_view(&state.mesh.lock().unwrap(), &network_id)?;
     crate::op_log!(
         info,

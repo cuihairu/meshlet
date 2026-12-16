@@ -24,8 +24,7 @@ pub(crate) async fn enroll_handler(
     let _persist = state.persist.lock().await;
     let invite_token = req.invite_token.clone();
     let (mut resp, device, revision, invite, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         let resp = enroll(&mut staged, req)?;
         let device = staged
             .registry
@@ -58,7 +57,7 @@ pub(crate) async fn enroll_handler(
             .await
             .map_err(crate::persist::internal)?;
     resp.agent_token = raw_agent_token;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&resp.network_id, &staged);
     crate::op_log!(
         info,
         "device",

@@ -92,6 +92,17 @@ pub struct MeshState {
     /// deleted ids are never reused; an explicit idempotency id does not consume
     /// the sequence).
     pub(crate) task_seq: u64,
+    /// P1 server scaling: per-network monotonic plan epoch (in-memory only).
+    /// Bumped whenever any input of `build_device_plan` for that network may
+    /// have changed (COW network commit / route/alias status settle / hub
+    /// deployment update). Keyed by network id; absent = 0.
+    pub(crate) network_epochs: HashMap<String, u64>,
+    /// P1 server scaling: per-network monotonic epoch of heartbeat-sourced SSH
+    /// alias inputs (`lan_addrs` / `underlay_addrs` / `device_hostnames`).
+    /// Bumped ONLY when one of those values actually changes in THAT network —
+    /// routine heartbeats never invalidate plans, and one network's SSH change
+    /// never evicts another network's cached plans.
+    pub(crate) ssh_inputs_epochs: HashMap<String, u64>,
 }
 
 impl MeshState {
@@ -120,7 +131,222 @@ impl MeshState {
             diagnostics: BTreeMap::new(),
             tasks: HashMap::new(),
             task_seq: 0,
+            network_epochs: HashMap::new(),
+            ssh_inputs_epochs: HashMap::new(),
         }
+    }
+
+    /// P1 server scaling: current plan epoch of `network_id` (0 before its
+    /// first commit).
+    pub fn network_epoch(&self, network_id: &str) -> u64 {
+        self.network_epochs.get(network_id).copied().unwrap_or(0)
+    }
+
+    /// P1 server scaling: current epoch of one network's heartbeat-sourced
+    /// SSH alias inputs.
+    pub fn ssh_inputs_epoch(&self, network_id: &str) -> u64 {
+        self.ssh_inputs_epochs.get(network_id).copied().unwrap_or(0)
+    }
+
+    /// Bump a network's plan epoch (called after any direct in-place mutation
+    /// that may affect `build_device_plan`, e.g. route/alias status settle).
+    pub fn bump_network_epoch(&mut self, network_id: &str) {
+        let epoch = self
+            .network_epochs
+            .entry(network_id.to_string())
+            .or_default();
+        *epoch = epoch.saturating_add(1);
+    }
+
+    /// Bump one network's heartbeat-sourced SSH alias inputs epoch.
+    pub fn bump_ssh_inputs_epoch(&mut self, network_id: &str) {
+        let epoch = self
+            .ssh_inputs_epochs
+            .entry(network_id.to_string())
+            .or_default();
+        *epoch = epoch.saturating_add(1);
+    }
+
+    /// P1 server scaling / network-scoped mutation: merge **only**
+    /// `network_id`'s slice from a staged COW copy into the live state.
+    ///
+    /// Concurrent commits to *other* networks are never overwritten (unlike
+    /// `*mesh = staged`, which lost updates whenever two networks committed in
+    /// parallel), and global monotonic sequences only advance (`max`).
+    /// Advances `network_id`'s plan epoch on every merge.
+    pub fn merge_network_from(&mut self, network_id: &str, staged: &MeshState) {
+        let nid = meshlet_domain::NetworkId(network_id.to_string());
+        if let Some(row) = staged.networks.get(network_id) {
+            self.networks.insert(network_id.to_string(), row.clone());
+        }
+        if let Some(ipam) = staged.ipams.get(network_id) {
+            self.ipams.insert(network_id.to_string(), ipam.clone());
+        }
+        let devices: Vec<Device> = staged
+            .registry
+            .devices()
+            .iter()
+            .filter(|d| d.network_id == nid)
+            .cloned()
+            .collect();
+        let registrations: Vec<DeviceRegistration> = staged
+            .registry
+            .registrations()
+            .iter()
+            .filter(|r| r.network_id == nid)
+            .cloned()
+            .collect();
+        self.registry.replace_network(&nid, devices, registrations);
+        match staged.lan_routes.get(network_id) {
+            Some(routes) => {
+                self.lan_routes
+                    .insert(network_id.to_string(), routes.clone());
+            }
+            None => {
+                self.lan_routes.remove(network_id);
+            }
+        }
+        match staged.aliases.get(network_id) {
+            Some(aliases) => {
+                self.aliases.insert(network_id.to_string(), aliases.clone());
+            }
+            None => {
+                self.aliases.remove(network_id);
+            }
+        }
+        match staged.publishes.get(network_id) {
+            Some(catalog) => {
+                self.publishes
+                    .insert(network_id.to_string(), catalog.clone());
+            }
+            None => {
+                self.publishes.remove(network_id);
+            }
+        }
+        match staged.segments.get(network_id) {
+            Some(segments) => {
+                self.segments
+                    .insert(network_id.to_string(), segments.clone());
+            }
+            None => {
+                self.segments.remove(network_id);
+            }
+        }
+        match staged.grants.get(network_id) {
+            Some(grants) => {
+                self.grants.insert(network_id.to_string(), grants.clone());
+            }
+            None => {
+                self.grants.remove(network_id);
+            }
+        }
+        self.ledger.restore(staged.ledger.revisions(&nid).to_vec());
+        match staged.deployments.get(network_id) {
+            Some(deployment) => {
+                self.deployments
+                    .insert(network_id.to_string(), deployment.clone());
+            }
+            None => {
+                self.deployments.remove(network_id);
+            }
+        }
+        let staged_device_ids: std::collections::HashSet<&DeviceId> = staged
+            .registry
+            .devices()
+            .iter()
+            .filter(|d| d.network_id == nid)
+            .map(|d| &d.id)
+            .collect();
+        self.direct_states.retain(|id, _| {
+            !staged_device_ids.contains(id)
+                && self
+                    .registry
+                    .find_by_id(id)
+                    .is_none_or(|d| d.network_id != nid)
+        });
+        for (id, direct) in &staged.direct_states {
+            if staged_device_ids.contains(id) {
+                self.direct_states.insert(id.clone(), direct.clone());
+            }
+        }
+        self.device_hostnames.retain(|id, _| {
+            self.registry
+                .find_by_id(id)
+                .is_none_or(|d| d.network_id != nid)
+        });
+        for (id, hostname) in &staged.device_hostnames {
+            if staged_device_ids.contains(id) {
+                self.device_hostnames.insert(id.clone(), hostname.clone());
+            }
+        }
+        self.device_versions.retain(|id, _| {
+            self.registry
+                .find_by_id(id)
+                .is_none_or(|d| d.network_id != nid)
+        });
+        for (id, version) in &staged.device_versions {
+            if staged_device_ids.contains(id) {
+                self.device_versions.insert(id.clone(), version.clone());
+            }
+        }
+        self.diagnostics.retain(|id, _| {
+            self.registry
+                .find_by_id(id)
+                .is_none_or(|d| d.network_id != nid)
+        });
+        for (id, diag) in &staged.diagnostics {
+            if staged_device_ids.contains(id) {
+                self.diagnostics.insert(id.clone(), diag.clone());
+            }
+        }
+        self.tasks.retain(|_, record| record.network_id != nid);
+        for (id, record) in &staged.tasks {
+            if record.network_id == nid {
+                self.tasks.insert(id.clone(), record.clone());
+            }
+        }
+        // Monotonic merge of redemption/revocation state (enroll COW commits
+        // `invite.used_count`; create-network COW must never roll it back).
+        // `max(used_count)` and `or(revoked_at)` are commutative & idempotent,
+        // so concurrent commits in either order converge to the same state.
+        for (hash, invite) in &staged.invites {
+            if invite.network_id != nid {
+                continue;
+            }
+            match self.invites.get_mut(hash) {
+                Some(existing) => {
+                    existing.used_count = existing.used_count.max(invite.used_count);
+                    if existing.revoked_at.is_none() {
+                        existing.revoked_at = invite.revoked_at.clone();
+                    }
+                }
+                None => {
+                    self.invites.insert(hash.clone(), invite.clone());
+                }
+            }
+        }
+        for (hash, token) in &staged.bootstrap_tokens {
+            if token.network_id != nid {
+                continue;
+            }
+            match self.bootstrap_tokens.get_mut(hash) {
+                Some(existing) => {
+                    existing.used_count = existing.used_count.max(token.used_count);
+                    if existing.revoked_at.is_none() {
+                        existing.revoked_at = token.revoked_at.clone();
+                    }
+                }
+                None => {
+                    self.bootstrap_tokens.insert(hash.clone(), token.clone());
+                }
+            }
+        }
+        self.route_seq = self.route_seq.max(staged.route_seq);
+        self.publish_seq = self.publish_seq.max(staged.publish_seq);
+        self.bootstrap_seq = self.bootstrap_seq.max(staged.bootstrap_seq);
+        self.registration_seq = self.registration_seq.max(staged.registration_seq);
+        self.task_seq = self.task_seq.max(staged.task_seq);
+        self.bump_network_epoch(network_id);
     }
 
     pub fn network(&self, id: &str) -> Result<&Network, ServiceError> {
@@ -489,6 +715,9 @@ pub fn settle_desired_with_status(
                 settle.aliases.push((alias.id.to_string(), want));
             }
         }
+    }
+    if !settle.routes.is_empty() || !settle.aliases.is_empty() {
+        state.bump_network_epoch(network_id);
     }
     settle
 }

@@ -651,13 +651,11 @@ pub(crate) async fn desired_device_plan_handler(
     State(state): State<SharedAppState>,
     AuthorizedAgent(device_id): AuthorizedAgent,
 ) -> Result<Json<meshlet_network::DevicePlan>, AgentApiError> {
-    let _persist = state.persist.lock().await;
-    // Identity resolution comes before the global dataplane switch: a
-    // pending-approval registration always 404s with "pending approval",
-    // otherwise while the dataplane is off that signal would be masked by 503
-    // and neither agent nor admin could read the real state.
+    // P1 server scaling: read-only endpoint — no global persist lock, no mesh
+    // write lock. Work from an Arc snapshot and reuse the epoch-validated plan
+    // cache (steady-state polls are O(1) lookups).
     let (plan, network_id) = {
-        let guard = state.mesh.lock().unwrap();
+        let guard = state.mesh.snapshot();
         let Some(device) = guard.registry.find_by_id(&device_id) else {
             // A pending-approval registration (ZeroTier-style bootstrap flow):
             // 404 semantics are the same as "plan does not exist" — before
@@ -701,16 +699,20 @@ pub(crate) async fn desired_device_plan_handler(
         }
         let hub_public_key = crate::device_plan::hub_public_key(&state.dataplane)
             .map_err(AgentApiError::Internal)?;
-        let plan = crate::device_plan::build_device_plan(
-            &guard,
-            &network_id,
-            &device_id,
-            &state.dataplane,
-            state.tunnel_mtu,
-            &hub_public_key,
-            state.ssh_config.as_ref(),
-        )
-        .map_err(AgentApiError::Internal)?;
+        let plan = state
+            .plan_cache
+            .get_or_build(
+                &guard,
+                &network_id,
+                &device_id,
+                crate::plan_cache::PlanBuildContext {
+                    dataplane: &state.dataplane,
+                    tunnel_mtu: state.tunnel_mtu,
+                    hub_public_key: &hub_public_key,
+                    ssh_distribute: state.ssh_config.as_ref(),
+                },
+            )
+            .map_err(AgentApiError::Internal)?;
         (plan, network_id)
     };
     crate::op_log!(
@@ -723,7 +725,7 @@ pub(crate) async fn desired_device_plan_handler(
         crate::telemetry::ErrorCategory::None.as_str(),
         crate::telemetry::RESULT_OK
     );
-    Ok(Json(plan))
+    Ok(Json((*plan).clone()))
 }
 
 /// `GET /api/v1/networks/{network_id}/peers/endpoints`: the list of peer
@@ -754,8 +756,9 @@ pub(crate) async fn peers_endpoints_handler(
     AuthorizedAgent(device_id): AuthorizedAgent,
     Path(network_id): Path<String>,
 ) -> Result<Json<Vec<PeerEndpoints>>, AgentApiError> {
-    let _persist = state.persist.lock().await;
-    let guard = state.mesh.lock().unwrap();
+    // P1 server scaling: read-only snapshot — the kernel WG read below runs
+    // without holding the mesh lock or the global persist lock.
+    let guard = state.mesh.snapshot();
     let Some(device) = guard.registry.find_by_id(&device_id) else {
         // Pending-approval registration: no endpoints before approval (no tunnel, no dataplane).
         if guard.registry.find_registration(&device_id).is_some() {
@@ -816,7 +819,7 @@ pub(crate) async fn agent_peers_endpoints_handler(
     State(state): State<SharedAppState>,
     AuthorizedAgent(device_id): AuthorizedAgent,
 ) -> Result<Json<Vec<PeerEndpoints>>, AgentApiError> {
-    let guard = state.mesh.lock().unwrap();
+    let guard = state.mesh.snapshot();
     let Some(device) = guard.registry.find_by_id(&device_id) else {
         if guard.registry.find_registration(&device_id).is_some() {
             return Err(AgentApiError::NotFound(format!(
@@ -855,8 +858,7 @@ pub(crate) async fn agent_peers_endpoints_handler(
 /// interface and returns `key -> SocketAddrV4`. Any failure (dataplane off /
 /// interface down / no privileges) logs once and yields an empty map — a
 /// missing reading degrades to heartbeat-only candidates and never fails the
-/// distribution. Called with the mesh lock held (the reader is a bounded
-/// kernel read, same discipline as the other handler-side readings).
+/// distribution. Called on an `Arc<MeshState>` snapshot (no mesh lock held).
 fn observed_peer_endpoints(
     state: &SharedAppState,
     network_id: &str,

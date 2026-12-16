@@ -647,6 +647,29 @@ pub fn record_direct_state(
     report: Option<DirectEndpointReport>,
     links: Vec<DirectLinkStatus>,
 ) {
+    // P1 server scaling: SSH alias plans read only lan_addrs / underlay_addrs
+    // (and the presence of a report); routine heartbeat changes (listen port,
+    // NAT verdict, links, observed IP) must NOT invalidate device plans.
+    let ssh_shape_changed = match (
+        &state
+            .direct_states
+            .get(device_id)
+            .and_then(|s| s.report.as_ref()),
+        &report,
+    ) {
+        (None, None) => false,
+        (Some(a), Some(b)) => a.lan_addrs != b.lan_addrs || a.underlay_addrs != b.underlay_addrs,
+        (None, Some(_)) | (Some(_), None) => true,
+    };
+    if ssh_shape_changed {
+        if let Some(network_id) = state
+            .registry
+            .find_by_id(device_id)
+            .map(|d| d.network_id.0.clone())
+        {
+            state.bump_ssh_inputs_epoch(&network_id);
+        }
+    }
     match report {
         Some(report) => {
             state.direct_states.insert(
@@ -675,6 +698,15 @@ pub fn record_device_hostname(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
     {
+        if state.device_hostnames.get(device_id) != Some(&name) {
+            if let Some(network_id) = state
+                .registry
+                .find_by_id(device_id)
+                .map(|d| d.network_id.0.clone())
+            {
+                state.bump_ssh_inputs_epoch(&network_id);
+            }
+        }
         state.device_hostnames.insert(device_id.clone(), name);
     }
 }

@@ -34,10 +34,13 @@ pub(crate) async fn create_forward_handler(
     Path(network_id): Path<String>,
     Json(req): Json<CreatePublishForwardRequest>,
 ) -> Result<(StatusCode, Json<PublishForwardView>), ServiceError> {
-    let _persist = state.persist.lock().await;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let (view, forward, revision, publish_seq, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         match create_forward(&mut staged, &network_id, req) {
             Ok(view) => {
                 let forward = staged
@@ -79,7 +82,7 @@ pub(crate) async fn create_forward_handler(
     super::persist::commit_forward(state.auth.pool(), &forward, publish_seq, &revision, &audit)
         .await
         .map_err(crate::persist::internal)?;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&network_id, &staged);
     crate::op_log!(
         info,
         "publish",
@@ -129,10 +132,13 @@ pub(super) async fn delete_forward_handler(
     CsrfHeader: CsrfHeader,
     Path((network_id, forward_id)): Path<(String, String)>,
 ) -> Result<StatusCode, ServiceError> {
-    let _persist = state.persist.lock().await;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let (revision, publish_seq, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         let _deleted = delete_forward(&mut staged, &network_id, &forward_id)?;
         let revision = staged
             .ledger
@@ -159,7 +165,7 @@ pub(super) async fn delete_forward_handler(
     )
     .await
     .map_err(crate::persist::internal)?;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&network_id, &staged);
     crate::op_log!(
         info,
         "publish",
@@ -191,10 +197,13 @@ pub(crate) async fn create_http_route_handler(
     Path(network_id): Path<String>,
     Json(req): Json<CreatePublishHttpRouteRequest>,
 ) -> Result<(StatusCode, Json<PublishHttpRouteView>), ServiceError> {
-    let _persist = state.persist.lock().await;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let (view, route, revision, publish_seq, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         match create_http_route(&mut staged, &network_id, req) {
             Ok(view) => {
                 let route = staged
@@ -236,7 +245,7 @@ pub(crate) async fn create_http_route_handler(
     super::persist::commit_http_route(state.auth.pool(), &route, publish_seq, &revision, &audit)
         .await
         .map_err(crate::persist::internal)?;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&network_id, &staged);
     crate::op_log!(
         info,
         "publish",
@@ -286,10 +295,13 @@ pub(super) async fn delete_http_route_handler(
     CsrfHeader: CsrfHeader,
     Path((network_id, route_id)): Path<(String, String)>,
 ) -> Result<StatusCode, ServiceError> {
-    let _persist = state.persist.lock().await;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let (revision, publish_seq, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         let _deleted = delete_http_route(&mut staged, &network_id, &route_id)?;
         let revision = staged
             .ledger
@@ -316,7 +328,7 @@ pub(super) async fn delete_http_route_handler(
     )
     .await
     .map_err(crate::persist::internal)?;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&network_id, &staged);
     crate::op_log!(
         info,
         "publish",
@@ -348,10 +360,13 @@ pub(crate) async fn create_probe_handler(
     Path(network_id): Path<String>,
     Json(req): Json<CreatePublishProbeRequest>,
 ) -> Result<(StatusCode, Json<PublishProbeView>), ServiceError> {
-    let _persist = state.persist.lock().await;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let (view, probe, revision, publish_seq, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         match create_probe(&mut staged, &network_id, req) {
             Ok(view) => {
                 let probe = staged
@@ -393,7 +408,7 @@ pub(crate) async fn create_probe_handler(
     super::persist::commit_probe(state.auth.pool(), &probe, publish_seq, &revision, &audit)
         .await
         .map_err(crate::persist::internal)?;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&network_id, &staged);
     crate::op_log!(
         info,
         "publish",
@@ -443,10 +458,13 @@ pub(super) async fn delete_probe_handler(
     CsrfHeader: CsrfHeader,
     Path((network_id, probe_id)): Path<(String, String)>,
 ) -> Result<StatusCode, ServiceError> {
-    let _persist = state.persist.lock().await;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let (revision, publish_seq, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         let _deleted = delete_probe(&mut staged, &network_id, &probe_id)?;
         let revision = staged
             .ledger
@@ -473,7 +491,7 @@ pub(super) async fn delete_probe_handler(
     )
     .await
     .map_err(crate::persist::internal)?;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&network_id, &staged);
     crate::op_log!(
         info,
         "publish",
@@ -505,10 +523,13 @@ pub(crate) async fn create_dns_record_handler(
     Path(network_id): Path<String>,
     Json(req): Json<CreatePublishDnsRecordRequest>,
 ) -> Result<(StatusCode, Json<PublishDnsRecordView>), ServiceError> {
-    let _persist = state.persist.lock().await;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let (view, record, revision, publish_seq, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         match create_dns_record(&mut staged, &network_id, req) {
             Ok(view) => {
                 let record = staged
@@ -550,7 +571,7 @@ pub(crate) async fn create_dns_record_handler(
     super::persist::commit_dns_record(state.auth.pool(), &record, publish_seq, &revision, &audit)
         .await
         .map_err(crate::persist::internal)?;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&network_id, &staged);
     crate::op_log!(
         info,
         "publish",
@@ -600,10 +621,13 @@ pub(super) async fn delete_dns_record_handler(
     CsrfHeader: CsrfHeader,
     Path((network_id, record_id)): Path<(String, String)>,
 ) -> Result<StatusCode, ServiceError> {
-    let _persist = state.persist.lock().await;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let (revision, publish_seq, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         let _deleted = delete_dns_record(&mut staged, &network_id, &record_id)?;
         let revision = staged
             .ledger
@@ -630,7 +654,7 @@ pub(super) async fn delete_dns_record_handler(
     )
     .await
     .map_err(crate::persist::internal)?;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&network_id, &staged);
     crate::op_log!(
         info,
         "publish",

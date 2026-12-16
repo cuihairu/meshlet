@@ -45,7 +45,7 @@ async fn hub_reboot_rebuilds_managed_kernel_state_by_identity() {
     let loaded = meshlet_server::persist::load(&boot.pool, Default::default())
         .await
         .unwrap();
-    *boot.shared.lock().unwrap() = loaded.mesh;
+    boot.shared.lock().unwrap().replace_all(loaded.mesh);
     meshlet_server::convergence::recover_once(boot.state.clone())
         .await
         .unwrap();
@@ -100,7 +100,7 @@ async fn hub_key_rotation_converges_devices_after_restart() {
     let loaded = meshlet_server::persist::load(&boot.pool, Default::default())
         .await
         .unwrap();
-    *boot.shared.lock().unwrap() = loaded.mesh;
+    boot.shared.lock().unwrap().replace_all(loaded.mesh);
     meshlet_server::convergence::recover_once(boot.state.clone())
         .await
         .unwrap();

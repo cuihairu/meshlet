@@ -48,10 +48,13 @@ pub(crate) async fn create_segment_handler(
     axum::extract::Path(network_id): axum::extract::Path<String>,
     Json(req): Json<crate::service::CreateSegmentRequest>,
 ) -> Result<(StatusCode, Json<crate::service::SegmentView>), crate::service::ServiceError> {
-    let _persist = state.persist.lock().await;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let (view, segment, revision, route_seq, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         let view = crate::service::create_segment(&mut staged, &network_id, req)?;
         let segment = staged
             .segments(&network_id)
@@ -80,7 +83,7 @@ pub(crate) async fn create_segment_handler(
     crate::persist::commit_segment(state.auth.pool(), &segment, route_seq, &revision, &audit)
         .await
         .map_err(crate::persist::internal)?;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&network_id, &staged);
     Ok((StatusCode::CREATED, Json(view)))
 }
 
@@ -122,10 +125,13 @@ pub(crate) async fn create_segment_grant_handler(
     axum::extract::Path(network_id): axum::extract::Path<String>,
     Json(req): Json<crate::service::CreateSegmentGrantRequest>,
 ) -> Result<(StatusCode, Json<crate::service::SegmentGrantView>), crate::service::ServiceError> {
-    let _persist = state.persist.lock().await;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let (view, grant, revision, route_seq, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         let view = crate::service::create_segment_grant(&mut staged, &network_id, req)?;
         let grant = staged
             .segment_grants(&network_id)
@@ -158,7 +164,7 @@ pub(crate) async fn create_segment_grant_handler(
     crate::persist::commit_segment_grant(state.auth.pool(), &grant, route_seq, &revision, &audit)
         .await
         .map_err(crate::persist::internal)?;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&network_id, &staged);
     Ok((StatusCode::CREATED, Json(view)))
 }
 
@@ -203,10 +209,13 @@ pub(crate) async fn apply_segment_grant_handler(
     CsrfHeader: CsrfHeader,
     axum::extract::Path((network_id, grant_id)): axum::extract::Path<(String, String)>,
 ) -> Result<Json<crate::service::SegmentGrantView>, crate::service::ServiceError> {
-    let _persist = state.persist.lock().await;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let (view, grant, revision, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         let view = crate::service::apply_segment_grant(&mut staged, &network_id, &grant_id)?;
         let grant = staged
             .segment_grants(&network_id)
@@ -234,7 +243,7 @@ pub(crate) async fn apply_segment_grant_handler(
     crate::persist::commit_segment_grant_status(state.auth.pool(), &grant, &revision, &audit)
         .await
         .map_err(crate::persist::internal)?;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&network_id, &staged);
     Ok(Json(view))
 }
 
@@ -256,10 +265,13 @@ pub(crate) async fn revoke_segment_grant_handler(
     CsrfHeader: CsrfHeader,
     axum::extract::Path((network_id, grant_id)): axum::extract::Path<(String, String)>,
 ) -> Result<StatusCode, crate::service::ServiceError> {
-    let _persist = state.persist.lock().await;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let (grant, revision, staged) = {
-        let guard = state.mesh.lock().unwrap();
-        let mut staged = guard.clone();
+        let mut staged = state.mesh.stage_cow();
         crate::service::revoke_segment_grant(&mut staged, &network_id, &grant_id)?;
         let grant = staged
             .segment_grants(&network_id)
@@ -284,6 +296,6 @@ pub(crate) async fn revoke_segment_grant_handler(
     crate::persist::commit_segment_grant_status(state.auth.pool(), &grant, &revision, &audit)
         .await
         .map_err(crate::persist::internal)?;
-    *state.mesh.lock().unwrap() = staged;
+    state.mesh.commit_network(&network_id, &staged);
     Ok(StatusCode::NO_CONTENT)
 }

@@ -6,7 +6,7 @@ use meshlet_domain::PresenceThresholds;
 use serde_json::{json, Value};
 use sqlx::AssertSqlSafe;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tower::ServiceExt;
 
 const OVERLAY: &str = "10.245.0.0/16";
@@ -37,7 +37,7 @@ async fn app() -> Ctx {
         .mesh;
     let state = Arc::new(
         meshlet_server::auth::AppState::new(
-            Arc::new(Mutex::new(mesh)),
+            meshlet_server::service::SharedState::new(mesh),
             meshlet_server::auth::AuthStore::new(pool.clone()),
             meshlet_server::agent::AgentTokenStore::new(pool.clone()),
             meshlet_server::api_token::ApiTokenStore::new(pool.clone()),

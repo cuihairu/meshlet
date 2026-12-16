@@ -8,10 +8,7 @@ use axum::{
 };
 use meshlet_network::{DevicePlan, SystemBackend};
 use serde_json::{json, Value};
-use std::{
-    collections::BTreeSet,
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeSet, sync::Arc};
 use tower::ServiceExt;
 
 pub(super) async fn desired_plan(app: &Router, token: &str) -> DevicePlan {
@@ -38,7 +35,7 @@ pub(super) struct Boot {
     pub(super) app: Router,
     pub(super) cookie: String,
     pub(super) state: Arc<meshlet_server::auth::AppState>,
-    pub(super) shared: Arc<Mutex<meshlet_server::service::MeshState>>,
+    pub(super) shared: meshlet_server::service::SharedState,
     pub(super) pool: sqlx::sqlite::SqlitePool,
     pub(super) network: String,
     pub(super) tokens: Vec<String>,
@@ -73,7 +70,7 @@ pub(super) async fn boot_app(sandbox: &Sandbox, key_file: &str) -> Boot {
     let loaded = meshlet_server::persist::load(&pool, Default::default())
         .await
         .unwrap();
-    let shared = Arc::new(Mutex::new(loaded.mesh));
+    let shared = meshlet_server::service::SharedState::new(loaded.mesh);
     let state = Arc::new(
         meshlet_server::auth::AppState::new(
             shared.clone(),

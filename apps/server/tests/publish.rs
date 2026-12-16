@@ -152,7 +152,7 @@ async fn reopen(db: &Path) -> Ctx {
         .await
         .unwrap();
     let state = Arc::new(meshlet_server::auth::AppState::new(
-        Arc::new(std::sync::Mutex::new(boot.mesh)),
+        meshlet_server::service::SharedState::new(boot.mesh),
         meshlet_server::auth::AuthStore::new(pool.clone()),
         meshlet_server::agent::AgentTokenStore::new(pool.clone()),
         meshlet_server::api_token::ApiTokenStore::new(pool.clone()),
