@@ -1,0 +1,428 @@
+//! UDP-over-TLS-443 dialer pump and authenticated relay ingress (ADR-018 §6.2).
+//!
+//! Topology:
+//! ```text
+//! kernel WG (peer endpoint = 127.0.0.1:P)
+//!     │  UDP (loopback only)
+//!     ▼
+//! run_udp_over_tls_client ── TLS 1.3 (TCP-443) ──► run_tls_udp_ingress
+//!                                                      │  Auth frame: PathAuth (HMAC ticket)
+//!                                                      ▼
+//!                                              per-conn 127.0.0.1:Q UDP socket
+//!                                                      │
+//!                                                      ▼
+//!                                              peer kernel WG (127.0.0.1:51820)
+//! ```
+//!
+//! Security invariants:
+//! - **TLS verification is never disabled**: clients use `webpki-roots` plus an
+//!   optional operator-pinned PEM certificate (self-signed / private CA relay).
+//! - **Loopback-only UDP**: the dialer pump drops any non-loopback UDP sender,
+//!   and the ingress only accepts datagrams returning from `wg_target`.
+//! - **Authenticated before forwarding**: the first TLS frame must be
+//!   `PathAuth` within [`AUTH_TIMEOUT_SECS`]; HMAC ticket + relay id + plan
+//!   membership (`PeerAuthorizer`) all pass before a single UDP byte moves.
+//! - **Per-connection return socket**: every accepted TLS stream gets its own
+//!   ephemeral `127.0.0.1` UDP socket toward the peer's kernel WG, so kernel
+//!   WireGuard roaming binds each peer's endpoint to its own TLS stream and
+//!   one peer's traffic can never be delivered to another peer's stream.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::Mutex;
+use tokio_rustls::{TlsAcceptor, TlsConnector};
+use tokio_util::sync::CancellationToken;
+
+use crate::error::TransportError;
+use crate::frame::{encode_frame, FrameDecoder, FRAME_AUTH, FRAME_DATAGRAM, MAX_FRAME_PAYLOAD};
+use crate::ticket::PathAuth;
+
+/// Maximum time for the dialer to present a valid `PathAuth` after TCP accept.
+pub const AUTH_TIMEOUT_SECS: u64 = 5;
+/// TCP/TLS connect timeout for the dialer pump.
+pub const CONNECT_TIMEOUT_SECS: u64 = 5;
+
+/// Authorizes `(relay_id, peer_public_key)` against the relay's live plan.
+pub type PeerAuthorizer = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Process-wide or explicit rustls crypto provider.
+///
+/// Under workspace feature unification both `ring` and `aws-lc-rs` can be
+/// enabled at once; `ClientConfig::builder()` / `ServerConfig::builder()`
+/// panic in that configuration unless a provider is chosen explicitly.
+/// Honors an already-installed process default and otherwise selects
+/// `aws-lc-rs` deterministically without mutating global state.
+pub fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    match rustls::crypto::CryptoProvider::get_default() {
+        Some(installed) => Arc::clone(installed),
+        None => Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+    }
+}
+
+/// Decode a single PEM block (`-----BEGIN <label>-----` … `-----END <label>-----`).
+fn decode_pem_block(pem: &str, expected_label: &str) -> Result<Vec<u8>, TransportError> {
+    let begin = format!("-----BEGIN {expected_label}-----");
+    let end = format!("-----END {expected_label}-----");
+    let start = pem
+        .find(&begin)
+        .ok_or_else(|| TransportError::Tls(format!("missing PEM block {begin}")))?;
+    let rest = &pem[start + begin.len()..];
+    let stop = rest
+        .find(&end)
+        .ok_or_else(|| TransportError::Tls(format!("missing PEM terminator {end}")))?;
+    let body: String = rest[..stop]
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    data_encoding::BASE64
+        .decode(body.as_bytes())
+        .map_err(|e| TransportError::Tls(format!("invalid base64 in {expected_label}: {e}")))
+}
+
+fn parse_cert_chain(pem: &str) -> Result<Vec<CertificateDer<'static>>, TransportError> {
+    let mut out = Vec::new();
+    let mut rest = pem;
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    while let Some(start) = rest.find(BEGIN) {
+        let after = &rest[start..];
+        let block = decode_pem_block(after, "CERTIFICATE")?;
+        out.push(CertificateDer::from(block));
+        let end = after
+            .find("-----END CERTIFICATE-----")
+            .ok_or_else(|| TransportError::Tls("unterminated CERTIFICATE block".into()))?;
+        rest = &after[end + "-----END CERTIFICATE-----".len()..];
+    }
+    if out.is_empty() {
+        return Err(TransportError::Tls("no CERTIFICATE block in PEM".into()));
+    }
+    Ok(out)
+}
+
+fn parse_private_key(pem: &str) -> Result<PrivateKeyDer<'static>, TransportError> {
+    if pem.contains("-----BEGIN PRIVATE KEY-----") {
+        let der = decode_pem_block(pem, "PRIVATE KEY")?;
+        return PrivateKeyDer::try_from(der)
+            .map_err(|e| TransportError::Tls(format!("invalid PKCS#8 key: {e}")));
+    }
+    if pem.contains("-----BEGIN RSA PRIVATE KEY-----") {
+        let der = decode_pem_block(pem, "RSA PRIVATE KEY")?;
+        return Ok(PrivateKeyDer::Pkcs1(
+            rustls::pki_types::PrivatePkcs1KeyDer::from(der),
+        ));
+    }
+    if pem.contains("-----BEGIN EC PRIVATE KEY-----") {
+        let der = decode_pem_block(pem, "EC PRIVATE KEY")?;
+        return Ok(PrivateKeyDer::Sec1(
+            rustls::pki_types::PrivateSec1KeyDer::from(der),
+        ));
+    }
+    Err(TransportError::Tls(
+        "no supported PRIVATE KEY block in PEM (PKCS#8 / PKCS#1 / SEC1)".into(),
+    ))
+}
+
+/// Client-side TLS settings: SNI/verification name plus an optional pinned
+/// PEM certificate (self-signed relay or private CA). Standard WebPKI roots
+/// are always loaded; verification is never bypassed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlsClientConfig {
+    pub server_name: String,
+    pub pinned_cert_pem: Option<String>,
+}
+
+impl TlsClientConfig {
+    pub fn connector(&self) -> Result<TlsConnector, TransportError> {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        if let Some(pem) = &self.pinned_cert_pem {
+            for cert in parse_cert_chain(pem)? {
+                roots.add(cert).map_err(TransportError::tls)?;
+            }
+        }
+        let config = rustls::ClientConfig::builder_with_provider(crypto_provider())
+            .with_safe_default_protocol_versions()
+            .map_err(TransportError::tls)?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        Ok(TlsConnector::from(Arc::new(config)))
+    }
+}
+
+/// Server-side TLS settings (PEM certificate chain + PEM private key).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlsServerConfig {
+    pub cert_chain_pem: String,
+    pub private_key_pem: String,
+}
+
+impl TlsServerConfig {
+    pub fn acceptor(&self) -> Result<TlsAcceptor, TransportError> {
+        let certs = parse_cert_chain(&self.cert_chain_pem)?;
+        let key = parse_private_key(&self.private_key_pem)?;
+        let config = rustls::ServerConfig::builder_with_provider(crypto_provider())
+            .with_safe_default_protocol_versions()
+            .map_err(TransportError::tls)?
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .map_err(TransportError::tls)?;
+        Ok(TlsAcceptor::from(Arc::new(config)))
+    }
+}
+
+/// Read the next complete frame, **always draining already-buffered bytes in
+/// `decoder` before awaiting more stream bytes**. This is load-bearing when a
+/// peer pipelines `Auth` + the first `Datagram` (or back-to-back datagrams)
+/// into a single TCP segment: the frame after the first is already sitting in
+/// `decoder` and no further TCP read will arrive to wake the loop.
+async fn read_next_frame<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut R,
+    decoder: &mut FrameDecoder,
+    buf: &mut [u8],
+) -> Result<(u8, Vec<u8>), TransportError> {
+    loop {
+        if let Some(frame) = decoder.next_frame()? {
+            return Ok(frame);
+        }
+        let n = reader.read(buf).await?;
+        if n == 0 {
+            return Err(TransportError::Io(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "TLS stream closed",
+            )));
+        }
+        decoder.push(&buf[..n])?;
+    }
+}
+
+/// Run the dialing side of a UDP-over-TLS path until `cancel` or a transport
+/// error (the caller supervises reconnects / `decide_transport_fallback`).
+///
+/// `local_udp` should be bound to `127.0.0.1:0` by the caller (so the kernel
+/// WireGuard peer's `endpoint` can be set to `local_udp.local_addr()` before
+/// spawning). Only packets from a loopback source address are accepted.
+pub async fn run_udp_over_tls_client(
+    local_udp: UdpSocket,
+    remote: SocketAddr,
+    tls: TlsClientConfig,
+    auth: PathAuth,
+    cancel: CancellationToken,
+) -> Result<(), TransportError> {
+    let server_name = ServerName::try_from(tls.server_name.clone()).map_err(|e| {
+        TransportError::Tls(format!("invalid server name {:?}: {e}", tls.server_name))
+    })?;
+    let connector = tls.connector()?;
+    let tcp = tokio::time::timeout(
+        Duration::from_secs(CONNECT_TIMEOUT_SECS),
+        TcpStream::connect(remote),
+    )
+    .await
+    .map_err(|_| TransportError::Tls("TCP connect timed out".into()))??;
+    tcp.set_nodelay(true).ok();
+    let stream = tokio::time::timeout(
+        Duration::from_secs(CONNECT_TIMEOUT_SECS),
+        connector.connect(server_name, tcp),
+    )
+    .await
+    .map_err(|_| TransportError::Tls("TLS handshake timed out".into()))?
+    .map_err(TransportError::tls)?;
+
+    let (mut tls_read, mut tls_write) = tokio::io::split(stream);
+    let auth_body = serde_json::to_vec(&auth)
+        .map_err(|e| TransportError::Auth(format!("encode PathAuth: {e}")))?;
+    let auth_frame = encode_frame(FRAME_AUTH, &auth_body)?;
+    tls_write.write_all(&auth_frame).await?;
+    tls_write.flush().await?;
+
+    let mut decoder = FrameDecoder::new();
+    let mut tls_buf = vec![0u8; 16 * 1024];
+    let mut udp_buf = vec![0u8; MAX_FRAME_PAYLOAD];
+    let mut kernel_addr: Option<SocketAddr> = None;
+
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => return Err(TransportError::Cancelled),
+            recv = local_udp.recv_from(&mut udp_buf) => {
+                let (n, src) = recv?;
+                if !src.ip().is_loopback() {
+                    tracing::warn!(%src, "dropping non-loopback UDP packet on local TLS adapter");
+                    continue;
+                }
+                // Pin the kernel WG source port on first packet; ignore any
+                // other local sender afterwards (single-owner loopback port).
+                match kernel_addr {
+                    None => kernel_addr = Some(src),
+                    Some(pinned) if pinned != src => continue,
+                    Some(_) => {}
+                }
+                let frame = encode_frame(FRAME_DATAGRAM, &udp_buf[..n])?;
+                tls_write.write_all(&frame).await?;
+                tls_write.flush().await?;
+            }
+            frame = read_next_frame(&mut tls_read, &mut decoder, &mut tls_buf) => {
+                let (kind, payload) = frame?;
+                match kind {
+                    FRAME_DATAGRAM => {
+                        if let Some(dst) = kernel_addr {
+                            local_udp.send_to(&payload, dst).await?;
+                        }
+                    }
+                    FRAME_AUTH => {
+                        return Err(TransportError::Frame(
+                            "unexpected Auth frame after session start".into(),
+                        ));
+                    }
+                    _ => unreachable!("validate_kind gates frame kinds"),
+                }
+            }
+        }
+    }
+}
+
+/// Shared admission settings for a relay's TLS-443 UDP ingress.
+#[derive(Clone)]
+pub struct TlsIngressAuth {
+    pub hmac_key: Arc<[u8; 32]>,
+    pub relay_id: String,
+    pub authorizer: PeerAuthorizer,
+}
+
+/// Run the relay-side authenticated TLS-443 UDP ingress until `cancel`.
+///
+/// Each accepted TLS connection authenticates with [`PathAuth`] (HMAC ticket
+/// checked against the relay key and `authorizer`), then gets its own
+/// loopback UDP socket forwarding to/from `wg_target` (the local kernel WG
+/// socket).
+pub async fn run_tls_udp_ingress(
+    listener: TcpListener,
+    tls: TlsServerConfig,
+    auth: TlsIngressAuth,
+    wg_target: SocketAddr,
+    cancel: CancellationToken,
+) -> Result<(), TransportError> {
+    let acceptor = tls.acceptor()?;
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            accepted = listener.accept() => {
+                let (tcp, peer_addr) = accepted?;
+                tcp.set_nodelay(true).ok();
+                let acceptor = acceptor.clone();
+                let auth = auth.clone();
+                let conn_cancel = cancel.child_token();
+                tokio::spawn(async move {
+                    if let Err(error) = handle_ingress_conn(
+                        tcp, peer_addr, acceptor, auth, wg_target, conn_cancel,
+                    )
+                    .await
+                    {
+                        if !matches!(error, TransportError::Cancelled) {
+                            tracing::debug!(%peer_addr, %error, "TLS UDP ingress connection closed");
+                        }
+                    }
+                });
+            }
+        }
+    }
+}
+
+async fn handle_ingress_conn(
+    tcp: TcpStream,
+    peer_addr: SocketAddr,
+    acceptor: TlsAcceptor,
+    ingress: TlsIngressAuth,
+    wg_target: SocketAddr,
+    cancel: CancellationToken,
+) -> Result<(), TransportError> {
+    let stream = tokio::time::timeout(Duration::from_secs(AUTH_TIMEOUT_SECS), acceptor.accept(tcp))
+        .await
+        .map_err(|_| TransportError::Tls("TLS accept timed out".into()))?
+        .map_err(TransportError::tls)?;
+    let (mut tls_read, tls_write) = tokio::io::split(stream);
+    let tls_write = Arc::new(Mutex::new(tls_write));
+
+    // First frame must be PathAuth within the auth deadline. Any datagram
+    // bytes pipelined behind it in the same TLS flight stay in `decoder`.
+    let mut decoder = FrameDecoder::new();
+    let mut tls_buf = vec![0u8; 16 * 1024];
+    let auth = tokio::time::timeout(Duration::from_secs(AUTH_TIMEOUT_SECS), async {
+        let (kind, payload) = read_next_frame(&mut tls_read, &mut decoder, &mut tls_buf).await?;
+        if kind != FRAME_AUTH {
+            return Err(TransportError::Auth("first frame must be PathAuth".into()));
+        }
+        let auth: PathAuth = serde_json::from_slice(&payload)
+            .map_err(|e| TransportError::Auth(format!("decode PathAuth: {e}")))?;
+        if auth.relay_id != ingress.relay_id {
+            return Err(TransportError::Auth("relay_id mismatch".into()));
+        }
+        auth.verify(ingress.hmac_key.as_slice(), now_unix())?;
+        if !(ingress.authorizer)(&ingress.relay_id, &auth.peer_public_key) {
+            return Err(TransportError::Auth(
+                "peer is not in this relay's authorized plan".into(),
+            ));
+        }
+        Ok::<PathAuth, TransportError>(auth)
+    })
+    .await
+    .map_err(|_| TransportError::Auth("PathAuth timed out".into()))??;
+
+    let udp = UdpSocket::bind("127.0.0.1:0").await?;
+    tracing::debug!(
+        %peer_addr,
+        peer_key = %auth.peer_public_key,
+        "authenticated TLS UDP path established"
+    );
+
+    let mut udp_buf = vec![0u8; MAX_FRAME_PAYLOAD];
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => return Err(TransportError::Cancelled),
+            frame = read_next_frame(&mut tls_read, &mut decoder, &mut tls_buf) => {
+                let (kind, payload) = frame?;
+                if kind != FRAME_DATAGRAM {
+                    return Err(TransportError::Frame("unexpected frame after Auth".into()));
+                }
+                udp.send_to(&payload, wg_target).await?;
+            }
+            recv = udp.recv_from(&mut udp_buf) => {
+                let (n, src) = recv?;
+                // Strict return-path isolation: only datagrams from the local
+                // kernel WG socket go back over this peer's TLS stream.
+                if src != wg_target {
+                    continue;
+                }
+                let frame = encode_frame(FRAME_DATAGRAM, &udp_buf[..n])?;
+                let mut w = tls_write.lock().await;
+                w.write_all(&frame).await?;
+                w.flush().await?;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pem_decoder_handles_crlf_and_rejects_missing_blocks() {
+        let pem =
+            "junk\r\n-----BEGIN CERTIFICATE-----\r\naGVsbG8=\r\n-----END CERTIFICATE-----\r\n";
+        let certs = parse_cert_chain(pem).unwrap();
+        assert_eq!(certs.len(), 1);
+        assert_eq!(certs[0].as_ref(), b"hello");
+        assert!(parse_cert_chain("no pem here").is_err());
+        assert!(parse_private_key("no key here").is_err());
+    }
+}

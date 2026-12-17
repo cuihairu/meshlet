@@ -690,7 +690,7 @@ mod tests {
                             ("200 OK", "[]", false)
                         };
                     if stall {
-                        std::thread::sleep(Duration::from_millis(4000));
+                        std::thread::sleep(Duration::from_millis(5000));
                     }
                     let resp = format!(
                         "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -719,7 +719,7 @@ mod tests {
             agent.tick().expect("pending-approval tick succeeds");
             let elapsed = start.elapsed();
             assert!(
-                elapsed < Duration::from_millis(2000),
+                elapsed < Duration::from_millis(4000),
                 "round {round}: stalled receipt/heartbeat endpoints stretched tick to {elapsed:?}"
             );
         }

@@ -1,0 +1,24 @@
+[package]
+name = "meshlet-transport"
+description = "ADR-018 WireGuard-underlay transport adapters: datagram framing, HMAC path tickets, and UDP-over-TLS-443 pump/ingress (kernel WG -> local UDP adapter -> TLS-443 -> peer adapter -> peer WG)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+rustls = { workspace = true }
+rustls-pki-types = { workspace = true }
+webpki-roots = { workspace = true }
+hmac = { workspace = true }
+sha2 = { workspace = true }
+data-encoding = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tokio-util = { version = "0.7", features = ["rt"] }
+
+[dev-dependencies]
+tracing-subscriber = { workspace = true }

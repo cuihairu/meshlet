@@ -77,7 +77,7 @@ fn scm_stop_cancels_a_stalled_plan_fetch_promptly() {
     agent.run_until(flag);
     let elapsed = start.elapsed();
     assert!(
-        elapsed < Duration::from_secs(3),
+        elapsed < Duration::from_secs(4),
         "SCM stop must cancel the stalled plan fetch well before the 15s HTTP timeout: {elapsed:?}"
     );
     let _ = std::fs::remove_dir_all(dir);

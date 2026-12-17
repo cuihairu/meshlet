@@ -11,6 +11,7 @@ members = [
     "crates/meshlet-planner",
     "crates/meshlet-store",
     "crates/meshlet-publish",
+    "crates/meshlet-transport",
     "crates/meshlet-executor",
     "crates/meshlet-commands",
     "crates/meshlet-local-ipc",
@@ -70,6 +71,8 @@ base64 = "0.22"
 ring = "0.17"
 url = "2"
 rustls = "0.23"
+rustls-pki-types = "1"
+tokio-rustls = "0.26"
 webpki-roots = "1"
 windows-sys = "0.59"
 windows-service = "0.8"
