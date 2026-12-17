@@ -1,6 +1,6 @@
 # migrations
 
-SQLx migrations 落库目录。当前版本：`024_relays.sql`。
+SQLx migrations 落库目录。当前版本：`025_relay_agent.sql`。
 
 | 版本 | 内容 |
 | --- | --- |
@@ -28,6 +28,7 @@ SQLx migrations 落库目录。当前版本：`024_relays.sql`。
 | 022_account_rbac | ADR-016 账号/RBAC/注册策略：`users` 增 `instance_role`/`status`/`must_change_password`，`networks` 增 `owner_id`，新表 `network_members`、`registration_policy`（默认 `closed`）、`account_invitations`（回填最早用户为 Owner、存量网络补 Owner 成员行） |
 | 023_external_identity | ADR-017 外部身份源：`identity_providers`（OIDC/LDAP + onboarding）、`external_identities`（`iss\|sub` / `entryUUID` 绑定，禁 email 自动绑定）、`group_role_mappings`（禁授 Owner）、`pending_external_logins`、`role_grants`（来源审计） |
 | 024_relays | ADR-018 Relay/Connector 分离与 sticky home：`relays`、`relay_connectors`（wg_udp/quic/wss/tls_443）、`device_home_relays`（VIP 不随 relay 迁移） |
+| 025_relay_agent | ADR-018 独立 relay-agent：`relay_tokens`（`mlr_` Bearer 摘要，级联随 relay 删除）、`relay_deployments`（计划哈希回执 + peer 握手年龄证据） |
 
 ## 应用方式
 

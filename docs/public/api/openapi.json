@@ -381,6 +381,39 @@
         },
         "type": "object"
       },
+      "BackbonePeer": {
+        "description": "One WireGuard peer in a relay's backbone plan.",
+        "properties": {
+          "allowed_ips": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "endpoint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "overlay_address": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          },
+          "transport": {
+            "$ref": "#/components/schemas/TransportProtocol"
+          }
+        },
+        "required": [
+          "public_key",
+          "overlay_address",
+          "transport",
+          "allowed_ips"
+        ],
+        "type": "object"
+      },
       "BackbonePeerView": {
         "properties": {
           "allowed_ips": {
@@ -4273,6 +4306,94 @@
         ],
         "type": "object"
       },
+      "RelayApplyReceipt": {
+        "description": "Apply receipt posted by a standalone relay-agent after reconciling its\nlocal data plane (`POST /api/v1/agent/relay/applied`).",
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "peer_handshakes": {
+            "additionalProperties": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "description": "Peer WireGuard public key → latest kernel handshake age in seconds.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "plan_hash": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "plan_hash"
+        ],
+        "type": "object"
+      },
+      "RelayDeploymentView": {
+        "properties": {
+          "applied_at": {
+            "type": "string"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_seen_at": {
+            "type": "string"
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "peer_handshakes": {
+            "additionalProperties": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "description": "Peer WireGuard public key → latest handshake age in seconds (as last\nreported by the relay-agent; missing = never handshook).",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "plan_hash": {
+            "type": "string"
+          },
+          "relay_id": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "relay_id",
+          "network_id",
+          "revision",
+          "plan_hash",
+          "applied_at",
+          "last_seen_at",
+          "peer_handshakes"
+        ],
+        "type": "object"
+      },
       "RelayDescriptor": {
         "description": "One relay with its own independent WireGuard identity.\n\n`public_key` is **the** identity (44-character base64 WireGuard public\nkey, validated); `overlay_address` is the relay's IPAM-allocated overlay\naddress; `endpoints` are the underlay `ip:port` sockets this relay\nannounces. A relay may announce several endpoints — that is still *one*\nrelay; identity multiplicity would defeat the standby purpose.",
         "properties": {
@@ -4299,6 +4420,104 @@
         ],
         "type": "object"
       },
+      "RelayDevicePeer": {
+        "description": "One device peer terminated by a relay (home or designated backup).",
+        "properties": {
+          "allowed_ips": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "is_home": {
+            "description": "`true` = this relay is the device's sticky home (carries its published\nLAN/alias prefixes); `false` = designated backup (carries only `/32` so\nthe device can pre-handshake before a local failover).",
+            "type": "boolean"
+          },
+          "overlay_address": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "public_key",
+          "overlay_address",
+          "is_home",
+          "allowed_ips"
+        ],
+        "type": "object"
+      },
+      "RelayPlan": {
+        "description": "Full desired dataplane plan for a **standalone relay-agent** (ADR-018):\nthe relay↔relay backbone peers plus every device homed (or backed up) to\nthis relay. Pure public configuration — never carries any private key.",
+        "properties": {
+          "backbone_peers": {
+            "items": {
+              "$ref": "#/components/schemas/BackbonePeer"
+            },
+            "type": "array"
+          },
+          "desired_config_hash": {
+            "type": "string"
+          },
+          "device_peers": {
+            "items": {
+              "$ref": "#/components/schemas/RelayDevicePeer"
+            },
+            "type": "array"
+          },
+          "full_tunnel": {
+            "type": "boolean"
+          },
+          "listen_port": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mtu": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "overlay_cidr": {
+            "type": "string"
+          },
+          "relay_id": {
+            "type": "string"
+          },
+          "relay_overlay_address": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "network_id",
+          "relay_id",
+          "revision",
+          "listen_port",
+          "overlay_cidr",
+          "relay_overlay_address",
+          "full_tunnel",
+          "backbone_peers",
+          "device_peers",
+          "desired_config_hash"
+        ],
+        "type": "object"
+      },
       "RelayStatus": {
         "description": "Operational status of a Relay.",
         "enum": [
@@ -4307,6 +4526,26 @@
           "down"
         ],
         "type": "string"
+      },
+      "RelayTokenIssued": {
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "relay_id": {
+            "type": "string"
+          },
+          "token": {
+            "description": "Raw Bearer token (`mlr_...`) — shown exactly once, never stored.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "relay_id",
+          "token",
+          "created_at"
+        ],
+        "type": "object"
       },
       "RelayView": {
         "properties": {
@@ -5525,6 +5764,51 @@
         "summary": "`POST /api/v1/agent/publish-health`: the agent reports probe results in bulk. The in-memory state and the DB\nmirror are updated in the same transaction; `publish_probe_reports` upserts by probe primary key (one\nlatest evidence row per probe) and only accepts probes belonging to this device.",
         "tags": [
           "agent"
+        ]
+      }
+    },
+    "/api/v1/agent/relay/applied": {
+      "post": {
+        "operationId": "relay_applied_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RelayApplyReceipt"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Relay receipt recorded"
+          }
+        },
+        "summary": "`POST /api/v1/agent/relay/applied`: standalone relay-agent apply receipt +\nkernel handshake evidence.",
+        "tags": [
+          "relays"
+        ]
+      }
+    },
+    "/api/v1/agent/relay/desired": {
+      "get": {
+        "operationId": "relay_desired_handler",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayPlan"
+                }
+              }
+            },
+            "description": "Structured relay dataplane plan (no private key)"
+          }
+        },
+        "summary": "`GET /api/v1/agent/relay/desired`: standalone relay-agent plan pull.",
+        "tags": [
+          "relays"
         ]
       }
     },
@@ -8622,6 +8906,120 @@
           }
         },
         "summary": "`POST /api/v1/networks/{network_id}/relays/{relay_id}/connectors` (Network Admin+).",
+        "tags": [
+          "relays"
+        ]
+      }
+    },
+    "/api/v1/networks/{network_id}/relays/{relay_id}/status": {
+      "get": {
+        "operationId": "relay_status_handler",
+        "parameters": [
+          {
+            "description": "network_id",
+            "in": "path",
+            "name": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "relay_id",
+            "in": "path",
+            "name": "relay_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayDeploymentView"
+                }
+              }
+            },
+            "description": "Latest relay-agent deployment receipt"
+          }
+        },
+        "summary": "`GET /api/v1/networks/{network_id}/relays/{relay_id}/status` (Network Viewer+).",
+        "tags": [
+          "relays"
+        ]
+      }
+    },
+    "/api/v1/networks/{network_id}/relays/{relay_id}/tokens": {
+      "delete": {
+        "operationId": "revoke_relay_tokens_handler",
+        "parameters": [
+          {
+            "description": "network_id",
+            "in": "path",
+            "name": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "relay_id",
+            "in": "path",
+            "name": "relay_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "All relay tokens revoked"
+          }
+        },
+        "summary": "`DELETE /api/v1/networks/{network_id}/relays/{relay_id}/tokens` (Network Admin+):\nrevokes every active token of the relay immediately.",
+        "tags": [
+          "relays"
+        ]
+      },
+      "post": {
+        "operationId": "issue_relay_token_handler",
+        "parameters": [
+          {
+            "description": "network_id",
+            "in": "path",
+            "name": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "relay_id",
+            "in": "path",
+            "name": "relay_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayTokenIssued"
+                }
+              }
+            },
+            "description": "Relay token issued (raw token shown once)"
+          }
+        },
+        "summary": "`POST /api/v1/networks/{network_id}/relays/{relay_id}/tokens` (Network Admin+).",
         "tags": [
           "relays"
         ]

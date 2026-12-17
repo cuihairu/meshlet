@@ -195,6 +195,8 @@ pub enum RelayError {
     RelayNotFound(String),
     #[error("relay {0} has no connector for transport {1:?}")]
     TransportUnavailable(String, TransportProtocol),
+    #[error("invalid relay plan: {0}")]
+    InvalidPlan(String),
 }
 
 // ---------------------------------------------------------------------------
@@ -202,12 +204,15 @@ pub enum RelayError {
 // ---------------------------------------------------------------------------
 
 /// One WireGuard peer in a relay's backbone plan.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct BackbonePeer {
     pub public_key: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub overlay_address: Ipv4Addr,
     pub endpoint: Option<String>,
     pub transport: TransportProtocol,
+    #[cfg_attr(feature = "openapi", schema(value_type = Vec<String>))]
     pub allowed_ips: Vec<Ipv4Cidr>,
 }
 
@@ -297,6 +302,208 @@ pub fn compute_backbone_plan(
     .expect("serializable backbone plan");
     plan.desired_config_hash = format!("{:x}", Sha256::digest(canonical));
     Ok(plan)
+}
+
+// ---------------------------------------------------------------------------
+// Standalone relay-agent plan (backbone + homed/backup device peers)
+// ---------------------------------------------------------------------------
+
+/// One device peer terminated by a relay (home or designated backup).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RelayDevicePeer {
+    pub device_id: String,
+    pub public_key: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub overlay_address: Ipv4Addr,
+    /// `true` = this relay is the device's sticky home (carries its published
+    /// LAN/alias prefixes); `false` = designated backup (carries only `/32` so
+    /// the device can pre-handshake before a local failover).
+    pub is_home: bool,
+    #[cfg_attr(feature = "openapi", schema(value_type = Vec<String>))]
+    pub allowed_ips: Vec<Ipv4Cidr>,
+}
+
+/// Full desired dataplane plan for a **standalone relay-agent** (ADR-018):
+/// the relay↔relay backbone peers plus every device homed (or backed up) to
+/// this relay. Pure public configuration — never carries any private key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RelayPlan {
+    pub network_id: String,
+    pub relay_id: String,
+    pub revision: u64,
+    pub listen_port: u16,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub overlay_cidr: Ipv4Cidr,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub relay_overlay_address: Ipv4Addr,
+    pub mtu: Option<u32>,
+    pub full_tunnel: bool,
+    pub backbone_peers: Vec<BackbonePeer>,
+    pub device_peers: Vec<RelayDevicePeer>,
+    pub desired_config_hash: String,
+}
+
+/// Pure device facts needed to compute a [`RelayPlan`] (decoupled from the
+/// server's `DeviceRegistry`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelayDeviceInput {
+    pub device_id: String,
+    pub public_key: String,
+    pub overlay_address: Ipv4Addr,
+    pub is_active: bool,
+    /// Tunnel prefixes published by this device as a gateway (Direct
+    /// destination CIDRs + Alias alias-CIDRs); empty for leaf devices.
+    pub published_prefixes: Vec<Ipv4Cidr>,
+}
+
+/// Inputs for [`compute_relay_plan`] (bundled to keep the signature small).
+#[derive(Debug, Clone, Copy)]
+pub struct RelayPlanInputs<'a> {
+    pub network_id: &'a str,
+    pub revision: u64,
+    pub overlay_cidr: Ipv4Cidr,
+    pub full_tunnel: bool,
+    pub listen_port: u16,
+    pub mtu: Option<u32>,
+    /// Fallback home for Active devices that have no `device_home_relays` row
+    /// yet (must match the client plan's first dialable relay).
+    pub primary_relay_id: Option<&'a str>,
+    pub devices: &'a [RelayDeviceInput],
+    pub home_assignments: &'a [HomeRelayAssignment],
+    pub transport_override: Option<TransportProtocol>,
+}
+
+/// Compute the complete standalone relay-agent plan (ADR-018 `HubPlan →
+/// RelayPlan`): relay↔relay full mesh + homed/backup device peers.
+///
+/// - **Home devices** get `/32` + their published LAN/alias prefixes so the
+///   relay's cryptokey routing forwards LAN-bound packets into their tunnel;
+/// - **Backup-only devices** get `/32` so the device can keep a warm handshake
+///   with its backup relay (required by NET-STAB-02 no-blind-switching);
+/// - **Unassigned Active devices** fall back to `primary_relay_id` (matching
+///   the client plan before `assign-home` runs);
+/// - Domain-separated `meshlet-relay-plan-v1` hash covers the backbone
+///   (including carrier selection) and the device peer table (ADR-009).
+pub fn compute_relay_plan(
+    self_relay: &RelayNode,
+    all_relays: &[RelayNode],
+    inputs: RelayPlanInputs<'_>,
+) -> Result<RelayPlan, RelayError> {
+    if !all_relays.iter().any(|r| r.id == self_relay.id) {
+        return Err(RelayError::RelayNotFound(self_relay.id.clone()));
+    }
+    let assignment_for = |device_id: &str| {
+        inputs
+            .home_assignments
+            .iter()
+            .find(|a| a.device_id == device_id)
+    };
+    let home_of = |device_id: &str| -> Option<&str> {
+        match assignment_for(device_id) {
+            Some(a) => Some(a.home_relay_id.as_str()),
+            None => inputs.primary_relay_id,
+        }
+    };
+
+    let mut subnets_by_relay: BTreeMap<String, Vec<Ipv4Cidr>> = BTreeMap::new();
+    let mut device_peers = Vec::new();
+    for dev in inputs.devices.iter().filter(|d| d.is_active) {
+        if !is_wg_public_key(&dev.public_key) {
+            return Err(RelayError::InvalidPlan(format!(
+                "device {} has a malformed WireGuard public key",
+                dev.device_id
+            )));
+        }
+        let Some(home_id) = home_of(&dev.device_id) else {
+            continue;
+        };
+        if !dev.published_prefixes.is_empty() {
+            let entry = subnets_by_relay.entry(home_id.to_string()).or_default();
+            for prefix in &dev.published_prefixes {
+                if !entry.contains(prefix) {
+                    entry.push(*prefix);
+                }
+            }
+        }
+        let is_home = home_id == self_relay.id;
+        let is_backup = assignment_for(&dev.device_id).and_then(|a| a.backup_relay_id.as_deref())
+            == Some(self_relay.id.as_str());
+        if !is_home && !is_backup {
+            continue;
+        }
+        let mut allowed_ips =
+            vec![Ipv4Cidr::new(dev.overlay_address, 32).expect("/32 is always valid")];
+        if is_home {
+            for prefix in &dev.published_prefixes {
+                if !allowed_ips.contains(prefix) {
+                    allowed_ips.push(*prefix);
+                }
+            }
+        }
+        allowed_ips.sort_by_key(|c| (u32::from(c.network()), c.prefix_len()));
+        device_peers.push(RelayDevicePeer {
+            device_id: dev.device_id.clone(),
+            public_key: dev.public_key.clone(),
+            overlay_address: dev.overlay_address,
+            is_home,
+            allowed_ips,
+        });
+    }
+    device_peers.sort_by(|a, b| a.public_key.cmp(&b.public_key));
+
+    let backbone = compute_backbone_plan(
+        inputs.network_id,
+        inputs.revision,
+        self_relay,
+        all_relays,
+        &subnets_by_relay,
+        inputs.listen_port,
+        inputs.transport_override,
+    )?;
+    let mut plan = RelayPlan {
+        network_id: inputs.network_id.to_string(),
+        relay_id: self_relay.id.clone(),
+        revision: inputs.revision,
+        listen_port: inputs.listen_port,
+        overlay_cidr: inputs.overlay_cidr,
+        relay_overlay_address: self_relay.overlay_address,
+        mtu: inputs.mtu,
+        full_tunnel: inputs.full_tunnel,
+        backbone_peers: backbone.peers,
+        device_peers,
+        desired_config_hash: String::new(),
+    };
+    let canonical = serde_json::to_vec(&(
+        "meshlet-relay-plan-v1",
+        &plan.network_id,
+        &plan.relay_id,
+        plan.revision,
+        plan.listen_port,
+        plan.overlay_cidr,
+        plan.relay_overlay_address,
+        plan.mtu,
+        plan.full_tunnel,
+        &plan.backbone_peers,
+        &plan.device_peers,
+    ))
+    .map_err(|e| RelayError::InvalidPlan(e.to_string()))?;
+    plan.desired_config_hash = format!("{:x}", Sha256::digest(canonical));
+    Ok(plan)
+}
+
+/// Apply receipt posted by a standalone relay-agent after reconciling its
+/// local data plane (`POST /api/v1/agent/relay/applied`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RelayApplyReceipt {
+    pub revision: u64,
+    pub plan_hash: String,
+    pub error: Option<String>,
+    /// Peer WireGuard public key → latest kernel handshake age in seconds.
+    #[serde(default)]
+    pub peer_handshakes: BTreeMap<String, u64>,
 }
 
 // ---------------------------------------------------------------------------
@@ -924,6 +1131,136 @@ mod tests {
                 to: TransportProtocol::WgUdp,
                 ..
             }
+        ));
+    }
+
+    #[test]
+    fn relay_plan_covers_home_backup_unassigned_and_backbone_subnets() {
+        let r1 = relay(
+            "r1",
+            1,
+            11,
+            &[TransportProtocol::WgUdp, TransportProtocol::Wss],
+        );
+        let r2 = relay(
+            "r2",
+            2,
+            12,
+            &[TransportProtocol::WgUdp, TransportProtocol::Wss],
+        );
+        let all = vec![r1.clone(), r2.clone()];
+        let devs = vec![
+            RelayDeviceInput {
+                device_id: "gw-a".into(),
+                public_key: key(11),
+                overlay_address: "10.240.0.2".parse().unwrap(),
+                is_active: true,
+                published_prefixes: vec!["192.168.10.0/24".parse().unwrap()],
+            },
+            RelayDeviceInput {
+                device_id: "leaf-b".into(),
+                public_key: key(12),
+                overlay_address: "10.240.0.3".parse().unwrap(),
+                is_active: true,
+                published_prefixes: Vec::new(),
+            },
+            RelayDeviceInput {
+                device_id: "unhomed".into(),
+                public_key: key(13),
+                overlay_address: "10.240.0.4".parse().unwrap(),
+                is_active: true,
+                published_prefixes: vec!["172.16.0.0/24".parse().unwrap()],
+            },
+            RelayDeviceInput {
+                device_id: "pending".into(),
+                public_key: key(14),
+                overlay_address: "10.240.0.5".parse().unwrap(),
+                is_active: false,
+                published_prefixes: Vec::new(),
+            },
+        ];
+        let homes = vec![
+            HomeRelayAssignment {
+                device_id: "gw-a".into(),
+                home_relay_id: "r1".into(),
+                backup_relay_id: Some("r2".into()),
+                assigned_at: "2026-12-17T00:00:00Z".into(),
+            },
+            HomeRelayAssignment {
+                device_id: "leaf-b".into(),
+                home_relay_id: "r2".into(),
+                backup_relay_id: None,
+                assigned_at: "2026-12-17T00:00:00Z".into(),
+            },
+        ];
+        let overlay = "10.240.0.0/24".parse().unwrap();
+        let mk = |transport| RelayPlanInputs {
+            network_id: "net-1",
+            revision: 3,
+            overlay_cidr: overlay,
+            full_tunnel: true,
+            listen_port: 51820,
+            mtu: Some(1420),
+            primary_relay_id: Some("r1"),
+            devices: &devs,
+            home_assignments: &homes,
+            transport_override: transport,
+        };
+
+        let p1 = compute_relay_plan(&r1, &all, mk(None)).unwrap();
+        assert_eq!(p1.device_peers.len(), 2, "gw-a (home) + unhomed (fallback)");
+        let gw = p1
+            .device_peers
+            .iter()
+            .find(|p| p.device_id == "gw-a")
+            .unwrap();
+        assert!(gw.is_home);
+        assert_eq!(
+            gw.allowed_ips,
+            vec![
+                "10.240.0.2/32".parse().unwrap(),
+                "192.168.10.0/24".parse().unwrap()
+            ]
+        );
+        // Backbone to r2 carries r2/32 + leaf-b's home presence (no LAN) — and
+        // when r2 homes a LAN it appears on r1's backbone peer.
+        assert_eq!(p1.backbone_peers.len(), 1);
+        assert_eq!(p1.backbone_peers[0].public_key, key(2));
+        assert_eq!(
+            p1.backbone_peers[0].allowed_ips,
+            vec!["10.240.0.12/32".parse().unwrap()]
+        );
+
+        let p2 = compute_relay_plan(&r2, &all, mk(None)).unwrap();
+        // r2 is backup for gw-a (/32 only) and home for leaf-b.
+        let gw_on_r2 = p2
+            .device_peers
+            .iter()
+            .find(|p| p.device_id == "gw-a")
+            .unwrap();
+        assert!(!gw_on_r2.is_home);
+        assert_eq!(
+            gw_on_r2.allowed_ips,
+            vec!["10.240.0.2/32".parse().unwrap()],
+            "backup peer pre-handshakes on /32 only"
+        );
+        // r1's backbone peer on r2 carries unhomed's published LAN (homed to r1).
+        assert!(p2.backbone_peers[0]
+            .allowed_ips
+            .contains(&"172.16.0.0/24".parse().unwrap()));
+
+        // Transport override changes the backbone carrier AND the plan hash (ADR-009).
+        let p1_wss = compute_relay_plan(&r1, &all, mk(Some(TransportProtocol::Wss))).unwrap();
+        assert_eq!(p1_wss.backbone_peers[0].transport, TransportProtocol::Wss);
+        assert_ne!(p1.desired_config_hash, p1_wss.desired_config_hash);
+        let json = serde_json::to_string(&p1).unwrap().to_lowercase();
+        assert!(!json.contains("private") && !json.contains("secret"));
+
+        // Unknown self relay fails closed.
+        let ghost = relay("ghost", 9, 99, &[TransportProtocol::WgUdp]);
+        assert!(matches!(
+            compute_relay_plan(&ghost, &all, mk(None)),
+            Err(RelayError::RelayNotFound(_))
         ));
     }
 }

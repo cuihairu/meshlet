@@ -11,12 +11,14 @@
 pub mod trusted_proxy;
 
 mod agent;
+mod relay_agent;
 mod server;
 
 pub use agent::{
     AgentConfig, DataplaneConfig, DirectConnectConfig, McpConfig, ProbeConfig, SshConfigSyncConfig,
     TrayConfig, TunnelBackend, UpgradeConfig,
 };
+pub use relay_agent::RelayAgentConfig;
 pub use server::{
     BackupConfig, DataPlaneConfig, ReleaseEntry, ServerConfig, SshDistributeConfig, SshHostOverride,
 };

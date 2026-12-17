@@ -115,8 +115,10 @@ async fn version_eight_backup_is_upgraded_in_staging_before_restore() {
     ] {
         sqlx::query(stmt).execute(&pool).await.unwrap();
     }
-    // 024_relays: drop the ADR-018 tables so staged restore re-runs 024.
+    // 024_relays + 025_relay_agent: drop the ADR-018 tables so staged restore re-runs 024/025.
     for stmt in [
+        "DROP TABLE relay_deployments",
+        "DROP TABLE relay_tokens",
         "DROP TABLE device_home_relays",
         "DROP TABLE relay_connectors",
         "DROP TABLE relays",
@@ -154,7 +156,7 @@ async fn version_eight_backup_is_upgraded_in_staging_before_restore() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
     let default_segments: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM segments")
         .fetch_one(&pool)
         .await

@@ -31,7 +31,7 @@ pub(crate) mod update;
 pub(super) mod verdict;
 pub(crate) mod versions;
 pub(super) mod views;
-pub(super) mod writer;
+pub(crate) mod writer;
 
 use crate::agent::paths::{direct_ledger_path, task_ledger_path};
 use crate::agent::publish::PublishRuntime;

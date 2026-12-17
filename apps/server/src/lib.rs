@@ -30,6 +30,7 @@ pub mod presence_watch;
 pub mod publish;
 pub mod publish_check;
 pub mod relay;
+pub mod relay_agent;
 pub mod revision;
 pub mod segment;
 pub mod service;
@@ -99,6 +100,7 @@ pub fn router(state: SharedAppState) -> Router {
         .merge(metrics::routes())
         .merge(revision::routes())
         .merge(relay::routes())
+        .merge(relay_agent::routes())
         .merge(publish::routes())
         .merge(task::console_routes())
         .merge(segment::routes())

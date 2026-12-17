@@ -58,6 +58,8 @@ async fn migrations_create_all_core_tables() {
         "netcheck_current",
         "netcheck_runs",
         "networks",
+        "relay_deployments",
+        "relay_tokens",
         "sessions",
         "segment_grants",
         "segments",
@@ -405,9 +407,10 @@ async fn migrations_are_idempotent_across_reopens() {
     // device_registrations (device bootstrap registration, Pending stays out of devices); 012 adds
     // the four publish object kinds + the probe health mirror (R-06); 015 adds tasks (MT-002 task channel);
     // 016 only adds columns to tasks (confirmed_at/rejected_at/parent_task_id), no new table;
-    // 018 adds netcheck_runs and 020 adds netcheck_current.
+    // 018 adds netcheck_runs and 020 adds netcheck_current; 024 adds relays,
+    // relay_connectors, device_home_relays; 025 adds relay_tokens and relay_deployments.
     let tables = tables(&pool).await;
-    assert_eq!(tables.len(), 39);
+    assert_eq!(tables.len(), 41);
     for expected in [
         "network_members",
         "registration_policy",
@@ -418,6 +421,8 @@ async fn migrations_are_idempotent_across_reopens() {
         "pending_external_logins",
         "role_grants",
         "netcheck_current",
+        "relay_tokens",
+        "relay_deployments",
     ] {
         assert!(tables.contains(&expected.to_string()), "{tables:?}");
     }

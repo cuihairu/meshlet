@@ -648,7 +648,7 @@ impl DataplaneConfig {
 /// Loopback (literal `127.0.0.0/8` / `::1` / `localhost`) stays allowed without an
 /// opt-in so test rigs and local dev keep working; anything else — literal LAN/public
 /// IPs and hostnames alike — must be HTTPS or carry `allow_insecure_http = true`.
-fn is_cleartext_non_loopback(url: &str) -> bool {
+pub(crate) fn is_cleartext_non_loopback(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("http://") else {
         return false;
     };
