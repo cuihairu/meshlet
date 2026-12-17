@@ -491,6 +491,84 @@ impl RelayAgent {
     }
 }
 
+fn init_logging(state_dir: &str) {
+    let log_dir = Path::new(state_dir).join("logs");
+    if std::fs::create_dir_all(&log_dir).is_ok() {
+        let file_appender = tracing_appender::rolling::daily(&log_dir, "meshlet-relay-agent.log");
+        let (log_writer, log_guard) = tracing_appender::non_blocking(file_appender);
+        tracing_subscriber::fmt()
+            .with_env_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| "info".into()),
+            )
+            .with_writer(log_writer)
+            .with_ansi(false)
+            .init();
+        std::mem::forget(log_guard);
+    } else {
+        tracing_subscriber::fmt()
+            .with_env_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| "info".into()),
+            )
+            .init();
+    }
+}
+
+/// Shared CLI / Windows SCM startup sequence (same contract as `runner::run`):
+/// `on_ready` fires only after config, logging, the single-instance lock, the
+/// local private key and the backend are ready, immediately before the loop.
+pub fn run<F: FnOnce()>(
+    config_path: Option<String>,
+    shutdown: Option<Arc<AtomicBool>>,
+    on_ready: F,
+) -> Result<(), String> {
+    let Some(config_path) = config_path else {
+        return Err("usage: meshlet-relay-agent [--service] <relay-agent.toml>".into());
+    };
+    let config = RelayAgentConfig::load_from_file(Path::new(&config_path))
+        .map_err(|e| format!("invalid config {config_path}: {e}"))?;
+    init_logging(&config.state_dir);
+    tracing::info!(
+        version = meshlet_domain::build_version(),
+        server_url = %config.server_url,
+        state_dir = %config.state_dir,
+        interface = %config.interface,
+        poll_interval_secs = config.poll_interval_secs,
+        "relay-agent starting"
+    );
+
+    let state_dir = Path::new(&config.state_dir);
+    let _lock = crate::instance_lock::try_acquire(state_dir).map_err(|e| {
+        format!(
+            "acquire relay-agent instance lock in {}: {e}",
+            state_dir.display()
+        )
+    })?;
+
+    // ADR-010: the private key is read locally and injected into the kernel;
+    // it never travels to or from the Controller. An empty key file is an
+    // explicit error, never treated as "keep existing key" on a relay.
+    let private_key = match &config.private_key_file {
+        Some(path) => {
+            let raw = std::fs::read_to_string(path)
+                .map_err(|e| format!("read private_key_file {path}: {e}"))?;
+            let key = raw.trim().to_string();
+            if key.is_empty() {
+                return Err(format!("private_key_file {path} is empty"));
+            }
+            Some(key)
+        }
+        None => None,
+    };
+
+    let backend = build_relay_backend(&config)?;
+    let agent = RelayAgent::new(config, private_key, backend)?;
+    on_ready();
+    agent.run_until(shutdown);
+    Ok(())
+}
+
 /// Build the platform [`SystemBackend`] for a relay host (fail-closed on
 /// platform/backend mismatch, same contract as `Agent::new`).
 pub fn build_relay_backend(config: &RelayAgentConfig) -> Result<SystemBackend, String> {

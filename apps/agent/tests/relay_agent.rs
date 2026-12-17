@@ -11,7 +11,9 @@ fn relay_agent_cli_and_cleartext_guard() {
     let bin = env!("CARGO_BIN_EXE_meshlet-relay-agent");
     let help = Command::new(bin).arg("--help").output().unwrap();
     assert!(help.status.success());
-    assert!(String::from_utf8_lossy(&help.stdout).contains("Usage: meshlet-relay-agent"));
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    assert!(help_text.contains("Usage: meshlet-relay-agent"));
+    assert!(help_text.contains("--service"));
 
     let version = Command::new(bin).arg("--version").output().unwrap();
     assert!(version.status.success());

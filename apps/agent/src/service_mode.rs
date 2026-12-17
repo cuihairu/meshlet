@@ -1,4 +1,5 @@
-//! Windows Service Control Manager (SCM) hosting for `meshlet-agent`.
+//! Windows Service Control Manager (SCM) hosting for `meshlet-agent` and
+//! `meshlet-relay-agent` (ADR-018).
 //!
 //! Opt-in via the `--service` command-line flag: the default launch path
 //! (install.ps1 HKCU Run, or the S4U boot task) is completely unchanged. This
@@ -36,13 +37,36 @@ use windows_sys::Win32::System::Services::{
 
 /// Service name registered by `scripts/install-agent-service.ps1`.
 pub const SERVICE_NAME: &str = "MeshletAgent";
+/// Service name registered by `scripts/install-relay-agent-service.ps1`.
+pub const RELAY_SERVICE_NAME: &str = "MeshletRelayAgent";
 
+/// Which daemon this process hosts (one SCM service per process).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceKind {
+    Agent,
+    RelayAgent,
+}
+
+impl ServiceKind {
+    fn service_name(self) -> &'static str {
+        match self {
+            ServiceKind::Agent => SERVICE_NAME,
+            ServiceKind::RelayAgent => RELAY_SERVICE_NAME,
+        }
+    }
+}
+
+static SERVICE_KIND: OnceLock<ServiceKind> = OnceLock::new();
 /// One shared flag: the control handler sets it and the reconcile loop observes
 /// the SAME Arc. Using a static `AtomicBool` copied into an Arc would break the
 /// signal (handler writes the static, loop reads the copy).
 static SHUTDOWN_FLAG: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 /// SCM status handle; written before the handler can be invoked.
 static STATUS_HANDLE: AtomicUsize = AtomicUsize::new(0);
+
+fn current_kind() -> ServiceKind {
+    SERVICE_KIND.get().copied().unwrap_or(ServiceKind::Agent)
+}
 
 fn shutdown_flag() -> Arc<AtomicBool> {
     SHUTDOWN_FLAG
@@ -99,16 +123,20 @@ unsafe extern "system" fn control_handler(control: u32) {
 /// `--service`, or a bare `*.toml` argument. The service-name entry SCM puts
 /// in `argv[0]` is skipped.
 fn config_path_from_strs(args: &[String]) -> Option<String> {
+    config_path_from_strs_for(args, current_kind())
+}
+
+fn config_path_from_strs_for(args: &[String], kind: ServiceKind) -> Option<String> {
     let mut after_marker = false;
     for value in args {
         if value == "--service" {
             after_marker = true;
             continue;
         }
-        if value.eq_ignore_ascii_case(SERVICE_NAME) {
-            continue; // SCM argv[0] is the service name
+        if value.eq_ignore_ascii_case(kind.service_name()) {
+            continue; // SCM argv[0] is this service's name
         }
-        if after_marker || value.ends_with(".toml") {
+        if after_marker || value.to_ascii_lowercase().ends_with(".toml") {
             return Some(value.clone());
         }
     }
@@ -165,7 +193,8 @@ unsafe fn wide_len(ptr: *const u16) -> usize {
 /// ServiceMain entry: register handler, report progress, run the shared agent
 /// startup sequence, then report the final state.
 unsafe extern "system" fn service_main(argc: u32, argv: *mut *mut u16) {
-    let name = to_wide(SERVICE_NAME);
+    let kind = current_kind();
+    let name = to_wide(kind.service_name());
     let handle = RegisterServiceCtrlHandlerW(name.as_ptr(), Some(control_handler));
     if handle.is_null() {
         // Nothing to report to; bail out. SCM will treat it as a start failure.
@@ -179,29 +208,43 @@ unsafe extern "system" fn service_main(argc: u32, argv: *mut *mut u16) {
     // and documented path is the process command line.
     let config_path = config_path_from_args(argc, argv).or_else(config_path_from_command_line);
     let flag = shutdown_flag();
-    let result = crate::runner::run(config_path, Some(flag), || {
-        set_status(SERVICE_RUNNING, 0, 0, NO_ERROR);
-    });
+    let on_ready = || set_status(SERVICE_RUNNING, 0, 0, NO_ERROR);
+    let result = match kind {
+        ServiceKind::Agent => crate::runner::run(config_path, Some(flag), on_ready),
+        ServiceKind::RelayAgent => crate::relay_agent::run(config_path, Some(flag), on_ready),
+    };
 
     let exit_code = match &result {
         Ok(()) => NO_ERROR,
         Err(error) => {
-            eprintln!("meshlet-agent service: {error}");
+            eprintln!("{} service: {error}", kind.service_name());
             1
         }
     };
     set_status(SERVICE_STOPPED, 0, 0, exit_code);
 }
 
-/// Enter the SCM dispatcher. Blocks until the service stops.
-///
-/// Returns `Ok(())` on a normal dispatcher shutdown. When the process was NOT
-/// started by the SCM (e.g. an operator ran `--service` by hand), Windows
-/// returns `ERROR_FAILED_SERVICE_CONTROLLER_CONNECT`; that is surfaced as a
-/// clear error instead of pretending the service started.
+/// Enter the SCM dispatcher for `meshlet-agent` (`MeshletAgent`).
 pub fn run() -> Result<(), String> {
+    run_kind(ServiceKind::Agent)
+}
+
+/// Enter the SCM dispatcher for `meshlet-relay-agent` (`MeshletRelayAgent`, ADR-018).
+pub fn run_relay() -> Result<(), String> {
+    run_kind(ServiceKind::RelayAgent)
+}
+
+fn run_kind(kind: ServiceKind) -> Result<(), String> {
+    if let Some(existing) = SERVICE_KIND.get() {
+        if *existing != kind {
+            return Err("SCM service kind already initialized in this process".into());
+        }
+    } else {
+        let _ = SERVICE_KIND.set(kind);
+    }
     shutdown_flag().store(false, Ordering::SeqCst);
-    let name = to_wide(SERVICE_NAME);
+    let service_name = kind.service_name();
+    let name = to_wide(service_name);
     let table = [
         SERVICE_TABLE_ENTRYW {
             lpServiceName: name.as_ptr() as *mut u16,
@@ -220,7 +263,7 @@ pub fn run() -> Result<(), String> {
         let code = unsafe { GetLastError() };
         if code == ERROR_FAILED_SERVICE_CONTROLLER_CONNECT {
             return Err(format!(
-                "--service must be launched by the Service Control Manager (sc start {SERVICE_NAME}); it was started directly"
+                "--service must be launched by the Service Control Manager (sc start {service_name}); it was started directly"
             ));
         }
         return Err(format!(
@@ -241,6 +284,37 @@ mod tests {
     #[test]
     fn service_name_is_stable() {
         assert_eq!(SERVICE_NAME, "MeshletAgent");
+        assert_eq!(RELAY_SERVICE_NAME, "MeshletRelayAgent");
+    }
+
+    #[test]
+    fn relay_service_parses_bin_path_tail_and_skips_its_own_argv0() {
+        let args = vec![
+            r"C:\Program Files\Meshlet\meshlet-relay-agent.exe".to_string(),
+            "--service".to_string(),
+            r"C:\ProgramData\meshlet-relay\relay-agent.toml".to_string(),
+        ];
+        assert_eq!(
+            config_path_from_strs_for(&args, ServiceKind::RelayAgent).as_deref(),
+            Some(r"C:\ProgramData\meshlet-relay\relay-agent.toml")
+        );
+        let scm_args = vec![
+            "MeshletRelayAgent".to_string(),
+            r"C:\ProgramData\meshlet-relay\relay-agent.toml".to_string(),
+        ];
+        assert_eq!(
+            config_path_from_strs_for(&scm_args, ServiceKind::RelayAgent).as_deref(),
+            Some(r"C:\ProgramData\meshlet-relay\relay-agent.toml")
+        );
+        let no_cfg = vec![
+            r"C:\Program Files\Meshlet\meshlet-relay-agent.exe".to_string(),
+            "MeshletRelayAgent".to_string(),
+            "--service".to_string(),
+        ];
+        assert_eq!(
+            config_path_from_strs_for(&no_cfg, ServiceKind::RelayAgent),
+            None
+        );
     }
 
     #[test]
