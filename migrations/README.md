@@ -1,6 +1,6 @@
 # migrations
 
-SQLx migrations 落库目录。当前版本：`025_relay_agent.sql`。
+SQLx migrations 落库目录。当前版本：`026_relay_ingress_keys.sql`。
 
 | 版本 | 内容 |
 | --- | --- |
@@ -29,6 +29,7 @@ SQLx migrations 落库目录。当前版本：`025_relay_agent.sql`。
 | 023_external_identity | ADR-017 外部身份源：`identity_providers`（OIDC/LDAP + onboarding）、`external_identities`（`iss\|sub` / `entryUUID` 绑定，禁 email 自动绑定）、`group_role_mappings`（禁授 Owner）、`pending_external_logins`、`role_grants`（来源审计） |
 | 024_relays | ADR-018 Relay/Connector 分离与 sticky home：`relays`、`relay_connectors`（wg_udp/quic/wss/tls_443）、`device_home_relays`（VIP 不随 relay 迁移） |
 | 025_relay_agent | ADR-018 独立 relay-agent：`relay_tokens`（`mlr_` Bearer 摘要，级联随 relay 删除）、`relay_deployments`（计划哈希回执 + peer 握手年龄证据） |
+| 026_relay_ingress_keys | ADR-018 §6.2 TLS-443 路径票据：`relays.ingress_hmac_key`（64-hex HMAC 密钥，启动回填存量行，仅下发本中继 `RelayPlan.transport_ingress`，不入公开视图） |
 
 ## 应用方式
 

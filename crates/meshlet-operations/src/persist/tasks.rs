@@ -733,7 +733,7 @@ pub async fn load_relays(pool: &SqlitePool, state: &mut MeshState) -> Result<(),
         Connector, HomeRelayAssignment, RelayNode, RelayStatus, TransportProtocol,
     };
     let rows = sqlx::query(
-        "SELECT id, network_id, name, public_key, overlay_address, status \
+        "SELECT id, network_id, name, public_key, overlay_address, status, ingress_hmac_key \
          FROM relays ORDER BY created_at, id",
     )
     .fetch_all(pool)
@@ -742,6 +742,17 @@ pub async fn load_relays(pool: &SqlitePool, state: &mut MeshState) -> Result<(),
         let id: String = row.get("id");
         let overlay: String = row.get("overlay_address");
         let status: String = row.get("status");
+        let mut ingress_key: String = row.get("ingress_hmac_key");
+        if ingress_key.trim().is_empty() {
+            // Zero-downtime backfill for relays created before migration 026.
+            ingress_key = meshlet_domain::generate_token();
+            sqlx::query("UPDATE relays SET ingress_hmac_key = ? WHERE id = ?")
+                .bind(&ingress_key)
+                .bind(&id)
+                .execute(pool)
+                .await?;
+        }
+        state.restore_relay_ingress_key(&id, &ingress_key);
         let conn_rows = sqlx::query(
             "SELECT id, transport, host, port FROM relay_connectors WHERE relay_id = ? ORDER BY id",
         )

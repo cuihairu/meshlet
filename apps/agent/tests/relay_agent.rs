@@ -317,6 +317,8 @@ mod netns_e2e {
                     "192.168.90.0/24".parse().unwrap(),
                 ],
             }],
+            transport_ingress: None,
+            path_tickets: Default::default(),
             device_peers: vec![RelayDevicePeer {
                 device_id: "client-1".into(),
                 public_key: client_pub.clone(),

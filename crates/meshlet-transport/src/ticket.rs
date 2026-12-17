@@ -51,6 +51,23 @@ fn canonical(relay_id: &str, peer_public_key: &str, expires_at_unix: i64) -> Vec
     format!("{DOMAIN}\n{relay_id}\n{peer_public_key}\n{expires_at_unix}").into_bytes()
 }
 
+/// Decode a 64-character lowercase-hex 32-byte ingress HMAC key.
+pub fn decode_hmac_key(hex_key: &str) -> Result<[u8; 32], TransportError> {
+    let trimmed = hex_key.trim();
+    if trimmed.len() != 64 {
+        return Err(TransportError::Auth(format!(
+            "ingress HMAC key must be 64 hex chars, got {}",
+            trimmed.len()
+        )));
+    }
+    let bytes = data_encoding::HEXLOWER
+        .decode(trimmed.as_bytes())
+        .map_err(|e| TransportError::Auth(format!("invalid hex ingress HMAC key: {e}")))?;
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&bytes);
+    Ok(out)
+}
+
 /// Mint a path ticket for `(relay_id, peer_public_key)` valid until `expires_at_unix`.
 pub fn mint_ticket(
     hmac_key: &[u8],
@@ -156,5 +173,13 @@ mod tests {
             Err(TransportError::TicketInvalid)
         ));
         assert!(mint_ticket(&[1u8; 8], "relay-1", "peer-pub-a", now + 60).is_err());
+    }
+
+    #[test]
+    fn decode_hmac_key_validates_hex_and_length() {
+        let hex = "ab".repeat(32);
+        assert_eq!(decode_hmac_key(&hex).unwrap(), [0xAB; 32]);
+        assert!(decode_hmac_key("abcd").is_err());
+        assert!(decode_hmac_key(&"zz".repeat(32)).is_err());
     }
 }

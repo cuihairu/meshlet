@@ -22,7 +22,7 @@ pub use error::TransportError;
 pub use frame::{
     encode_frame, validate_kind, FrameDecoder, FRAME_AUTH, FRAME_DATAGRAM, MAX_FRAME_PAYLOAD,
 };
-pub use ticket::{mint_ticket, verify_ticket, PathAuth, MAX_TICKET_TTL_SECS};
+pub use ticket::{decode_hmac_key, mint_ticket, verify_ticket, PathAuth, MAX_TICKET_TTL_SECS};
 pub use tls_udp::{
     crypto_provider, run_tls_udp_ingress, run_udp_over_tls_client, PeerAuthorizer, TlsClientConfig,
     TlsIngressAuth, TlsServerConfig,

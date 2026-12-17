@@ -112,6 +112,9 @@ pub struct MeshState {
     /// per network (`device_id` → assignment), persisted in `device_home_relays`.
     pub home_relays:
         HashMap<String, BTreeMap<String, meshlet_domain::networking::relay::HomeRelayAssignment>>,
+    /// ADR-018 §6.2: per-relay TLS-443 path-ticket HMAC keys (`relay_id` →
+    /// 64-hex key). Kept off `RelayNode` so console/OpenAPI views never leak it.
+    pub relay_ingress_keys: HashMap<String, String>,
 }
 
 impl MeshState {
@@ -144,6 +147,7 @@ impl MeshState {
             ssh_inputs_epochs: HashMap::new(),
             relays: HashMap::new(),
             home_relays: HashMap::new(),
+            relay_ingress_keys: HashMap::new(),
         }
     }
 
@@ -276,6 +280,25 @@ impl MeshState {
             }
             None => {
                 self.home_relays.remove(network_id);
+            }
+        }
+        let staged_relay_ids: std::collections::HashSet<&str> = staged
+            .relays(network_id)
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect();
+        let live_relay_ids: std::collections::HashSet<String> = self
+            .relays(network_id)
+            .iter()
+            .map(|r| r.id.clone())
+            .collect();
+        self.relay_ingress_keys.retain(|rid, _| {
+            !live_relay_ids.contains(rid) || staged_relay_ids.contains(rid.as_str())
+        });
+        for rid in &staged_relay_ids {
+            if let Some(key) = staged.relay_ingress_key(rid) {
+                self.relay_ingress_keys
+                    .insert((*rid).to_string(), key.to_string());
             }
         }
         let staged_device_ids: std::collections::HashSet<&DeviceId> = staged
@@ -620,6 +643,17 @@ impl MeshState {
         } else {
             list.push(relay);
         }
+    }
+
+    /// ADR-018 §6.2: TLS-443 path-ticket HMAC key of `relay_id`, if provisioned.
+    pub fn relay_ingress_key(&self, relay_id: &str) -> Option<&str> {
+        self.relay_ingress_keys.get(relay_id).map(String::as_str)
+    }
+
+    /// ADR-018 §6.2 startup rebuild / create: record a relay's ingress HMAC key.
+    pub fn restore_relay_ingress_key(&mut self, relay_id: &str, key_hex: &str) {
+        self.relay_ingress_keys
+            .insert(relay_id.to_string(), key_hex.to_string());
     }
 
     /// ADR-018 startup rebuild: pour back one sticky home-relay assignment.

@@ -441,3 +441,171 @@ async fn standalone_relay_agent_token_plan_receipt_and_revocation() {
     .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn tls443_path_tickets_transport_override_and_pre026_key_backfill() {
+    let h = boot().await;
+    let base = format!("/api/v1/networks/{}", h.network_id);
+    let r1 = create_relay(&h, "relay-1", 1, 11).await;
+    let r2 = create_relay(&h, "relay-2", 2, 12).await;
+    let (st, _) = call(
+        &h.app,
+        "POST",
+        &format!("{base}/relays/{r2}/connectors"),
+        Some(&h.owner_cookie),
+        Some(json!({"transport": "tls_443", "host": "203.0.113.12", "port": 443})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    // Simulate a pre-026 row with an empty ingress key → boot load backfills it.
+    sqlx::query("UPDATE relays SET ingress_hmac_key = '' WHERE id = ?")
+        .bind(&r2)
+        .execute(h.state.auth.pool())
+        .await
+        .unwrap();
+    let booted = meshlet_server::persist::load(
+        h.state.auth.pool(),
+        meshlet_domain::PresenceThresholds::default(),
+    )
+    .await
+    .unwrap();
+    let r2_key_hex = booted
+        .mesh
+        .relay_ingress_key(&r2)
+        .expect("pre-026 relay key backfilled on boot")
+        .to_string();
+    assert_eq!(r2_key_hex.len(), 64);
+    let r1_key_hex = booted.mesh.relay_ingress_key(&r1).unwrap().to_string();
+
+    let (st, issued) = call(
+        &h.app,
+        "POST",
+        &format!("{base}/relays/{r1}/tokens"),
+        Some(&h.owner_cookie),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let raw = issued["token"].as_str().unwrap().to_string();
+
+    // Owning relay gets its own ingress key + a ticket verifiable by r2's key.
+    let (st, plan) = call(
+        &h.app,
+        "GET",
+        "/api/v1/agent/relay/desired",
+        Some(&raw),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{plan}");
+    assert_eq!(
+        plan["transport_ingress"]["hmac_key_hex"],
+        json!(r1_key_hex),
+        "only r1's own ingress key is delivered to r1"
+    );
+    assert_ne!(r1_key_hex, r2_key_hex);
+    let ticket = plan["path_tickets"][key(2)].as_str().unwrap();
+    let live_r2_key_hex = h
+        .state
+        .mesh
+        .snapshot()
+        .relay_ingress_key(&r2)
+        .expect("live r2 ingress key")
+        .to_string();
+    let r2_key = meshlet_transport::decode_hmac_key(&live_r2_key_hex).unwrap();
+    let now = chrono::Utc::now().timestamp();
+    meshlet_transport::verify_ticket(&r2_key, &r2, &key(1), ticket, now)
+        .expect("r2 can verify the ticket minted for r1");
+    assert!(meshlet_transport::verify_ticket(&r2_key, &r2, &key(2), ticket, now).is_err());
+    let udp_hash = plan["desired_config_hash"].as_str().unwrap().to_string();
+
+    // Console RelayView never leaks either relay's HMAC key.
+    let (st, views) = call(
+        &h.app,
+        "GET",
+        &format!("{base}/relays"),
+        Some(&h.owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let views_text = views.to_string();
+    assert!(!views_text.contains(&r1_key_hex) && !views_text.contains(&live_r2_key_hex));
+
+    // Re-pull keeps the dataplane hash identical even as tickets rotate.
+    let (st, again) = call(
+        &h.app,
+        "GET",
+        "/api/v1/agent/relay/desired",
+        Some(&raw),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(again["desired_config_hash"], json!(udp_hash));
+
+    // ?transport=tls_443 selects the TLS connector and changes the plan hash;
+    // receipt validation accepts that hash without needing the secrets.
+    let (st, tls_plan) = call(
+        &h.app,
+        "GET",
+        "/api/v1/agent/relay/desired?transport=tls_443",
+        Some(&raw),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{tls_plan}");
+    assert_eq!(tls_plan["backbone_peers"][0]["transport"], json!("tls_443"));
+    assert_eq!(
+        tls_plan["backbone_peers"][0]["endpoint"],
+        json!("203.0.113.12:443")
+    );
+    let tls_hash = tls_plan["desired_config_hash"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(tls_hash, udp_hash);
+
+    let (st, _) = call(
+        &h.app,
+        "POST",
+        "/api/v1/agent/relay/applied",
+        Some(&raw),
+        Some(json!({
+            "revision": tls_plan["revision"].as_u64().unwrap(),
+            "plan_hash": tls_hash,
+            "error": null,
+            "transport": "tls_443",
+            "peer_handshakes": {}
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    // Omitting transport defaults to wg_udp → a tls_443 hash is rejected as mismatched.
+    let (st, _) = call(
+        &h.app,
+        "POST",
+        "/api/v1/agent/relay/applied",
+        Some(&raw),
+        Some(json!({
+            "revision": tls_plan["revision"].as_u64().unwrap(),
+            "plan_hash": tls_plan["desired_config_hash"],
+            "error": null,
+            "peer_handshakes": {}
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, _) = call(
+        &h.app,
+        "GET",
+        "/api/v1/agent/relay/desired?transport=bogus",
+        Some(&raw),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+}

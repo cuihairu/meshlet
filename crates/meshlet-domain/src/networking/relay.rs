@@ -324,9 +324,18 @@ pub struct RelayDevicePeer {
     pub allowed_ips: Vec<Ipv4Cidr>,
 }
 
+/// Relay-local TLS-443 ingress admission key (delivered ONLY to the owning
+/// relay's authenticated `GET /agent/relay/desired`, never in console views).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RelayTransportIngress {
+    /// 64 lowercase hex chars (32-byte HMAC key for `PathAuth` verification).
+    pub hmac_key_hex: String,
+}
+
 /// Full desired dataplane plan for a **standalone relay-agent** (ADR-018):
 /// the relay↔relay backbone peers plus every device homed (or backed up) to
-/// this relay. Pure public configuration — never carries any private key.
+/// this relay. Never carries any WireGuard private key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct RelayPlan {
@@ -342,6 +351,15 @@ pub struct RelayPlan {
     pub full_tunnel: bool,
     pub backbone_peers: Vec<BackbonePeer>,
     pub device_peers: Vec<RelayDevicePeer>,
+    /// Present only on the owning relay's authenticated agent endpoint: the
+    /// HMAC key for verifying TLS-443 `PathAuth` tickets on this relay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport_ingress: Option<RelayTransportIngress>,
+    /// Target backbone relay WireGuard public key → short-lived TLS-443 path
+    /// ticket. **Excluded from `desired_config_hash`** so hourly ticket
+    /// rotation never rebuilds the kernel tunnel.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub path_tickets: BTreeMap<String, String>,
     pub desired_config_hash: String,
 }
 
@@ -359,7 +377,7 @@ pub struct RelayDeviceInput {
 }
 
 /// Inputs for [`compute_relay_plan`] (bundled to keep the signature small).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct RelayPlanInputs<'a> {
     pub network_id: &'a str,
     pub revision: u64,
@@ -373,6 +391,11 @@ pub struct RelayPlanInputs<'a> {
     pub devices: &'a [RelayDeviceInput],
     pub home_assignments: &'a [HomeRelayAssignment],
     pub transport_override: Option<TransportProtocol>,
+    /// Owning relay's TLS-443 ingress admission key (not hashed).
+    pub transport_ingress: Option<RelayTransportIngress>,
+    /// Pre-minted TLS-443 path tickets keyed by target relay public key
+    /// (not hashed; minted by the server using `meshlet-transport`).
+    pub path_tickets: BTreeMap<String, String>,
 }
 
 /// Compute the complete standalone relay-agent plan (ADR-018 `HubPlan →
@@ -473,6 +496,8 @@ pub fn compute_relay_plan(
         full_tunnel: inputs.full_tunnel,
         backbone_peers: backbone.peers,
         device_peers,
+        transport_ingress: inputs.transport_ingress,
+        path_tickets: inputs.path_tickets,
         desired_config_hash: String::new(),
     };
     let canonical = serde_json::to_vec(&(
@@ -501,6 +526,12 @@ pub struct RelayApplyReceipt {
     pub revision: u64,
     pub plan_hash: String,
     pub error: Option<String>,
+    /// Backbone carrier this receipt was applied under (`None` = default
+    /// preferred carrier `wg_udp`, keeping pre-026 agents compatible).
+    /// Validated against the plan rebuilt with the same transport override
+    /// (ADR-018/009: a Path fallback is a distinct recorded revision hash).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<TransportProtocol>,
     /// Peer WireGuard public key → latest kernel handshake age in seconds.
     #[serde(default)]
     pub peer_handshakes: BTreeMap<String, u64>,
@@ -1205,6 +1236,8 @@ mod tests {
             devices: &devs,
             home_assignments: &homes,
             transport_override: transport,
+            transport_ingress: None,
+            path_tickets: BTreeMap::new(),
         };
 
         let p1 = compute_relay_plan(&r1, &all, mk(None)).unwrap();

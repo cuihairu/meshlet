@@ -237,6 +237,7 @@ impl RelayAgent {
                     revision: plan.revision,
                     plan_hash: plan.desired_config_hash.clone(),
                     error: None,
+                    transport: plan.backbone_peers.first().map(|p| p.transport),
                     peer_handshakes,
                 }
             }
@@ -246,6 +247,7 @@ impl RelayAgent {
                     revision: plan.revision,
                     plan_hash: plan.desired_config_hash.clone(),
                     error: Some(error),
+                    transport: plan.backbone_peers.first().map(|p| p.transport),
                     peer_handshakes,
                 }
             }
@@ -505,6 +507,8 @@ mod tests {
                     "192.168.20.0/24".parse().unwrap(),
                 ],
             }],
+            transport_ingress: None,
+            path_tickets: Default::default(),
             device_peers: vec![
                 RelayDevicePeer {
                     device_id: "dev-a".into(),

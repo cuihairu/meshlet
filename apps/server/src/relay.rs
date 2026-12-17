@@ -259,6 +259,8 @@ pub(crate) async fn create_relay_handler(
         )));
     }
     staged.restore_relay(node.clone());
+    let ingress_key = generate_token();
+    staged.restore_relay_ingress_key(&node.id, &ingress_key);
 
     let mut tx = state
         .auth
@@ -267,8 +269,8 @@ pub(crate) async fn create_relay_handler(
         .await
         .map_err(|e| ServiceError::Internal(e.to_string()))?;
     sqlx::query(
-        "INSERT INTO relays (id, network_id, name, public_key, overlay_address, status, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO relays (id, network_id, name, public_key, overlay_address, status, created_at, updated_at, ingress_hmac_key) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&node.id)
     .bind(&network_id)
@@ -278,6 +280,7 @@ pub(crate) async fn create_relay_handler(
     .bind(node.status.as_str())
     .bind(now.as_str())
     .bind(now.as_str())
+    .bind(&ingress_key)
     .execute(&mut *tx)
     .await
     .map_err(|e| map_err(RelayStoreError::Db(e)))?;

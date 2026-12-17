@@ -33,6 +33,7 @@ meshlet-config = { workspace = true }
 # does not depend on how it is exposed.
 meshlet-domain = { workspace = true, features = ["openapi"] }
 meshlet-network = { workspace = true, features = ["openapi"] }
+meshlet-transport = { workspace = true }
 meshlet-operations = { workspace = true, features = ["axum", "openapi"] }
 meshlet-publish = { workspace = true }
 meshlet-updater = { workspace = true }

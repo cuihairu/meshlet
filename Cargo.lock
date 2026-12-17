@@ -2847,6 +2847,7 @@ dependencies = [
  "meshlet-network",
  "meshlet-operations",
  "meshlet-publish",
+ "meshlet-transport",
  "meshlet-updater",
  "ring",
  "rustls",

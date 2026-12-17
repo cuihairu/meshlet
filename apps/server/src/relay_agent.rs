@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use axum::extract::{FromRequestParts, Path, State};
+use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
@@ -25,10 +25,10 @@ use meshlet_domain::auth::rbac::NetworkRole;
 use meshlet_domain::generate_token;
 use meshlet_domain::networking::relay::{
     compute_relay_plan, RelayApplyReceipt, RelayDeviceInput, RelayPlan, RelayPlanInputs,
-    RelayStatus, TransportProtocol,
+    RelayStatus, RelayTransportIngress, TransportProtocol,
 };
 use meshlet_domain::{token_hash, NetworkId, RouteMode};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::Row;
 
 use crate::agent::{bearer_token_from_headers, AgentApiError};
@@ -272,11 +272,27 @@ pub(crate) async fn relay_status_handler(
 // Relay-agent plan pull + receipt
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Default, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RelayDesiredQuery {
+    /// Optional carrier override (`wg_udp` / `tls_443`) selected by the
+    /// relay-agent's local `decide_transport_fallback` state machine.
+    pub transport: Option<String>,
+}
+
 /// Build the current [`RelayPlan`] for `auth` from a lock-free mesh snapshot.
+///
+/// `include_agent_secrets` is `true` only on `GET /agent/relay/desired` (the
+/// owning relay's authenticated pull): it attaches the relay's own TLS-443
+/// ingress HMAC key and freshly minted path tickets for `tls_443` peers.
+/// Neither field participates in `desired_config_hash`, so `false` (used by
+/// receipt validation) yields the exact same hash without touching secrets.
 fn build_relay_plan(
     mesh: &meshlet_operations::MeshState,
     tunnel_mtu: Option<u32>,
     auth: &AuthorizedRelay,
+    transport_override: Option<TransportProtocol>,
+    include_agent_secrets: bool,
 ) -> Result<RelayPlan, AgentApiError> {
     let network = mesh
         .network_row(&auth.network_id)
@@ -351,6 +367,37 @@ fn build_relay_plan(
         .map(|r| r.revision)
         .unwrap_or(0);
 
+    let (transport_ingress, path_tickets) = if include_agent_secrets {
+        let ingress = mesh
+            .relay_ingress_key(&auth.relay_id)
+            .map(|k| RelayTransportIngress {
+                hmac_key_hex: k.to_string(),
+            });
+        let mut tickets = BTreeMap::new();
+        let now_unix = chrono::Utc::now().timestamp();
+        let expires = now_unix.saturating_add(meshlet_transport::MAX_TICKET_TTL_SECS);
+        for peer in relays.iter().filter(|r| r.id != auth.relay_id) {
+            if peer
+                .select_connector(Some(TransportProtocol::Tls443))
+                .is_none()
+            {
+                continue;
+            }
+            let Some(key_hex) = mesh.relay_ingress_key(&peer.id) else {
+                continue;
+            };
+            let key = meshlet_transport::decode_hmac_key(key_hex)
+                .map_err(|e| AgentApiError::Internal(format!("relay ingress key: {e}")))?;
+            let ticket =
+                meshlet_transport::mint_ticket(&key, &peer.id, &self_relay.public_key, expires)
+                    .map_err(|e| AgentApiError::Internal(format!("mint relay path ticket: {e}")))?;
+            tickets.insert(peer.public_key.clone(), ticket);
+        }
+        (ingress, tickets)
+    } else {
+        (None, BTreeMap::new())
+    };
+
     compute_relay_plan(
         self_relay,
         relays,
@@ -364,7 +411,9 @@ fn build_relay_plan(
             primary_relay_id,
             devices: &devices,
             home_assignments: &home_assignments,
-            transport_override: None,
+            transport_override,
+            transport_ingress,
+            path_tickets,
         },
     )
     .map_err(|e| AgentApiError::Internal(format!("build relay plan: {e}")))
@@ -375,14 +424,23 @@ fn build_relay_plan(
     get,
     path = "/api/v1/agent/relay/desired",
     tag = "relays",
-    responses((status = 200, description = "Structured relay dataplane plan (no private key)", body = RelayPlan))
+    params(("transport" = Option<String>, Query, description = "Optional carrier override (wg_udp / tls_443)")),
+    responses((status = 200, description = "Structured relay dataplane plan (no WireGuard private key)", body = RelayPlan))
 )]
 pub(crate) async fn relay_desired_handler(
     State(state): State<SharedAppState>,
     auth: AuthorizedRelay,
+    Query(query): Query<RelayDesiredQuery>,
 ) -> Result<Json<RelayPlan>, AgentApiError> {
+    let transport_override = match query.transport.as_deref() {
+        Some(raw) => Some(
+            TransportProtocol::parse(raw)
+                .ok_or_else(|| AgentApiError::InvalidInput(format!("unknown transport {raw:?}")))?,
+        ),
+        None => None,
+    };
     let mesh = state.mesh.snapshot();
-    let plan = build_relay_plan(&mesh, state.tunnel_mtu, &auth)?;
+    let plan = build_relay_plan(&mesh, state.tunnel_mtu, &auth, transport_override, true)?;
     Ok(Json(plan))
 }
 
@@ -410,7 +468,7 @@ pub(crate) async fn relay_applied_handler(
         ));
     }
     let mesh = state.mesh.snapshot();
-    let current = build_relay_plan(&mesh, state.tunnel_mtu, &auth)?;
+    let current = build_relay_plan(&mesh, state.tunnel_mtu, &auth, receipt.transport, false)?;
     if current.revision != receipt.revision || current.desired_config_hash != receipt.plan_hash {
         return Err(AgentApiError::InvalidInput(
             "stale relay receipt: plan revision/hash does not match current desired plan".into(),
