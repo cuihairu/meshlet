@@ -19,6 +19,7 @@ pub mod agent;
 pub mod backoff;
 pub mod bootstrap;
 pub mod candidates;
+pub(crate) mod control_plane;
 #[cfg(target_os = "linux")]
 pub mod dbus;
 pub mod desktop;

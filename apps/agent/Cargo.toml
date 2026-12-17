@@ -28,7 +28,7 @@ tracing-subscriber = { workspace = true }
 tracing-appender = "0.2"
 rmcp = { version = "3.8", features = ["server", "transport-streamable-http-server"] }
 axum = { workspace = true }
-tokio-util = "0.7"
+tokio-util = { version = "0.7", features = ["rt"] }
 http = "1"
 
 [target.'cfg(unix)'.dependencies]

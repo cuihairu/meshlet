@@ -29,7 +29,8 @@ impl super::Agent {
             "reconcile: plan received"
         );
         let snapshot = self
-            .backend
+            .writer
+            .reader()
             .inspect_sync()
             .map_err(|e| format!("inspect the local network state: {e}"))?;
         // §12: the direct keep-set comes from **ledger recovery + the probe-cycle state machine**, never
@@ -143,9 +144,22 @@ impl super::Agent {
         // switch off this call is only the hygiene sweep of leftover pins;
         // a failure is logged and the round continues (turning the switch off
         // must never be blocked by cleanup).
-        if let Err(error) = self.backend.ensure_physical_pins(&local_plan) {
+        //
+        // Single data-plane writer: from physical pins through drift check,
+        // stale cleanup, apply, readback and any last-good rollback, this
+        // thread holds the one write gate — no direct promote/demote or
+        // egress re-weight can interleave mid-transition.
+        let auth_voided = self.auth_voided;
+        let private_key = self.private_key.clone();
+        let mut writer_guard = self.writer.lock();
+        if let Err(error) = writer_guard.ensure_physical_pins(&local_plan) {
             if meshlet_network::physical_pin::plan_is_full_tunnel(&local_plan.routes) {
-                return Err(self.fail_transition(
+                return Err(Self::fail_transition(
+                    &mut writer_guard,
+                    &mut self.slo,
+                    auth_voided,
+                    &direct_keys,
+                    private_key.as_deref(),
                     last_good.as_ref(),
                     format!("install the full-tunnel physical pin: {error}"),
                 ));
@@ -154,8 +168,7 @@ impl super::Agent {
         }
         let mut decision = needs_apply(&state, &snapshot, plan, &direct_keys);
         if !decision.needs_apply
-            && !self
-                .backend
+            && !writer_guard
                 .device_plan_matches_sync(&local_plan, &direct_keys)
                 .unwrap_or(false)
         {
@@ -177,24 +190,30 @@ impl super::Agent {
             return Ok(decision);
         }
         // First clean up mapping units that vanished from the plan, by ownership (§12.6), then replay tunnel/routing/NAT.
-        let kernel_nat_owners = self
-            .backend
+        let kernel_nat_owners = writer_guard
             .meshlet_nat_owners_sync()
             .map_err(|e| format!("enumerate meshlet nat owners: {e}"))?;
         for owner in stale_owners(&state, plan, &kernel_nat_owners, ledger_present) {
-            if let Err(error) = self.backend.remove_nat_sync(&owner) {
-                return Err(self.fail_transition(
+            if let Err(error) = writer_guard.remove_nat_sync(&owner) {
+                return Err(Self::fail_transition(
+                    &mut writer_guard,
+                    &mut self.slo,
+                    auth_voided,
+                    &direct_keys,
+                    private_key.as_deref(),
                     last_good.as_ref(),
                     format!("remove meshlet nat rules of {owner}: {error}"),
                 ));
             }
             tracing::info!(owner = %owner, "removed stale meshlet nat rules");
         }
-        if let Err(error) = self
-            .backend
-            .remove_stale_meshlet_routes_sync(&local_plan.routes)
-        {
-            return Err(self.fail_transition(
+        if let Err(error) = writer_guard.remove_stale_meshlet_routes_sync(&local_plan.routes) {
+            return Err(Self::fail_transition(
+                &mut writer_guard,
+                &mut self.slo,
+                auth_voided,
+                &direct_keys,
+                private_key.as_deref(),
                 last_good.as_ref(),
                 format!("remove stale meshlet routes: {error}"),
             ));
@@ -211,35 +230,50 @@ impl super::Agent {
             routes = local_plan.routes.len(),
             "reconcile: applying plan to kernel"
         );
-        let transition = self.backend.apply_device_plan_sync(
+        let transition = writer_guard.apply_device_plan_sync(
             &local_plan,
-            self.private_key.clone(),
+            private_key.clone(),
             None,
             &direct_keys,
         );
         if let Err(error) = transition {
             tracing::error!(%error, "reconcile: kernel apply FAILED");
-            return Err(self.fail_transition(
+            return Err(Self::fail_transition(
+                &mut writer_guard,
+                &mut self.slo,
+                auth_voided,
+                &direct_keys,
+                private_key.as_deref(),
                 last_good.as_ref(),
                 format!("apply the desired plan: {error}"),
             ));
         }
         tracing::info!("reconcile: kernel apply OK");
-        let matches = self
-            .backend
+        let matches = writer_guard
             .device_plan_matches_sync(&local_plan, &direct_keys)
             .map_err(|error| {
-                self.fail_transition(
+                Self::fail_transition(
+                    &mut writer_guard,
+                    &mut self.slo,
+                    auth_voided,
+                    &direct_keys,
+                    private_key.as_deref(),
                     last_good.as_ref(),
                     format!("read back the desired plan: {error}"),
                 )
             })?;
         if !matches {
-            return Err(self.fail_transition(
+            return Err(Self::fail_transition(
+                &mut writer_guard,
+                &mut self.slo,
+                auth_voided,
+                &direct_keys,
+                private_key.as_deref(),
                 last_good.as_ref(),
                 "applied plan did not match kernel readback".to_string(),
             ));
         }
+        drop(writer_guard);
         let mut ledger_plan = local_plan;
         ledger_plan.tunnel.private_key = None;
         // The local public key fingerprint enters the ledger (BUG(2) drift detection): reconciliation uses it to
@@ -248,7 +282,7 @@ impl super::Agent {
         // the value is backfilled after a successful replay next round.
         let mut ledger = AgentState::from_plan(&ledger_plan);
         if let Some(key) = &self.private_key {
-            if let Ok(public_key) = self.backend.public_key_from_private(key) {
+            if let Ok(public_key) = self.writer.reader().public_key_from_private(key) {
                 ledger.local_public_key = public_key;
             }
         }
@@ -283,7 +317,8 @@ impl super::Agent {
         let hub_public_key = plan.tunnel.peers.first().map(|p| p.public_key.clone());
         let hub_age = match hub_public_key {
             Some(key) => self
-                .backend
+                .writer
+                .reader()
                 .handshake_ages_sync()
                 .ok()
                 .and_then(|ages| ages.get(&key).copied()),
@@ -323,8 +358,17 @@ impl super::Agent {
         (Some(decision.endpoint), decision.rotate)
     }
 
-    pub(super) fn fail_transition(
-        &mut self,
+    /// Roll back to `last_good` on a failed transition. The caller already
+    /// holds the single data-plane writer gate (`backend` is the locked
+    /// writer guard), so the rollback cannot interleave with direct/egress
+    /// writes either. Takes disjoint field borrows (`slo`, `auth_voided`,
+    /// `direct_keys`) so it can run while `self.writer` is mutably borrowed.
+    fn fail_transition(
+        backend: &mut meshlet_network::SystemBackend,
+        slo: &mut crate::slo::SloRuntime,
+        auth_voided: bool,
+        direct_keys: &std::collections::BTreeSet<String>,
+        private_key: Option<&str>,
         last_good: Option<&DevicePlan>,
         transition_error: String,
     ) -> String {
@@ -336,7 +380,7 @@ impl super::Agent {
                 // the last-good restore is exactly that. The void survives
                 // transient control-plane outages and is lifted only by a
                 // healthy contact (tick sets/clears `auth_voided`).
-                if self.auth_voided {
+                if auth_voided {
                     tracing::warn!(
                         error = %transition_error,
                         "authorization voided: withholding last-good restore (no restart from local state)"
@@ -345,17 +389,15 @@ impl super::Agent {
                         "{transition_error}; last good restore withheld: authorization voided"
                     );
                 }
-                let direct_keys = self.direct.keep_keys();
-                match self.backend.apply_device_plan_sync(
+                match backend.apply_device_plan_sync(
                     last_good,
-                    self.private_key.clone(),
+                    private_key.map(str::to_string),
                     None,
-                    &direct_keys,
+                    direct_keys,
                 ) {
                     Ok(()) => {
-                        let restored = self
-                            .backend
-                            .device_plan_matches_sync(last_good, &direct_keys)
+                        let restored = backend
+                            .device_plan_matches_sync(last_good, direct_keys)
                             .map_err(|e| e.to_string());
                         match restored {
                         Ok(true) => {
@@ -366,7 +408,7 @@ impl super::Agent {
                             // NET-STAB-01: count the restore (a failed transition
                             // rolled back to the last-good plan and the readback
                             // confirmed it).
-                            self.slo.note_last_good_restore();
+                            slo.note_last_good_restore();
                             format!("{transition_error}; restored last good plan")
                         }
                         Ok(false) => format!(

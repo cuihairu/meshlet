@@ -650,6 +650,82 @@ mod tests {
         assert!(plan.tunnel.peers.is_empty());
     }
 
+    /// Architecture review 2026-12-15 §7.2: stalled `/applied` and
+    /// `/heartbeat` endpoints must NOT stretch `tick()` — previously up to 16
+    /// queued receipts (15s timeout each) ran inline *before* the plan fetch.
+    #[test]
+    fn stalled_receipts_and_heartbeats_do_not_stretch_tick() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let receipt_hits = Arc::new(AtomicUsize::new(0));
+        let heartbeat_hits = Arc::new(AtomicUsize::new(0));
+        let (rh, hh) = (Arc::clone(&receipt_hits), Arc::clone(&heartbeat_hits));
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let (rh, hh) = (Arc::clone(&rh), Arc::clone(&hh));
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let (status, body, stall) =
+                        if req.starts_with("GET /api/v1/agent/device/desired") {
+                            ("404 Not Found", "device dev-1 is pending approval", false)
+                        } else if req.starts_with("POST /api/v1/agent/device/applied") {
+                            rh.fetch_add(1, Ordering::SeqCst);
+                            ("200 OK", "{}", true)
+                        } else if req.starts_with("POST /api/v1/agent/heartbeat") {
+                            hh.fetch_add(1, Ordering::SeqCst);
+                            ("200 OK", "{}", true)
+                        } else {
+                            ("200 OK", "[]", false)
+                        };
+                    if stall {
+                        std::thread::sleep(Duration::from_millis(2500));
+                    }
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                });
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "meshlet-agent-nonblock-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut cfg = config(dir.to_str().unwrap());
+        cfg.server_url = format!("http://{addr}");
+        let mut agent = Agent::with_backend(cfg, None, SystemBackend::new());
+        agent.enqueue_receipt(probe_plan(None, None, "10.240.0.9"), None);
+
+        for round in 0..3 {
+            let start = Instant::now();
+            agent.tick().expect("pending-approval tick succeeds");
+            let elapsed = start.elapsed();
+            assert!(
+                elapsed < Duration::from_millis(1500),
+                "round {round}: stalled receipt/heartbeat endpoints stretched tick to {elapsed:?}"
+            );
+        }
+        assert_eq!(receipt_hits.load(Ordering::SeqCst), 1);
+        assert!(heartbeat_hits.load(Ordering::SeqCst) >= 1);
+        drop(agent);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// NET-STAB-03: the plan-fetch failure → local-trust mapping. Transport
     /// failures and ambiguous statuses keep local state (offline autonomy:
     /// no verdict was received); only 401/403/410 explicitly void authorization.

@@ -2,8 +2,6 @@
 
 use meshlet_publish::{ProbeReport, PublishPlan, Publisher};
 
-use crate::server;
-
 /// Publish runtime (R-06): a single-worker tokio runtime carries
 /// [`meshlet_publish::Publisher`]'s listener tasks and probe scheduling; `unreported` holds probe results not
 /// yet delivered to the control plane (kept on report failure, retried next round).
@@ -95,14 +93,33 @@ impl super::Agent {
         }
     }
 
-    /// Probe result reporting (R-06): collect this round's results into the undelivered queue, keeping failures for retry.
+    /// Probe result reporting (R-06): collect this round's results into the undelivered queue and hand the
+    /// batch to the cancellable control plane (failures come back via `CpEvent::PublishHealthDone`).
     /// Evidence is not configuration: a report failure only affects health visibility, never the publish listeners.
     pub(super) fn report_publish_health(&mut self) {
         let fresh = self.publish.publisher.drain_reports();
         self.publish.unreported.extend(fresh);
-        if self.publish.unreported.is_empty() {
+        self.trim_unreported();
+        if self.publish.unreported.is_empty() || self.cp.publish_busy() {
             return;
         }
+        let batch = std::mem::take(&mut self.publish.unreported);
+        self.cp
+            .submit_publish_health(&self.server_url, &self.token, batch);
+    }
+
+    /// Return a failed background batch to the undelivered queue (bounded).
+    pub(super) fn requeue_publish_health(&mut self, failed: Vec<ProbeReport>) {
+        if failed.is_empty() {
+            return;
+        }
+        let mut merged = failed;
+        merged.append(&mut self.publish.unreported);
+        self.publish.unreported = merged;
+        self.trim_unreported();
+    }
+
+    fn trim_unreported(&mut self) {
         // The batch cap matches the control plane; beyond it the oldest entries are dropped (probes reschedule on a cycle, so nothing is lost permanently).
         let excess = self
             .publish
@@ -111,17 +128,6 @@ impl super::Agent {
             .saturating_sub(PUBLISH_REPORT_BATCH);
         if excess > 0 {
             self.publish.unreported.drain(..excess);
-        }
-        if let Err(e) =
-            server::report_publish_health(&self.server_url, &self.token, &self.publish.unreported)
-        {
-            tracing::warn!(
-                error = %e,
-                count = self.publish.unreported.len(),
-                "publish health not delivered"
-            );
-        } else {
-            self.publish.unreported.clear();
         }
     }
 }

@@ -79,6 +79,27 @@ pub fn download_binary(
     expected_sha256: &str,
     timeout: Duration,
 ) -> Result<Vec<u8>, String> {
+    download_binary_cancellable(url, expected_sha256, timeout, None)
+}
+
+/// Chunked download with cooperative cancellation: checks `cancel` before the
+/// request and before every 64 KiB read so an SCM STOP aborts a large payload
+/// transfer immediately instead of waiting out the 300s download timeout.
+pub fn download_binary_cancellable(
+    url: &str,
+    expected_sha256: &str,
+    timeout: Duration,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> Result<Vec<u8>, String> {
+    let check_cancel =
+        |cancel: Option<&tokio_util::sync::CancellationToken>| -> Result<(), String> {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
+                Err("update download cancelled (shutdown)".into())
+            } else {
+                Ok(())
+            }
+        };
+    check_cancel(cancel)?;
     let expected = normalize_sha256(expected_sha256)?;
     let agent = ureq::AgentBuilder::new()
         .try_proxy_from_env(false)
@@ -89,12 +110,21 @@ pub fn download_binary(
         .get(url)
         .call()
         .map_err(|e| format!("download update: {e}"))?;
+    let max_bytes = timeout.as_secs().saturating_mul(8 * 1024 * 1024);
+    let mut reader = response.into_reader().take(max_bytes);
     let mut body = Vec::new();
-    response
-        .into_reader()
-        .take(timeout.as_secs().saturating_mul(8 * 1024 * 1024))
-        .read_to_end(&mut body)
-        .map_err(|e| format!("read update body: {e}"))?;
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        check_cancel(cancel)?;
+        let n = reader
+            .read(&mut chunk)
+            .map_err(|e| format!("read update body: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    check_cancel(cancel)?;
     let actual = sha256_hex(&body);
     if actual != expected {
         return Err(format!(
@@ -145,6 +175,26 @@ pub fn stage_and_handoff(
     trusted_key: Option<&ReleasePublicKey>,
     require_signature: Option<bool>,
 ) -> Result<InstallResult, String> {
+    stage_and_handoff_cancellable(
+        plan,
+        state_dir,
+        hosting,
+        trusted_key,
+        require_signature,
+        None,
+    )
+}
+
+/// Same two-gate verification and atomic staging as [`stage_and_handoff`],
+/// with cooperative cancellation of the payload download.
+pub fn stage_and_handoff_cancellable(
+    plan: &UpdatePlan,
+    state_dir: &str,
+    hosting: meshlet_updater::Hosting,
+    trusted_key: Option<&ReleasePublicKey>,
+    require_signature: Option<bool>,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> Result<InstallResult, String> {
     // Canonical SemVer Display round-trips the exact signed version string.
     let version_str = plan.target_version.to_string();
     let assurance = meshlet_updater::enforce_release_signature(
@@ -174,7 +224,11 @@ pub fn stage_and_handoff(
             );
         }
     }
-    let body = download_binary(&plan.url, &plan.sha256, Duration::from_secs(300))?;
+    let body =
+        download_binary_cancellable(&plan.url, &plan.sha256, Duration::from_secs(300), cancel)?;
+    if cancel.is_some_and(|c| c.is_cancelled()) {
+        return Err("update staging cancelled (shutdown)".into());
+    }
     let current = current_binary()?;
     let staging = stage_payload(&current, &body)?;
     let marker = meshlet_updater::UpdateMarker {
@@ -362,6 +416,53 @@ mod tests {
         assert!(err.contains("does not match"), "{err}");
         assert!(!meshlet_updater::marker_path(&root).exists());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn download_binary_aborts_mid_stream_on_cancellation() {
+        use std::net::TcpListener;
+        use std::time::Instant;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let total = 16 * 64 * 1024; // 16 × 64 KiB chunks
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = std::io::Read::read(&mut stream, &mut buf);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: {total}\r\nconnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let chunk = [0xABu8; 64 * 1024];
+                for _ in 0..16 {
+                    if stream.write_all(&chunk).is_err() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+            }
+        });
+        let digest = sha256_hex(&vec![0xABu8; total]);
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let flip = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(90));
+            flip.cancel();
+        });
+        let start = Instant::now();
+        let err = download_binary_cancellable(
+            &format!("http://{addr}/agent"),
+            &digest,
+            Duration::from_secs(10),
+            Some(&cancel),
+        )
+        .expect_err("cancelled download must fail");
+        assert!(err.contains("cancelled"), "{err}");
+        assert!(
+            start.elapsed() < Duration::from_millis(400),
+            "cancellation must interrupt the chunked read promptly: {:?}",
+            start.elapsed()
+        );
     }
 
     #[test]

@@ -13,12 +13,12 @@ mod direct_report;
 pub(super) mod endpoint;
 mod evidence;
 pub(super) mod handshake;
-mod heartbeat;
+pub(crate) mod heartbeat;
 mod hub_failover;
 pub(super) mod paths;
 pub(super) mod plan_adapter;
 mod publish;
-mod receipts;
+pub(crate) mod receipts;
 pub(super) mod reconcile;
 pub(super) mod rtt_source;
 pub(super) mod scope;
@@ -26,10 +26,11 @@ mod slo;
 mod ssh;
 mod tasks;
 mod tray;
-pub(super) mod update;
+pub(crate) mod update;
 pub(super) mod verdict;
 pub(crate) mod versions;
 pub(super) mod views;
+pub(super) mod writer;
 
 use crate::agent::paths::{direct_ledger_path, task_ledger_path};
 use crate::agent::publish::PublishRuntime;
@@ -47,6 +48,7 @@ use meshlet_domain::Ipv4Cidr;
 use meshlet_network::probe::RecoveryGate;
 use meshlet_network::{DevicePlan, NetworkBackend, SystemBackend};
 
+use crate::control_plane::{ControlPlane, CpEvent, HeartbeatJob};
 #[cfg(target_os = "linux")]
 use crate::dbus::DesktopClient;
 use crate::desktop::DesktopPublish;
@@ -158,7 +160,11 @@ pub struct Agent {
     server_url: String,
     token: String,
     dataplane: DataplaneConfig,
-    backend: SystemBackend,
+    /// Single data-plane writer (architecture review 2026-12-15 §7.2): all
+    /// kernel mutations (plan apply/rollback, direct peer writes, egress
+    /// route re-weighting) serialize through its write gate. Read-only
+    /// inspection uses `self.writer.reader()`.
+    writer: writer::DataPlaneWriter,
     private_key: Option<String>,
     /// Ledger state file (`{state_dir}/applied.json`).
     state_path: std::path::PathBuf,
@@ -173,8 +179,18 @@ pub struct Agent {
     hosting: meshlet_updater::Hosting,
     /// Whether the hub accepted the heartbeat's version field (see
     /// [`crate::server::HubCompat`]); an agent upgraded before its hub keeps
-    /// reporting instead of going dark.
-    hub_compat: server::HubCompat,
+    /// reporting instead of going dark. Shared with the control-plane worker.
+    hub_compat: Arc<server::HubCompat>,
+    /// Cancellable asynchronous control plane (architecture review 2026-12-15
+    /// §7.2): heartbeats, receipts, publish health, peer-endpoint prefetch and
+    /// self-update checks run off the reconcile thread and are cancelled
+    /// immediately on SCM STOP.
+    pub(crate) cp: ControlPlane,
+    /// Latest peer-endpoint prefetch delivered by the control plane (consumed
+    /// by `reconcile_direct` without a synchronous HTTP call).
+    peer_endpoints_cache: Option<Vec<meshlet_domain::PeerEndpoints>>,
+    /// Most recent heartbeat delivery outcome (tray control-channel input).
+    last_heartbeat_ok: Option<bool>,
     pending_receipts: std::collections::VecDeque<PendingReceipt>,
     /// Tray state persistence (`{state_dir}/tray/`); a no-op under headless,
     /// see [`crate::tray`] and the TODO "runtime system tray icon".
@@ -375,7 +391,7 @@ impl Agent {
     }
 
     pub(crate) fn local_ipc_backend(&self) -> SystemBackend {
-        self.backend.clone()
+        self.writer.reader().clone()
     }
 
     /// Inject a backend (for netns integration tests; production goes through
@@ -459,6 +475,9 @@ impl Agent {
                 }
             })
             .collect();
+        // Single data-plane writer: every kernel mutation below (egress
+        // re-weight included) shares this writer's gate.
+        let writer = writer::DataPlaneWriter::new(backend);
         // Plan A: LAN neighbour discovery (opt-in). Derive our WireGuard public
         // key from the private key and announce our LAN addresses + wg listen
         // port. All of it is best-effort: no key / no addresses / bind failure
@@ -468,7 +487,8 @@ impl Agent {
             let pubkey = private_key
                 .as_deref()
                 .and_then(|k| meshlet_network::keys::public_from_private(k).ok());
-            let addrs = backend
+            let addrs = writer
+                .reader()
                 .lan_addresses_sync()
                 .unwrap_or_default()
                 .into_iter()
@@ -520,11 +540,15 @@ impl Agent {
             None
         } else {
             #[cfg(target_os = "linux")]
-            let kernel = Box::new(crate::egress::LinuxEgressKernel(backend.clone()))
-                as Box<dyn crate::egress::EgressKernel>;
+            let kernel = Box::new(writer::GatedEgressKernel::new(
+                crate::egress::LinuxEgressKernel(writer.reader().clone()),
+                writer.gate(),
+            )) as Box<dyn crate::egress::EgressKernel>;
             #[cfg(target_os = "windows")]
-            let kernel = Box::new(crate::egress::WindowsEgressKernel(backend.clone()))
-                as Box<dyn crate::egress::EgressKernel>;
+            let kernel = Box::new(writer::GatedEgressKernel::new(
+                crate::egress::WindowsEgressKernel(writer.reader().clone()),
+                writer.gate(),
+            )) as Box<dyn crate::egress::EgressKernel>;
             match crate::egress::EgressManager::new(
                 config.dataplane.egress.active_backup.clone(),
                 kernel,
@@ -558,7 +582,10 @@ impl Agent {
             last_update_check: None,
             update_exit: Arc::new(AtomicBool::new(false)),
             hosting: infer_hosting(),
-            hub_compat: server::HubCompat::default(),
+            hub_compat: Arc::new(server::HubCompat::default()),
+            cp: ControlPlane::start().expect("start the control-plane runtime"),
+            peer_endpoints_cache: None,
+            last_heartbeat_ok: None,
             pending_receipts: std::collections::VecDeque::new(),
             tray: TraySink::new(&config.state_dir),
             desktop: std::cell::RefCell::new(DesktopClient::default()),
@@ -567,7 +594,7 @@ impl Agent {
             device_name: config.device_name.clone(),
             dataplane: config.dataplane,
             private_key,
-            backend,
+            writer,
             publish: PublishRuntime::new(),
             direct_ledger: direct_ledger_path(&config.state_dir),
             direct: DirectManager::load(&direct_ledger_path(&config.state_dir))
@@ -652,8 +679,75 @@ impl Agent {
     /// Service-mode entry: same loop, but exits promptly when the SCM handler
     /// sets `shutdown`, so the single-instance lock and IPC endpoint are
     /// released and the service can report SERVICE_STOPPED honestly.
+    ///
+    /// A lightweight bridge watches the SCM flag and cancels the control
+    /// plane's [`tokio_util::sync::CancellationToken`] immediately, so even a
+    /// reconcile thread currently awaiting an in-flight HTTP request aborts
+    /// at once instead of waiting out a 15s/300s socket timeout.
     pub fn run_until(mut self, shutdown: Arc<AtomicBool>) {
+        let cancel = self.cp.cancellation_token();
+        let stop_flag = Arc::clone(&shutdown);
+        let watcher = std::thread::Builder::new()
+            .name("meshlet-scm-cancel".into())
+            .spawn(move || {
+                while !cancel.is_cancelled() {
+                    if stop_flag.load(Ordering::SeqCst) {
+                        tracing::info!(
+                            "SCM stop observed: cancelling in-flight control-plane requests"
+                        );
+                        cancel.cancel();
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            });
         self.run_loop(Some(shutdown));
+        self.cp.cancel();
+        if let Ok(handle) = watcher {
+            let _ = handle.join();
+        }
+    }
+
+    /// Apply completions delivered by the control plane since the last check.
+    /// Never blocks: failed deliveries are requeued locally (bounded), staged
+    /// updates hand off to the detached updater, and heartbeat outcomes feed
+    /// SLO + tray state.
+    pub(crate) fn drain_cp_events(&mut self) {
+        for event in self.cp.drain_events() {
+            match event {
+                CpEvent::HeartbeatDone { ok } => {
+                    self.last_heartbeat_ok = Some(ok);
+                    self.slo.note_heartbeat(ok);
+                    if !ok {
+                        self.run_offline_netcheck("heartbeat-not-delivered");
+                    }
+                }
+                CpEvent::ReceiptsDone(failed) => self.requeue_receipts(failed),
+                CpEvent::PublishHealthDone(failed) => self.requeue_publish_health(failed),
+                CpEvent::PeerEndpointsFetched(Ok(wanted)) => {
+                    self.peer_endpoints_cache = Some(wanted);
+                }
+                CpEvent::PeerEndpointsFetched(Err(error)) => {
+                    tracing::debug!(%error, "peer endpoints prefetch failed");
+                }
+                CpEvent::UpdateStaged(result) => self.finish_staged_update(&result),
+                CpEvent::UpdateFailed(error) => {
+                    if !error.is_empty() {
+                        tracing::debug!(%error, "background update check did not stage");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Package a locally collected heartbeat for background delivery.
+    fn heartbeat_job(&self, plan: Option<&DevicePlan>) -> HeartbeatJob {
+        HeartbeatJob {
+            prepared: self.prepare_heartbeat(plan),
+            server_url: self.server_url.clone(),
+            token: self.token.clone(),
+            compat: Arc::clone(&self.hub_compat),
+        }
     }
 
     fn run_loop(&mut self, shutdown: Option<Arc<AtomicBool>>) {
@@ -678,6 +772,9 @@ impl Agent {
             // the snapshot instead of disappearing with the round that failed.
             // Pure file write: never touches the data plane.
             self.publish_slo();
+            // Apply control-plane completions (including a staged update)
+            // before deciding whether to wait or exit for replacement.
+            self.drain_cp_events();
             // A staged update requests a graceful exit so the updater can swap
             // the binary. `maybe_self_update` runs inside `tick()`, so checking
             // here (before the wait) needs no changes to the wait helpers.
@@ -855,8 +952,15 @@ impl Agent {
     }
 
     pub fn tick(&mut self) -> Result<(), String> {
+        // Apply background control-plane completions first, then hand any
+        // queued receipts to the control plane without blocking this round.
+        self.drain_cp_events();
         self.flush_pending_receipts();
-        let plan = match server::fetch_plan_classified(&self.server_url, &self.token) {
+        // The plan fetch is the one gating control-plane call (401/403/410
+        // revocation and offline last-good replay depend on its verdict before
+        // any kernel write); it runs on the cancellable control plane so an
+        // SCM STOP aborts the wait immediately.
+        let plan = match self.cp.fetch_plan(&self.server_url, &self.token) {
             Ok(plan) => {
                 self.slo.note_plan_fetch(true);
                 // The control plane answered: the fresh-start gate closes —
@@ -885,7 +989,8 @@ impl Agent {
                 // NET-STAB-03: an ambiguous 404 is no verdict — the ledger
                 // records it as the open offline window it is.
                 self.note_control_plane_contact(&e);
-                self.slo.note_heartbeat(self.report_heartbeat(None));
+                let heartbeat = self.heartbeat_job(None);
+                self.cp.submit_heartbeat(heartbeat);
                 // Pending approval means no desired plan: tear down the publish
                 // listeners left over from the previous round; leave no local
                 // listener standing.
@@ -939,7 +1044,7 @@ impl Agent {
         // practice → recursive encapsulation amplification of 185:1). Failure
         // only logs and does not interrupt the data plane: isolation is
         // hardening, not a tunnel precondition (the doctor surface reports FAIL).
-        if let Err(error) = self.backend.ensure_overlay_isolation() {
+        if let Err(error) = self.writer.transaction(|b| b.ensure_overlay_isolation()) {
             tracing::warn!(%error, "foreign-overlay isolation not enforced");
         }
         let result = self.reconcile(&plan);
@@ -951,10 +1056,11 @@ impl Agent {
             Err(_) => self.slo.note_apply(false),
             _ => {}
         }
-        let error = result.as_ref().err().map(String::as_str);
-        if let Err(error) = server::report_apply(&self.server_url, &self.token, &plan, error) {
-            self.enqueue_receipt(plan.clone(), Some(error));
-        }
+        // Queue the apply receipt and hand the queue to the control plane:
+        // a slow or dead hub never stalls the rest of the data-plane round.
+        let error = result.as_ref().err().cloned();
+        self.enqueue_receipt(plan.clone(), error);
+        self.flush_pending_receipts();
         // Publish reconcile and kernel reconcile are independent (local
         // listeners do not depend on the tunnel): align the publish state first
         // even if the kernel replay failed; a publish failure only logs and
@@ -963,14 +1069,10 @@ impl Agent {
         self.report_publish_health();
         self.apply_ssh_sync(&plan);
         let decision = result?;
-        let control_ok = self.report_heartbeat(Some(&plan));
-        self.slo.note_heartbeat(control_ok);
-        // NET-DIAG-4: the plan came through but the heartbeat did not land —
-        // the link degraded between the two calls (or the hub died mid-round).
-        // Auto-recheck the network layers and record the verdict locally.
-        if !control_ok {
-            self.run_offline_netcheck("heartbeat-not-delivered");
-        }
+        // Submit the heartbeat (carrying this machine's direct candidates)
+        // asynchronously; completion updates SLO/tray via `drain_cp_events`.
+        let heartbeat = self.heartbeat_job(Some(&plan));
+        self.cp.submit_heartbeat(heartbeat);
         // §12: probe direct only after the heartbeat (which carries this
         // machine's direct candidates) — the server sees our endpoints first, so
         // by the next round's candidate pull the data is already in place; a
@@ -994,6 +1096,7 @@ impl Agent {
         // rationale in [`crate::tray`]). The virtual IP uses the same chain as
         // the `info` command: it takes the planned tunnel address
         // (`plan.tunnel.address`).
+        let control_ok = self.last_heartbeat_ok.unwrap_or(true);
         self.publish_tray(
             TrayState::derive(decision.reason, control_ok, self.last_handshake().is_some()),
             Some(plan.tunnel.address),

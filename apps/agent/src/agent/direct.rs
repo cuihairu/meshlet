@@ -21,7 +21,6 @@ use crate::agent::verdict::dial_verdict;
 use crate::agent::views::direct_peer_views;
 use crate::direct::{keepalive_secs, merge_handshake_ages, DirectUpdate, PeerDecisionRecord};
 use crate::direct_rtt::{RttCandidate, RttProbe};
-use crate::server;
 
 impl super::Agent {
     /// §12 P2P direct-connect probe loop (30s throttle): fetch candidates →
@@ -78,20 +77,31 @@ impl super::Agent {
             return;
         }
         self.last_direct_probe = Some(Instant::now());
-        let mut wanted = match server::fetch_peer_endpoints(&self.server_url, &self.token) {
-            Ok(wanted) => wanted,
-            Err(e) => {
-                tracing::warn!(error = %e, "direct probe: peer endpoints unavailable");
-                if let Some(req) = request {
-                    self.finish_dial(
-                        &req,
-                        false,
-                        "hub_relay",
-                        &format!("peer endpoints unavailable: {e}"),
-                    );
+        // Prefer the background prefetch (zero HTTP wait on the reconcile
+        // thread); a cold cache or an explicit `peer dial` intent fetches
+        // through the cancellable control plane.
+        let prefetched = if request.is_none() {
+            self.peer_endpoints_cache.take()
+        } else {
+            None
+        };
+        let mut wanted = match prefetched {
+            Some(wanted) => wanted,
+            None => match self.cp.fetch_peer_endpoints(&self.server_url, &self.token) {
+                Ok(wanted) => wanted,
+                Err(e) => {
+                    tracing::warn!(error = %e, "direct probe: peer endpoints unavailable");
+                    if let Some(req) = request {
+                        self.finish_dial(
+                            &req,
+                            false,
+                            "hub_relay",
+                            &format!("peer endpoints unavailable: {e}"),
+                        );
+                    }
+                    return;
                 }
-                return;
-            }
+            },
         };
         // Plan A: LAN neighbour discovery only *enriches* peers the hub already
         // authorized (matched by WireGuard public key). Unknown beacons are
@@ -118,7 +128,7 @@ impl super::Agent {
             }
             return;
         };
-        let my_lan_subnets = match self.backend.lan_subnets_sync() {
+        let my_lan_subnets = match self.writer.reader().lan_subnets_sync() {
             Ok(subnets) => subnets,
             Err(e) => {
                 tracing::warn!(error = %e, "direct probe: lan subnets unavailable");
@@ -159,7 +169,7 @@ impl super::Agent {
         }
         // SEL-001: candidate set refresh (reused by the probe thread; no extra server request — zero control-plane load).
         self.probe.update_candidates(&effective);
-        let handshake_ages = match self.backend.handshake_ages_sync() {
+        let handshake_ages = match self.writer.reader().handshake_ages_sync() {
             Ok(ages) => ages,
             Err(e) => {
                 tracing::warn!(error = %e, "direct probe: handshake ages unavailable");
@@ -170,7 +180,7 @@ impl super::Agent {
         // fallback of the promotion gate): `wg dump` and latest-handshakes are two projections of the
         // same kernel reading — when latest-handshakes is unreadable during a Windows tunnel flap, the
         // dump's handshake time is still a legitimate promotion-gate input (without it pending never gets handshake evidence and is stuck "dialing" forever).
-        let net = match self.backend.diagnostics_sync() {
+        let net = match self.writer.reader().diagnostics_sync() {
             Ok(net) => Some(net),
             Err(e) => {
                 tracing::warn!(error = %e, "direct probe: diagnostics unavailable");
@@ -393,6 +403,14 @@ impl super::Agent {
         if let Some(req) = request {
             self.finish_dial_for_request(&req);
         }
+        // Prefetch the next round's candidate set on the control plane while
+        // the agent sleeps: the heartbeat carrying our own endpoints has
+        // already been submitted above, and the next tick consumes this cache
+        // without a synchronous HTTP call.
+        if self.peer_endpoints_cache.is_none() && !self.cp.peers_busy() {
+            self.cp
+                .prefetch_peer_endpoints(&self.server_url, &self.token);
+        }
     }
 
     /// Resolve the dial outcome from the intent: the state machine finished this round; the target peer's current state is the verdict basis.
@@ -544,8 +562,8 @@ impl super::Agent {
             // also passes grace) is decided uniformly inside the gate; a `wg set` failure is logged only (the one-shot is consumed; the next cycle re-judges by the normal gate).
             if let Some(old) = self.probe.switch_rollback(&status.public_key, current) {
                 if let Err(e) = self
-                    .backend
-                    .set_direct_endpoint_sync(&status.public_key, old.socket())
+                    .writer
+                    .transaction(|b| b.set_direct_endpoint_sync(&status.public_key, old.socket()))
                 {
                     tracing::warn!(
                         public_key = %status.public_key,
@@ -584,10 +602,9 @@ impl super::Agent {
             else {
                 continue;
             };
-            if let Err(e) = self
-                .backend
-                .set_direct_endpoint_sync(&status.public_key, decision.to.socket())
-            {
+            if let Err(e) = self.writer.transaction(|b| {
+                b.set_direct_endpoint_sync(&status.public_key, decision.to.socket())
+            }) {
                 tracing::warn!(
                     public_key = %status.public_key,
                     error = %e,
@@ -881,7 +898,7 @@ impl super::Agent {
                 // incident: DirectPending with a /32 blackholed return traffic).
                 let effective: &[meshlet_domain::Ipv4Cidr] =
                     if *verified { allowed_ips } else { &[] };
-                if let Err(e) = self.backend.set_direct_peer_sync(
+                if let Err(e) = self.writer.apply_direct_peer(
                     public_key,
                     effective,
                     *endpoint,
@@ -905,7 +922,7 @@ impl super::Agent {
                 }
             }
             DirectUpdate::Demote { public_key } => {
-                if let Err(e) = self.backend.remove_peer_sync(public_key) {
+                if let Err(e) = self.writer.remove_direct_peer(public_key) {
                     tracing::warn!(
                         public_key = %public_key,
                         error = %e,

@@ -4,13 +4,23 @@
 //! writes a handoff marker, launches the short-lived updater (meshlet-cli) and
 //! asks the reconcile loop to exit. The updater then stops the host, swaps the
 //! binary and starts the new version.
+//!
+//! Architecture review 2026-12-15 §7.2: the manifest/index fetch and the
+//! (potentially 300s) binary download + verification + staging run on the
+//! cancellable control-plane worker ([`run_background_update`]); the reconcile
+//! loop only launches the detached updater once [`CpEvent::UpdateStaged`]
+//! arrives ([`Agent::finish_staged_update`]).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use tokio_util::sync::CancellationToken;
+
+use crate::control_plane::UpdateJob;
 use crate::self_update;
 use meshlet_updater::{
-    decide_update, read_check_state, write_check_state, UpdateCheckState, UpdateDecision,
+    decide_update, read_check_state, write_check_state, ReleaseChannel, UpdateCheckState,
+    UpdateDecision,
 };
 
 /// Derive the updater CLI path from the running agent executable: the CLI ships
@@ -26,8 +36,10 @@ pub(crate) fn updater_exe_for(current_exe: &Path) -> PathBuf {
 }
 
 impl super::Agent {
+    /// Cadence gate on the reconcile thread; the actual check/download/stage
+    /// runs on the cancellable control plane and never blocks `tick()`.
     pub(super) fn maybe_self_update(&mut self) {
-        if !self.upgrade.enabled {
+        if !self.upgrade.enabled || self.update_exit.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
         let due = self
@@ -38,57 +50,17 @@ impl super::Agent {
             return;
         }
         self.last_update_check = Some(Instant::now());
-        let current = meshlet_domain::build_version();
-        // A configured release index is the channel-aware face: the channel is
-        // recorded in agent.toml and only releases of that channel are compared.
-        // Without one, keep the legacy single-manifest behaviour so existing
-        // installs are unaffected.
-        let plan = if let Some(index_url) = self.upgrade.index_url.clone() {
-            match self.check_release_index(&index_url, current) {
-                Some(plan) => plan,
-                None => return,
-            }
-        } else {
-            let Ok(manifest) = self_update::fetch_manifest(&self.server_url) else {
-                return;
-            };
-            match self_update::plan_update(current, self.upgrade.channel, manifest) {
-                Ok(self_update::UpdateCheck::Available(plan)) => plan,
-                _ => return,
-            }
-        };
-        // P0: resolve the trusted release key (config validated at startup;
-        // a bad embedded key fails closed rather than skipping verification).
-        let trusted_key = match self.upgrade.trusted_public_key() {
-            Ok(key) => key,
-            Err(error) => {
-                tracing::warn!(error = %error, "invalid release public key; update refused");
-                return;
-            }
-        };
-        let staged = self_update::stage_and_handoff(
-            &plan,
-            &self.state_dir,
-            self.hosting,
-            trusted_key.as_ref(),
-            self.upgrade.require_signature,
-        );
-        let result = match staged {
-            Ok(result) => result,
-            Err(error) => {
-                tracing::warn!(error = %error, "update staging failed; agent keeps running");
-                if self.upgrade.index_url.is_some() {
-                    let mut state = read_check_state(Path::new(&self.state_dir))
-                        .unwrap_or_else(|| UpdateCheckState::new(self.upgrade.channel));
-                    state.record_failure(&error, unix_secs());
-                    let _ = write_check_state(Path::new(&self.state_dir), &state);
-                }
-                return;
-            }
-        };
+        self.cp.submit_update_check(UpdateJob {
+            server_url: self.server_url.clone(),
+            state_dir: self.state_dir.clone(),
+            upgrade: self.upgrade.clone(),
+            hosting: self.hosting,
+        });
+    }
 
-        // Launch the independent updater. It must survive this process exiting,
-        // so use platform flags that detach it from the parent console/group.
+    /// Handle a staged + verified update delivered by the control plane:
+    /// launch the detached updater and ask the reconcile loop to exit.
+    pub(super) fn finish_staged_update(&mut self, result: &self_update::InstallResult) {
         let cli = match std::env::current_exe() {
             Ok(exe) => updater_exe_for(&exe),
             Err(error) => {
@@ -126,48 +98,110 @@ impl super::Agent {
         self.update_exit
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
+}
 
-    /// Check the channel-tagged release index and persist the outcome for the
-    /// `meshlet update` status face. Any fetch/parse failure is recorded but
-    /// never turns into an update: the running binary keeps serving traffic.
-    fn check_release_index(
-        &self,
-        index_url: &str,
-        current_version: &str,
-    ) -> Option<self_update::UpdatePlan> {
-        let state_dir = Path::new(&self.state_dir);
-        let mut state = read_check_state(state_dir)
-            .unwrap_or_else(|| UpdateCheckState::new(self.upgrade.channel));
-        state.channel = self.upgrade.channel;
-        let decision = match self_update::fetch_release_index(index_url) {
-            Ok(index) => decide_update(current_version, self.upgrade.channel, &index),
-            Err(error) => {
-                state.record_failure(&error, unix_secs());
-                let _ = write_check_state(state_dir, &state);
-                return None;
-            }
+/// Background control-plane job: check the configured release source, enforce
+/// the Ed25519 signature policy, download with cooperative cancellation and
+/// stage the verified payload + handoff marker. Never touches the running exe
+/// and never launches the updater (that stays on the agent thread).
+pub(crate) fn run_background_update(
+    job: &UpdateJob,
+    cancel: &CancellationToken,
+) -> Result<Option<self_update::InstallResult>, String> {
+    if cancel.is_cancelled() {
+        return Ok(None);
+    }
+    let current = meshlet_domain::build_version();
+    // A configured release index is the channel-aware face: the channel is
+    // recorded in agent.toml and only releases of that channel are compared.
+    // Without one, keep the legacy single-manifest behaviour so existing
+    // installs are unaffected.
+    let plan = if let Some(index_url) = job.upgrade.index_url.clone() {
+        match check_release_index(&job.state_dir, job.upgrade.channel, &index_url, current) {
+            Some(plan) => plan,
+            None => return Ok(None),
+        }
+    } else {
+        let Ok(manifest) = self_update::fetch_manifest(&job.server_url) else {
+            return Ok(None);
         };
-        state.record_decision(&decision, unix_secs());
-        let _ = write_check_state(state_dir, &state);
-        match decision {
-            UpdateDecision::Available {
-                version,
+        match self_update::plan_update(current, job.upgrade.channel, manifest) {
+            Ok(self_update::UpdateCheck::Available(plan)) => plan,
+            _ => return Ok(None),
+        }
+    };
+    if cancel.is_cancelled() {
+        return Ok(None);
+    }
+    // P0: resolve the trusted release key (config validated at startup;
+    // a bad embedded key fails closed rather than skipping verification).
+    let trusted_key = job.upgrade.trusted_public_key().map_err(|error| {
+        tracing::warn!(error = %error, "invalid release public key; update refused");
+        error.to_string()
+    })?;
+    let staged = self_update::stage_and_handoff_cancellable(
+        &plan,
+        &job.state_dir,
+        job.hosting,
+        trusted_key.as_ref(),
+        job.upgrade.require_signature,
+        Some(cancel),
+    );
+    match staged {
+        Ok(result) => Ok(Some(result)),
+        Err(error) => {
+            tracing::warn!(error = %error, "update staging failed; agent keeps running");
+            if job.upgrade.index_url.is_some() {
+                let mut state = read_check_state(Path::new(&job.state_dir))
+                    .unwrap_or_else(|| UpdateCheckState::new(job.upgrade.channel));
+                state.record_failure(&error, unix_secs());
+                let _ = write_check_state(Path::new(&job.state_dir), &state);
+            }
+            Err(error)
+        }
+    }
+}
+
+/// Check the channel-tagged release index and persist the outcome for the
+/// `meshlet update` status face. Any fetch/parse failure is recorded but
+/// never turns into an update: the running binary keeps serving traffic.
+fn check_release_index(
+    state_dir_str: &str,
+    channel: ReleaseChannel,
+    index_url: &str,
+    current_version: &str,
+) -> Option<self_update::UpdatePlan> {
+    let state_dir = Path::new(state_dir_str);
+    let mut state = read_check_state(state_dir).unwrap_or_else(|| UpdateCheckState::new(channel));
+    state.channel = channel;
+    let decision = match self_update::fetch_release_index(index_url) {
+        Ok(index) => decide_update(current_version, channel, &index),
+        Err(error) => {
+            state.record_failure(&error, unix_secs());
+            let _ = write_check_state(state_dir, &state);
+            return None;
+        }
+    };
+    state.record_decision(&decision, unix_secs());
+    let _ = write_check_state(state_dir, &state);
+    match decision {
+        UpdateDecision::Available {
+            version,
+            url,
+            sha256,
+            signature,
+        } => {
+            let current = meshlet_domain::parse_build_version(current_version)?.version;
+            Some(self_update::UpdatePlan {
+                current_version: current,
+                target_version: version,
                 url,
                 sha256,
+                channel,
                 signature,
-            } => {
-                let current = meshlet_domain::parse_build_version(current_version)?.version;
-                Some(self_update::UpdatePlan {
-                    current_version: current,
-                    target_version: version,
-                    url,
-                    sha256,
-                    channel: self.upgrade.channel,
-                    signature,
-                })
-            }
-            _ => None,
+            })
         }
+        _ => None,
     }
 }
 

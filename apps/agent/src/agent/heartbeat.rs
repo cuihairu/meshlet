@@ -59,19 +59,94 @@ const NETCHECK_BACKLOG_CAP: usize = 100;
 /// keeps the probing from becoming its own load on a marginal link.
 const OFFLINE_NETCHECK_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
-impl super::Agent {
-    /// Report the heartbeat and return whether it was delivered (a failure only logs; it must not make the dataplane loop back off).
-    pub(super) fn report_heartbeat(&self, plan: Option<&DevicePlan>) -> bool {
-        match self.heartbeat(plan) {
-            Ok(()) => true,
-            Err(e) => {
-                // A report failure does not affect the dataplane: the plan has already been reconciled to expectation.
-                tracing::warn!(error = %e, "heartbeat not delivered");
-                false
-            }
+/// Locally collected heartbeat payload + the journal/state context needed to
+/// acknowledge delivered netcheck rows and publish the version snapshot.
+/// Fully owned and `Send`, so the cancellable control plane can deliver it
+/// off the reconcile thread.
+pub(crate) struct PreparedHeartbeat {
+    last_handshake_at: Option<String>,
+    evidence: DataplaneEvidence,
+    direct: Option<DirectEndpointReport>,
+    direct_links: Vec<DirectLinkStatus>,
+    diagnostics: Option<meshlet_network::NetworkDiagnostics>,
+    hostname: Option<String>,
+    batch: Option<(Vec<i64>, Vec<meshlet_network::NetCheckReport>)>,
+    journal: Option<meshlet_netjournal::NetJournal>,
+    state_dir: String,
+    device_name: Option<String>,
+}
+
+impl PreparedHeartbeat {
+    #[cfg(test)]
+    pub(crate) fn for_test(hostname: &str) -> Self {
+        Self {
+            last_handshake_at: None,
+            evidence: DataplaneEvidence {
+                tunnel_mtu: None,
+                nat_rules_present: None,
+                nat_snat_rules_present: None,
+                mtu_probe_payload: None,
+            },
+            direct: None,
+            direct_links: Vec::new(),
+            diagnostics: None,
+            hostname: Some(hostname.to_string()),
+            batch: None,
+            journal: None,
+            state_dir: std::env::temp_dir().to_string_lossy().into_owned(),
+            device_name: None,
         }
     }
 
+    /// Deliver the heartbeat over HTTP and apply the receipt (netcheck acks +
+    /// version snapshot). Runs on the control-plane worker.
+    pub(crate) fn send(
+        self,
+        server_url: &str,
+        token: &str,
+        compat: &server::HubCompat,
+    ) -> Result<(), String> {
+        let receipt = server::heartbeat(
+            server_url,
+            token,
+            self.last_handshake_at,
+            Some(self.evidence),
+            self.direct,
+            self.direct_links,
+            self.diagnostics,
+            self.hostname,
+            self.batch.as_ref().map(|(_, reports)| reports.as_slice()),
+            compat,
+        )
+        .map_err(|e| format!("heartbeat failed: {e}"))?;
+        if let (Some(journal), Some((local_ids, reports)), Some(ack)) =
+            (&self.journal, self.batch, receipt.netcheck_ack.as_ref())
+        {
+            let ack: std::collections::HashSet<_> = ack.iter().map(String::as_str).collect();
+            let confirmed = local_ids
+                .into_iter()
+                .zip(reports.iter())
+                .filter_map(|(id, report)| ack.contains(report.id.as_str()).then_some(id));
+            if let Err(error) = journal.mark_reported(confirmed) {
+                tracing::debug!(%error, "netcheck ledger mark-reported failed");
+            }
+        }
+        // The receipt carries the hub's and every node's build version: publish
+        // them for the local tray. A write failure only logs - versions are a
+        // display concern and must not fail the heartbeat.
+        let snapshot = super::versions::build_snapshot(
+            self.device_name.as_deref().unwrap_or_default(),
+            chrono::Utc::now().to_rfc3339(),
+            &receipt,
+        );
+        if let Err(error) = super::versions::write_snapshot(Path::new(&self.state_dir), &snapshot) {
+            tracing::debug!(%error, "versions snapshot not published");
+        }
+        Ok(())
+    }
+}
+
+impl super::Agent {
     /// NET-DIAG-4: when the control plane breaks, answer "断在哪一层" by
     /// running the full netcheck pipeline (snapshot + three probe legs:
     /// physical-uplink gateway / public anycast / system DNS) and recording the
@@ -87,7 +162,7 @@ impl super::Agent {
         }
         self.last_offline_netcheck
             .set(Some(std::time::Instant::now()));
-        let diag = match self.backend.diagnostics_sync() {
+        let diag = match self.writer.reader().diagnostics_sync() {
             Ok(diag) => diag,
             Err(error) => {
                 tracing::debug!(%error, trigger, "offline auto-netcheck: no diagnostics snapshot");
@@ -120,7 +195,17 @@ impl super::Agent {
 
     /// Heartbeat report (§12.4/§14.1): carries the last handshake time read locally + dataplane measured
     /// evidence (§7.5: kernel readings + a planned-MTU large-packet probe) + the P2P direct candidate endpoints (§12).
+    /// Synchronous entry point (used by diagnostics/tests); `tick()` prepares
+    /// the same payload and delivers it on the cancellable control plane.
     pub fn heartbeat(&self, plan: Option<&DevicePlan>) -> Result<(), String> {
+        self.prepare_heartbeat(plan)
+            .send(&self.server_url, &self.token, &self.hub_compat)
+    }
+
+    /// Collect the heartbeat payload from local kernel/journal state (no HTTP).
+    /// The returned [`PreparedHeartbeat`] is `Send` and owns its journal
+    /// handle, so the control plane can deliver it without borrowing `Agent`.
+    pub(crate) fn prepare_heartbeat(&self, plan: Option<&DevicePlan>) -> PreparedHeartbeat {
         let evidence = self.collect_evidence(plan);
         let direct = self.direct_report();
         // §12.3: report each peer's direct link status (P2P/relay) with the heartbeat, for console display.
@@ -129,7 +214,7 @@ impl super::Agent {
         // R-DIAG: report the three local network diagnostics snapshots (routing table / interfaces / wg readings)
         // with the heartbeat. A collection failure is reported as `None` (server and console show "no snapshot",
         // so the missing evidence is visible), and never swallows the heartbeat itself.
-        let mut diagnostics = self.backend.diagnostics_sync().ok();
+        let mut diagnostics = self.writer.reader().diagnostics_sync().ok();
         let journal = meshlet_netjournal::NetJournal::open_in(&self.state_dir)
             .map_err(|error| tracing::debug!(%error, "netcheck journal unavailable"))
             .ok();
@@ -170,43 +255,18 @@ impl super::Agent {
             .map_err(|error| tracing::debug!(%error, "netcheck backlog unavailable"))
             .ok()
         });
-        let receipt = server::heartbeat(
-            &self.server_url,
-            &self.token,
-            self.last_handshake(),
-            Some(evidence),
+        PreparedHeartbeat {
+            last_handshake_at: self.last_handshake(),
+            evidence,
             direct,
             direct_links,
             diagnostics,
-            crate::ssh_sync::local_hostname(),
-            batch.as_ref().map(|(_, reports)| reports.as_slice()),
-            &self.hub_compat,
-        )
-        .map_err(|e| format!("heartbeat failed: {e}"))?;
-        if let (Some(journal), Some((local_ids, reports)), Some(ack)) =
-            (&journal, batch, receipt.netcheck_ack.as_ref())
-        {
-            let ack: std::collections::HashSet<_> = ack.iter().map(String::as_str).collect();
-            let confirmed = local_ids
-                .into_iter()
-                .zip(reports.iter())
-                .filter_map(|(id, report)| ack.contains(report.id.as_str()).then_some(id));
-            if let Err(error) = journal.mark_reported(confirmed) {
-                tracing::debug!(%error, "netcheck ledger mark-reported failed");
-            }
+            hostname: crate::ssh_sync::local_hostname(),
+            batch,
+            journal,
+            state_dir: self.state_dir.clone(),
+            device_name: self.device_name.clone(),
         }
-        // The receipt carries the hub's and every node's build version: publish
-        // them for the local tray. A write failure only logs - versions are a
-        // display concern and must not fail the heartbeat.
-        let snapshot = super::versions::build_snapshot(
-            self.device_name.as_deref().unwrap_or_default(),
-            chrono::Utc::now().to_rfc3339(),
-            &receipt,
-        );
-        if let Err(error) = super::versions::write_snapshot(Path::new(&self.state_dir), &snapshot) {
-            tracing::debug!(%error, "versions snapshot not published");
-        }
-        Ok(())
     }
 
     /// §12 P2P: this machine's direct candidate endpoints (the WireGuard listen port + RFC1918 LAN addresses).
@@ -219,10 +279,11 @@ impl super::Agent {
         }
         let trusted = &self.dataplane.direct_connect.trusted_underlays;
         let underlay_addrs = self
-            .backend
+            .writer
+            .reader()
             .underlay_addresses_sync(trusted)
             .unwrap_or_default();
-        let lan_scan = self.backend.lan_addresses_sync();
+        let lan_scan = self.writer.reader().lan_addresses_sync();
         let lan_addrs = self.refresh_own_endpoints(&lan_scan);
         let nat_verdict = self.direct.nat_verdict().cloned();
         direct_report_from(
@@ -273,7 +334,7 @@ impl super::Agent {
     /// reported as `None` (so the missing evidence is visible), and default values are never guessed - a failed
     /// probe and a missing probe are indistinguishable to the server, and both are treated as "not proven".
     pub fn collect_evidence(&self, plan: Option<&DevicePlan>) -> DataplaneEvidence {
-        let snapshot = self.backend.inspect_sync().ok();
+        let snapshot = self.writer.reader().inspect_sync().ok();
         DataplaneEvidence {
             tunnel_mtu: snapshot.as_ref().and_then(|s| s.tunnel_mtu),
             // The evidence's shape is unchanged (a boolean), but it is derived from the rule fingerprint set: a controlled SNAT
@@ -288,9 +349,10 @@ impl super::Agent {
                 // The underlay MTU is read only once (lane/dataplane-speed): the default-route interface's
                 // MTU lets the probe payload adapt to jumbo/PPPoE underlays when the plan does not pin one;
                 // if it cannot be read, fall back to the default size without guessing.
-                let underlay = self.backend.underlay_path_mtu_sync();
+                let underlay = self.writer.reader().underlay_path_mtu_sync();
                 let (target, payload) = probe_decision(p, underlay)?;
-                self.backend
+                self.writer
+                    .reader()
                     .mtu_probe_sync(target, payload)
                     .then_some(payload)
             }),
@@ -305,7 +367,7 @@ impl super::Agent {
     /// time is derived from the newest handshake's age (`now - min(age)`),
     /// matching the old `wg show latest-handshakes` max-timestamp semantics.
     pub(super) fn last_handshake(&self) -> Option<String> {
-        let ages = self.backend.handshake_ages_sync().ok()?;
+        let ages = self.writer.reader().handshake_ages_sync().ok()?;
         // The newest handshake = the smallest age; `now - min(age)` is the
         // newest timestamp, matching `wg show latest-handshakes`' max output.
         let newest = ages.values().copied().min()?;
