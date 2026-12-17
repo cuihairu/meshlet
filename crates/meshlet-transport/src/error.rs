@@ -23,3 +23,13 @@ impl TransportError {
         Self::Tls(err.to_string())
     }
 }
+
+impl From<TransportError> for std::io::Error {
+    fn from(err: TransportError) -> Self {
+        match err {
+            TransportError::Io(e) => e,
+            TransportError::Cancelled => std::io::Error::new(std::io::ErrorKind::Interrupted, err),
+            other => std::io::Error::new(std::io::ErrorKind::InvalidData, other),
+        }
+    }
+}

@@ -367,46 +367,63 @@ fn build_relay_plan(
         .map(|r| r.revision)
         .unwrap_or(0);
 
-    let (transport_ingress, path_tickets, udp_probe_targets) = if include_agent_secrets {
-        let ingress = mesh
-            .relay_ingress_key(&auth.relay_id)
-            .map(|k| RelayTransportIngress {
-                hmac_key_hex: k.to_string(),
-            });
-        let mut tickets = BTreeMap::new();
-        let mut probes = BTreeMap::new();
-        let now_unix = chrono::Utc::now().timestamp();
-        let expires = now_unix.saturating_add(meshlet_transport::MAX_TICKET_TTL_SECS);
-        for peer in relays.iter().filter(|r| r.id != auth.relay_id) {
-            if let Some(udp) = peer.select_connector(Some(TransportProtocol::WgUdp)) {
-                probes.insert(
-                    peer.public_key.clone(),
-                    RelayUdpProbeTarget {
-                        relay_id: peer.id.clone(),
-                        endpoint: udp.authority(),
-                    },
-                );
+    let (transport_ingress, path_tickets, udp_probe_targets, peer_transports) =
+        if include_agent_secrets {
+            let ingress = mesh
+                .relay_ingress_key(&auth.relay_id)
+                .map(|k| RelayTransportIngress {
+                    hmac_key_hex: k.to_string(),
+                });
+            let mut tickets = BTreeMap::new();
+            let mut probes = BTreeMap::new();
+            let mut carriers = BTreeMap::new();
+            let now_unix = chrono::Utc::now().timestamp();
+            let expires = now_unix.saturating_add(meshlet_transport::MAX_TICKET_TTL_SECS);
+            for peer in relays.iter().filter(|r| r.id != auth.relay_id) {
+                if let Some(udp) = peer.select_connector(Some(TransportProtocol::WgUdp)) {
+                    probes.insert(
+                        peer.public_key.clone(),
+                        RelayUdpProbeTarget {
+                            relay_id: peer.id.clone(),
+                            endpoint: udp.authority(),
+                        },
+                    );
+                }
+                // Preference order matches `decide_transport_fallback`: WSS
+                // first (works behind HTTP-aware middleboxes), then raw TLS-443.
+                let mut tcp = Vec::new();
+                if peer
+                    .select_connector(Some(TransportProtocol::Wss))
+                    .is_some()
+                {
+                    tcp.push(TransportProtocol::Wss);
+                }
+                if peer
+                    .select_connector(Some(TransportProtocol::Tls443))
+                    .is_some()
+                {
+                    tcp.push(TransportProtocol::Tls443);
+                }
+                if tcp.is_empty() {
+                    continue;
+                }
+                let Some(key_hex) = mesh.relay_ingress_key(&peer.id) else {
+                    continue;
+                };
+                let key = meshlet_transport::decode_hmac_key(key_hex)
+                    .map_err(|e| AgentApiError::Internal(format!("relay ingress key: {e}")))?;
+                let ticket =
+                    meshlet_transport::mint_ticket(&key, &peer.id, &self_relay.public_key, expires)
+                        .map_err(|e| {
+                            AgentApiError::Internal(format!("mint relay path ticket: {e}"))
+                        })?;
+                tickets.insert(peer.public_key.clone(), ticket);
+                carriers.insert(peer.public_key.clone(), tcp);
             }
-            if peer
-                .select_connector(Some(TransportProtocol::Tls443))
-                .is_none()
-            {
-                continue;
-            }
-            let Some(key_hex) = mesh.relay_ingress_key(&peer.id) else {
-                continue;
-            };
-            let key = meshlet_transport::decode_hmac_key(key_hex)
-                .map_err(|e| AgentApiError::Internal(format!("relay ingress key: {e}")))?;
-            let ticket =
-                meshlet_transport::mint_ticket(&key, &peer.id, &self_relay.public_key, expires)
-                    .map_err(|e| AgentApiError::Internal(format!("mint relay path ticket: {e}")))?;
-            tickets.insert(peer.public_key.clone(), ticket);
-        }
-        (ingress, tickets, probes)
-    } else {
-        (None, BTreeMap::new(), BTreeMap::new())
-    };
+            (ingress, tickets, probes, carriers)
+        } else {
+            (None, BTreeMap::new(), BTreeMap::new(), BTreeMap::new())
+        };
 
     compute_relay_plan(
         self_relay,
@@ -425,6 +442,7 @@ fn build_relay_plan(
             transport_ingress,
             path_tickets,
             udp_probe_targets,
+            peer_transports,
         },
     )
     .map_err(|e| AgentApiError::Internal(format!("build relay plan: {e}")))

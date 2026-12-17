@@ -457,6 +457,15 @@ async fn tls443_path_tickets_transport_override_and_pre026_key_backfill() {
     )
     .await;
     assert_eq!(st, StatusCode::CREATED);
+    let (st, _) = call(
+        &h.app,
+        "POST",
+        &format!("{base}/relays/{r2}/connectors"),
+        Some(&h.owner_cookie),
+        Some(json!({"transport": "wss", "host": "203.0.113.12", "port": 443})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
 
     // Simulate a pre-026 row with an empty ingress key → boot load backfills it.
     sqlx::query("UPDATE relays SET ingress_hmac_key = '' WHERE id = ?")
@@ -506,6 +515,11 @@ async fn tls443_path_tickets_transport_override_and_pre026_key_backfill() {
     );
     assert_eq!(plan["relay_public_key"], json!(key(1)));
     assert_eq!(plan["udp_probe_targets"][key(2)]["relay_id"], json!(r2));
+    assert_eq!(
+        plan["peer_transports"][key(2)],
+        json!(["wss", "tls_443"]),
+        "r2 advertises both TCP fallback carriers in preference order"
+    );
     assert_ne!(r1_key_hex, r2_key_hex);
     let ticket = plan["path_tickets"][key(2)].as_str().unwrap();
     let live_r2_key_hex = h
@@ -579,6 +593,40 @@ async fn tls443_path_tickets_transport_override_and_pre026_key_backfill() {
             "plan_hash": tls_hash,
             "error": null,
             "transport": "tls_443",
+            "peer_handshakes": {}
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    // ?transport=wss selects the RFC 6455 carrier, changes the plan hash, and
+    // validates receipts under the wss override.
+    let (st, wss_plan) = call(
+        &h.app,
+        "GET",
+        "/api/v1/agent/relay/desired?transport=wss",
+        Some(&raw),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{wss_plan}");
+    assert_eq!(wss_plan["backbone_peers"][0]["transport"], json!("wss"));
+    let wss_hash = wss_plan["desired_config_hash"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(wss_hash, udp_hash);
+    assert_ne!(wss_hash, tls_hash);
+    let (st, _) = call(
+        &h.app,
+        "POST",
+        "/api/v1/agent/relay/applied",
+        Some(&raw),
+        Some(json!({
+            "revision": wss_plan["revision"].as_u64().unwrap(),
+            "plan_hash": wss_hash,
+            "error": null,
+            "transport": "wss",
             "peer_handshakes": {}
         })),
     )

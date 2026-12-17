@@ -20,6 +20,7 @@ struct RawRelayTransportConfig {
     tls_key_file: Option<String>,
     server_name: Option<String>,
     pinned_cert_file: Option<String>,
+    ws_path: Option<String>,
 }
 
 /// ADR-018 §6.2 TLS-443 carrier settings (`[transport]` on `meshlet-relay-agent`).
@@ -37,6 +38,8 @@ pub struct RelayTransportConfig {
     pub tls_key_file: Option<String>,
     pub server_name: Option<String>,
     pub pinned_cert_file: Option<String>,
+    /// RFC 6455 upgrade path when a peer selects `wss` (default `/meshlet-transport`).
+    pub ws_path: String,
 }
 
 impl Default for RelayTransportConfig {
@@ -48,6 +51,7 @@ impl Default for RelayTransportConfig {
             tls_key_file: None,
             server_name: None,
             pinned_cert_file: None,
+            ws_path: "/meshlet-transport".into(),
         }
     }
 }
@@ -209,7 +213,28 @@ fn validate_transport(raw: RawRelayTransportConfig) -> Result<RelayTransportConf
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty()),
         pinned_cert_file,
+        ws_path: validate_ws_path(
+            raw.ws_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("/meshlet-transport"),
+        )?,
     })
+}
+
+fn validate_ws_path(raw: &str) -> Result<String, ConfigError> {
+    let path = if raw.starts_with('/') {
+        raw.to_string()
+    } else {
+        format!("/{raw}")
+    };
+    if path.len() > 256 || path.chars().any(|c| c.is_control() || c == ' ') {
+        return Err(ConfigError::InvalidDataPlane(format!(
+            "transport.ws_path {raw:?} must be a valid HTTP path (<= 256 chars, no whitespace/control chars)"
+        )));
+    }
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -262,6 +287,22 @@ mod tests {
             ok.transport.pinned_cert_file.as_deref(),
             Some("/etc/meshlet/peer.crt")
         );
+        assert_eq!(ok.transport.ws_path, "/meshlet-transport");
+        assert!(
+            RelayAgentConfig::from_toml(
+                "server_url = \"https://cp.example.com\"\nrelay_token = \"mlr_x\"\n\
+             [transport]\nws_path = \"/custom/ws\"\n"
+            )
+            .unwrap()
+            .transport
+            .ws_path
+                == "/custom/ws"
+        );
+        assert!(RelayAgentConfig::from_toml(
+            "server_url = \"https://cp.example.com\"\nrelay_token = \"mlr_x\"\n\
+             [transport]\nws_path = \"/bad path\"\n"
+        )
+        .is_err());
 
         // Mismatched cert/key pair or bad listen address fails closed.
         assert!(RelayAgentConfig::from_toml(

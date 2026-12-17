@@ -4513,6 +4513,19 @@
             },
             "type": "object"
           },
+          "peer_transports": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/TransportProtocol"
+              },
+              "type": "array"
+            },
+            "description": "Target backbone relay WireGuard public key → TCP fallback carriers the\npeer actually advertises (`wss` preferred over `tls_443`; excluded from\n`desired_config_hash` so carrier capability refreshes never rebuild WG).",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
           "relay_id": {
             "type": "string"
           },

@@ -377,6 +377,11 @@ pub struct RelayPlan {
     /// probe target (excluded from `desired_config_hash`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub udp_probe_targets: BTreeMap<String, RelayUdpProbeTarget>,
+    /// Target backbone relay WireGuard public key → TCP fallback carriers the
+    /// peer actually advertises (`wss` preferred over `tls_443`; excluded from
+    /// `desired_config_hash` so carrier capability refreshes never rebuild WG).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub peer_transports: BTreeMap<String, Vec<TransportProtocol>>,
     pub desired_config_hash: String,
 }
 
@@ -415,6 +420,8 @@ pub struct RelayPlanInputs<'a> {
     pub path_tickets: BTreeMap<String, String>,
     /// Native `wg_udp` probe targets keyed by target relay public key (not hashed).
     pub udp_probe_targets: BTreeMap<String, RelayUdpProbeTarget>,
+    /// TCP fallback carriers advertised by each target relay (not hashed).
+    pub peer_transports: BTreeMap<String, Vec<TransportProtocol>>,
 }
 
 /// Compute the complete standalone relay-agent plan (ADR-018 `HubPlan →
@@ -519,6 +526,7 @@ pub fn compute_relay_plan(
         transport_ingress: inputs.transport_ingress,
         path_tickets: inputs.path_tickets,
         udp_probe_targets: inputs.udp_probe_targets,
+        peer_transports: inputs.peer_transports,
         desired_config_hash: String::new(),
     };
     let canonical = serde_json::to_vec(&(
@@ -1260,6 +1268,7 @@ mod tests {
             transport_ingress: None,
             path_tickets: BTreeMap::new(),
             udp_probe_targets: BTreeMap::new(),
+            peer_transports: BTreeMap::new(),
         };
 
         let p1 = compute_relay_plan(&r1, &all, mk(None)).unwrap();

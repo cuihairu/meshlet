@@ -20,8 +20,9 @@ use meshlet_domain::networking::relay::{
 };
 use meshlet_domain::{HandshakeEvidence, DIRECT_HEALTH_WINDOW_SECS};
 use meshlet_transport::{
-    decode_hmac_key, run_tls_udp_ingress, run_udp_over_tls_client_probed, PathAuth, PeerAuthorizer,
-    TlsClientConfig, TlsIngressAuth, TlsServerConfig, UdpRecoveryProbe,
+    decode_hmac_key, run_tls_udp_ingress, run_udp_over_tls_client_probed,
+    run_udp_over_wss_client_probed, PathAuth, PeerAuthorizer, TlsClientConfig, TlsIngressAuth,
+    TlsServerConfig, UdpRecoveryProbe,
 };
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::runtime::Runtime;
@@ -49,6 +50,7 @@ struct PumpSignature {
     probe_remote: Option<SocketAddr>,
     server_name: String,
     target_relay_id: String,
+    transport: TransportProtocol,
     ticket: String,
 }
 
@@ -64,6 +66,7 @@ pub(crate) struct RelayTransport {
     server_tls: Option<TlsServerConfig>,
     server_name: Option<String>,
     pinned_cert_pem: Option<String>,
+    ws_path: String,
     cancel: CancellationToken,
     override_transport: Option<TransportProtocol>,
     ingress: Option<IngressHandle>,
@@ -111,6 +114,7 @@ impl RelayTransport {
             server_tls,
             server_name: config.server_name.clone(),
             pinned_cert_pem,
+            ws_path: config.ws_path.clone(),
             cancel: CancellationToken::new(),
             override_transport: None,
             ingress: None,
@@ -181,15 +185,18 @@ impl RelayTransport {
         let tls = server_tls.clone();
         let cancel = self.cancel.child_token();
         let wg_target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), plan.listen_port);
+        let ws_path = self.ws_path.clone();
         let handle = runtime.spawn(async move {
-            if let Err(error) = run_tls_udp_ingress(listener, tls, auth, wg_target, cancel).await {
+            if let Err(error) =
+                run_tls_udp_ingress(listener, tls, auth, ws_path, wg_target, cancel).await
+            {
                 if !matches!(error, meshlet_transport::TransportError::Cancelled) {
-                    tracing::warn!(%error, "relay TLS-443 ingress stopped");
+                    tracing::warn!(%error, "relay TLS/WSS ingress stopped");
                 }
             }
         });
         self.ingress = Some(IngressHandle { handle });
-        tracing::info!(%bound, relay_id = %plan.relay_id, "relay TLS-443 ingress listening");
+        tracing::info!(%bound, relay_id = %plan.relay_id, "relay TLS-443/WSS ingress listening");
         Ok(())
     }
 
@@ -204,14 +211,16 @@ impl RelayTransport {
         let tls_peers: Vec<&BackbonePeer> = plan
             .backbone_peers
             .iter()
-            .filter(|p| p.transport == TransportProtocol::Tls443)
+            .filter(|p| p.transport.is_tcp_carrier())
             .collect();
         if tls_peers.is_empty() {
             self.clear_pumps();
             return Ok(BTreeMap::new());
         }
         if !self.enabled {
-            return Err("plan selects tls_443 but [transport] is disabled".into());
+            return Err(
+                "plan selects a TCP carrier (tls_443/wss) but [transport] is disabled".into(),
+            );
         }
 
         self.reap_finished_pumps();
@@ -263,6 +272,7 @@ impl RelayTransport {
                 let current_target = plan.udp_probe_targets.get(key);
                 let unchanged = current_remote == Some(existing.signature.remote)
                     && current_ticket == Some(&existing.signature.ticket)
+                    && peer.transport == existing.signature.transport
                     && current_target.map(|t| &t.relay_id)
                         == Some(&existing.signature.target_relay_id);
                 if unchanged {
@@ -316,6 +326,7 @@ impl RelayTransport {
             probe_remote: Some(probe_remote),
             server_name: server_name.clone(),
             target_relay_id: target.relay_id.clone(),
+            transport: peer.transport,
             ticket: ticket.clone(),
         };
         let local_udp = runtime
@@ -341,19 +352,37 @@ impl RelayTransport {
         let cancel = self.cancel.child_token();
         let task_cancel = cancel.clone();
         let pump_key = key.clone();
+        let carrier = peer.transport;
+        let ws_path = self.ws_path.clone();
         let handle = runtime.spawn(async move {
-            if let Err(error) = run_udp_over_tls_client_probed(
-                local_udp,
-                remote,
-                tls,
-                auth,
-                Some(probe),
-                task_cancel,
-            )
-            .await
-            {
+            let result = match carrier {
+                TransportProtocol::Wss => {
+                    run_udp_over_wss_client_probed(
+                        local_udp,
+                        remote,
+                        tls,
+                        &ws_path,
+                        auth,
+                        Some(probe),
+                        task_cancel,
+                    )
+                    .await
+                }
+                _ => {
+                    run_udp_over_tls_client_probed(
+                        local_udp,
+                        remote,
+                        tls,
+                        auth,
+                        Some(probe),
+                        task_cancel,
+                    )
+                    .await
+                }
+            };
+            if let Err(error) = result {
                 if !matches!(error, meshlet_transport::TransportError::Cancelled) {
-                    tracing::warn!(peer = %pump_key, %error, "relay TLS-443 dialer pump stopped");
+                    tracing::warn!(peer = %pump_key, carrier = %carrier.as_str(), %error, "relay TCP dialer pump stopped");
                 }
             }
         });
@@ -368,7 +397,7 @@ impl RelayTransport {
                 signature,
             },
         );
-        tracing::info!(peer = %key, %endpoint, %remote, "relay TLS-443 dialer pump started");
+        tracing::info!(peer = %key, carrier = %carrier.as_str(), %endpoint, %remote, "relay TCP dialer pump started");
         Ok(endpoint)
     }
 
@@ -402,7 +431,7 @@ impl RelayTransport {
         self.last_responses
             .retain(|k, _| planned.contains(k.as_str()));
 
-        let mut available_tls = BTreeMap::new();
+        let mut fallback_ready = BTreeMap::new();
         for peer in &plan.backbone_peers {
             let key = &peer.public_key;
             let reset = self.paths.get(key).and_then(|s| s.current) != Some(peer.transport);
@@ -423,14 +452,22 @@ impl RelayTransport {
                         .unwrap_or(0),
                 );
             }
-            let tls_ready = self.enabled
+            let peer_carriers = plan.peer_transports.get(key);
+            let tcp_ready = self.enabled
                 && plan.path_tickets.contains_key(key)
                 && plan.udp_probe_targets.contains_key(key)
-                && peer.endpoint.is_some();
-            available_tls.insert(key.clone(), tls_ready);
+                && peer.endpoint.is_some()
+                && peer_carriers.is_some_and(|c| c.iter().any(|t| t.is_tcp_carrier()));
+            fallback_ready.insert(key.clone(), tcp_ready);
             let mut available = vec![TransportProtocol::WgUdp];
-            if tls_ready {
-                available.push(TransportProtocol::Tls443);
+            if tcp_ready {
+                if let Some(carriers) = peer_carriers {
+                    for carrier in carriers.iter().copied().filter(|t| t.is_tcp_carrier()) {
+                        if !available.contains(&carrier) {
+                            available.push(carrier);
+                        }
+                    }
+                }
             }
 
             let handshake = match handshake_ages {
@@ -459,7 +496,7 @@ impl RelayTransport {
                         }
                     }
                 },
-                TransportProtocol::Tls443 => {
+                TransportProtocol::Tls443 | TransportProtocol::Wss => {
                     let current = self
                         .response_counters
                         .get(key)
@@ -473,9 +510,9 @@ impl RelayTransport {
                         None
                     }
                 }
-                // WSS / QUIC runtimes are separate follow-ups; if a plan ever
-                // carries them, do not fabricate UDP evidence.
-                TransportProtocol::Wss | TransportProtocol::Quic => None,
+                // QUIC is a UDP-path enhancement (not a UDP-blocked fallback);
+                // never fabricate UDP probe evidence for it.
+                TransportProtocol::Quic => None,
             };
             let observation = TransportObservation {
                 handshake,
@@ -494,7 +531,7 @@ impl RelayTransport {
             return;
         }
         let plan_transport = plan.backbone_peers[0].transport;
-        let next = if plan_transport == TransportProtocol::Tls443 {
+        let next = if plan_transport.is_tcp_carrier() {
             let all_udp = plan.backbone_peers.iter().all(|p| {
                 self.paths.get(&p.public_key).and_then(|s| s.current)
                     == Some(TransportProtocol::WgUdp)
@@ -505,13 +542,17 @@ impl RelayTransport {
                 self.override_transport
             }
         } else {
-            let all_tls = plan.backbone_peers.iter().all(|p| {
-                self.paths.get(&p.public_key).and_then(|s| s.current)
-                    == Some(TransportProtocol::Tls443)
-                    && available_tls.get(&p.public_key).copied().unwrap_or(false)
-            });
-            if all_tls {
-                Some(TransportProtocol::Tls443)
+            let target = self
+                .paths
+                .get(&plan.backbone_peers[0].public_key)
+                .and_then(|s| s.current);
+            let all_tcp = target.is_some_and(|t| t.is_tcp_carrier())
+                && plan.backbone_peers.iter().all(|p| {
+                    self.paths.get(&p.public_key).and_then(|s| s.current) == target
+                        && fallback_ready.get(&p.public_key).copied().unwrap_or(false)
+                });
+            if all_tcp {
+                target
             } else {
                 self.override_transport
             }
@@ -613,7 +654,7 @@ mod tests {
                 endpoint: Some(format!(
                     "203.0.113.{}:{}",
                     12 + i,
-                    if transport == TransportProtocol::Tls443 {
+                    if transport.is_tcp_carrier() {
                         443
                     } else {
                         51820
@@ -625,6 +666,7 @@ mod tests {
             .collect();
         let mut path_tickets = BTreeMap::new();
         let mut udp_probe_targets = BTreeMap::new();
+        let mut peer_transports = BTreeMap::new();
         for i in 0..peer_count {
             let peer_key = format!("peer-{i}");
             path_tickets.insert(
@@ -632,11 +674,15 @@ mod tests {
                 mint_ticket(&HMAC_KEY, &format!("r-{i}"), "self-relay", now + 600).unwrap(),
             );
             udp_probe_targets.insert(
-                peer_key,
+                peer_key.clone(),
                 RelayUdpProbeTarget {
                     relay_id: format!("r-{i}"),
                     endpoint: format!("203.0.113.{}:51820", 12 + i),
                 },
+            );
+            peer_transports.insert(
+                peer_key,
+                vec![TransportProtocol::Wss, TransportProtocol::Tls443],
             );
         }
         RelayPlan {
@@ -654,6 +700,7 @@ mod tests {
             transport_ingress: None,
             path_tickets,
             udp_probe_targets,
+            peer_transports,
             desired_config_hash: "hash".into(),
         }
     }
@@ -698,8 +745,29 @@ mod tests {
         }
         assert_eq!(
             transport.current_override(),
+            Some(TransportProtocol::Wss),
+            "three confirmed rounds select WSS when both TCP carriers are advertised"
+        );
+
+        // A TLS-only peer must NOT be switched to WSS even though a ticket exists.
+        let mut tls_only = plan(TransportProtocol::WgUdp, 1);
+        tls_only
+            .peer_transports
+            .insert("peer-0".into(), vec![TransportProtocol::Tls443]);
+        let mut transport = enabled_transport();
+        transport.observe_and_decide(&tls_only, &empty, 4_000, t0);
+        for round in 1..=3 {
+            transport.observe_and_decide(
+                &tls_only,
+                &empty,
+                4_000 + (round * 15) as i64,
+                t0 + Duration::from_secs(30 + round * 15),
+            );
+        }
+        assert_eq!(
+            transport.current_override(),
             Some(TransportProtocol::Tls443),
-            "three confirmed rounds after the grace window select TLS-443"
+            "TLS-only peer capability selects tls_443"
         );
     }
 
@@ -745,6 +813,15 @@ mod tests {
 
     #[test]
     fn tls_pump_forwards_datagrams_and_mirrors_wg_probe() {
+        pump_forwards_datagrams_and_mirrors_wg_probe(TransportProtocol::Tls443);
+    }
+
+    #[test]
+    fn wss_pump_uses_shared_ingress_and_mirrors_wg_probe() {
+        pump_forwards_datagrams_and_mirrors_wg_probe(TransportProtocol::Wss);
+    }
+
+    fn pump_forwards_datagrams_and_mirrors_wg_probe(carrier: TransportProtocol) {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -774,13 +851,14 @@ mod tests {
                     relay_id: "r-0".into(),
                     authorizer,
                 },
+                "/meshlet-transport".to_string(),
                 wg_target,
                 child,
             )
             .await;
         });
 
-        let mut tls_plan = plan(TransportProtocol::Tls443, 1);
+        let mut tls_plan = plan(carrier, 1);
         tls_plan.backbone_peers[0].endpoint = Some(ingress_addr.to_string());
         tls_plan
             .udp_probe_targets

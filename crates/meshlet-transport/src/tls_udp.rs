@@ -27,20 +27,25 @@
 //!   WireGuard roaming binds each peer's endpoint to its own TLS stream and
 //!   one peer's traffic can never be delivered to another peer's stream.
 
+use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::Mutex;
+use tokio_rustls::client::TlsStream;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::TransportError;
 use crate::frame::{encode_frame, FrameDecoder, FRAME_AUTH, FRAME_DATAGRAM, MAX_FRAME_PAYLOAD};
 use crate::ticket::PathAuth;
+use crate::ws::{client_handshake, server_handshake};
 
 /// Maximum time for the dialer to present a valid `PathAuth` after TCP accept.
 pub const AUTH_TIMEOUT_SECS: u64 = 5;
@@ -252,15 +257,10 @@ pub async fn run_udp_over_tls_client(
     run_udp_over_tls_client_probed(local_udp, remote, tls, auth, None, cancel).await
 }
 
-/// [`run_udp_over_tls_client`] with an optional native-UDP recovery probe.
-pub async fn run_udp_over_tls_client_probed(
-    local_udp: UdpSocket,
+async fn connect_tls(
     remote: SocketAddr,
-    tls: TlsClientConfig,
-    auth: PathAuth,
-    probe: Option<UdpRecoveryProbe>,
-    cancel: CancellationToken,
-) -> Result<(), TransportError> {
+    tls: &TlsClientConfig,
+) -> Result<TlsStream<TcpStream>, TransportError> {
     let server_name = ServerName::try_from(tls.server_name.clone()).map_err(|e| {
         TransportError::Tls(format!("invalid server name {:?}: {e}", tls.server_name))
     })?;
@@ -272,14 +272,74 @@ pub async fn run_udp_over_tls_client_probed(
     .await
     .map_err(|_| TransportError::Tls("TCP connect timed out".into()))??;
     tcp.set_nodelay(true).ok();
-    let stream = tokio::time::timeout(
+    tokio::time::timeout(
         Duration::from_secs(CONNECT_TIMEOUT_SECS),
         connector.connect(server_name, tcp),
     )
     .await
     .map_err(|_| TransportError::Tls("TLS handshake timed out".into()))?
-    .map_err(TransportError::tls)?;
+    .map_err(TransportError::tls)
+}
 
+/// [`run_udp_over_tls_client`] with an optional native-UDP recovery probe.
+pub async fn run_udp_over_tls_client_probed(
+    local_udp: UdpSocket,
+    remote: SocketAddr,
+    tls: TlsClientConfig,
+    auth: PathAuth,
+    probe: Option<UdpRecoveryProbe>,
+    cancel: CancellationToken,
+) -> Result<(), TransportError> {
+    let stream = connect_tls(remote, &tls).await?;
+    run_udp_pump_over_stream(local_udp, stream, auth, probe, cancel).await
+}
+
+/// Run the dialing side of a UDP-over-WSS path (RFC 6455 over TLS 1.3).
+pub async fn run_udp_over_wss_client(
+    local_udp: UdpSocket,
+    remote: SocketAddr,
+    tls: TlsClientConfig,
+    ws_path: &str,
+    auth: PathAuth,
+    cancel: CancellationToken,
+) -> Result<(), TransportError> {
+    run_udp_over_wss_client_probed(local_udp, remote, tls, ws_path, auth, None, cancel).await
+}
+
+/// [`run_udp_over_wss_client`] with an optional native-UDP recovery probe.
+pub async fn run_udp_over_wss_client_probed(
+    local_udp: UdpSocket,
+    remote: SocketAddr,
+    tls: TlsClientConfig,
+    ws_path: &str,
+    auth: PathAuth,
+    probe: Option<UdpRecoveryProbe>,
+    cancel: CancellationToken,
+) -> Result<(), TransportError> {
+    let host_header = if tls.server_name.contains(':') {
+        format!(
+            "[{}]:{}",
+            tls.server_name.trim_matches(['[', ']']),
+            remote.port()
+        )
+    } else {
+        format!("{}:{}", tls.server_name, remote.port())
+    };
+    let stream = connect_tls(remote, &tls).await?;
+    let ws = client_handshake(stream, &host_header, ws_path).await?;
+    run_udp_pump_over_stream(local_udp, ws, auth, probe, cancel).await
+}
+
+async fn run_udp_pump_over_stream<S>(
+    local_udp: UdpSocket,
+    stream: S,
+    auth: PathAuth,
+    probe: Option<UdpRecoveryProbe>,
+    cancel: CancellationToken,
+) -> Result<(), TransportError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let (mut tls_read, mut tls_write) = tokio::io::split(stream);
     let auth_body = serde_json::to_vec(&auth)
         .map_err(|e| TransportError::Auth(format!("encode PathAuth: {e}")))?;
@@ -378,16 +438,18 @@ pub struct TlsIngressAuth {
     pub authorizer: PeerAuthorizer,
 }
 
-/// Run the relay-side authenticated TLS-443 UDP ingress until `cancel`.
+/// Run the relay-side authenticated TLS-443 / WSS UDP ingress until `cancel`.
 ///
-/// Each accepted TLS connection authenticates with [`PathAuth`] (HMAC ticket
-/// checked against the relay key and `authorizer`), then gets its own
-/// loopback UDP socket forwarding to/from `wg_target` (the local kernel WG
-/// socket).
+/// Both carriers share one TLS listener: after the TLS handshake, a leading
+/// `GET` byte selects the RFC 6455 WebSocket upgrade (`ws_path`); any other
+/// first byte is the start of a raw TLS `PathAuth` frame. Every accepted
+/// connection authenticates with [`PathAuth`] (HMAC ticket + `authorizer`),
+/// then gets its own loopback UDP socket forwarding to/from `wg_target`.
 pub async fn run_tls_udp_ingress(
     listener: TcpListener,
     tls: TlsServerConfig,
     auth: TlsIngressAuth,
+    ws_path: String,
     wg_target: SocketAddr,
     cancel: CancellationToken,
 ) -> Result<(), TransportError> {
@@ -400,15 +462,94 @@ pub async fn run_tls_udp_ingress(
                 tcp.set_nodelay(true).ok();
                 let acceptor = acceptor.clone();
                 let auth = auth.clone();
+                let ws_path = ws_path.clone();
                 let conn_cancel = cancel.child_token();
                 tokio::spawn(async move {
                     if let Err(error) = handle_ingress_conn(
-                        tcp, peer_addr, acceptor, auth, wg_target, conn_cancel,
+                        tcp, peer_addr, acceptor, auth, &ws_path, wg_target, conn_cancel,
                     )
                     .await
                     {
                         if !matches!(error, TransportError::Cancelled) {
-                            tracing::debug!(%peer_addr, %error, "TLS UDP ingress connection closed");
+                            tracing::debug!(%peer_addr, %error, "TLS/WSS UDP ingress connection closed");
+                        }
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// Re-injects an already-peeked first byte into a stream so carrier detection
+/// never consumes payload bytes.
+struct PrefixedStream<S> {
+    first: Option<u8>,
+    inner: S,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for PrefixedStream<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if let Some(b) = self.first.take() {
+            if buf.remaining() > 0 {
+                buf.put_slice(&[b]);
+                return Poll::Ready(Ok(()));
+            }
+            self.first = Some(b);
+        }
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for PrefixedStream<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Run the relay-side authenticated WSS (RFC 6455 over TLS) UDP ingress.
+pub async fn run_wss_udp_ingress(
+    listener: TcpListener,
+    tls: TlsServerConfig,
+    auth: TlsIngressAuth,
+    ws_path: String,
+    wg_target: SocketAddr,
+    cancel: CancellationToken,
+) -> Result<(), TransportError> {
+    let acceptor = tls.acceptor()?;
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            accepted = listener.accept() => {
+                let (tcp, peer_addr) = accepted?;
+                tcp.set_nodelay(true).ok();
+                let acceptor = acceptor.clone();
+                let auth = auth.clone();
+                let ws_path = ws_path.clone();
+                let conn_cancel = cancel.child_token();
+                tokio::spawn(async move {
+                    if let Err(error) = handle_wss_ingress_conn(
+                        tcp, peer_addr, acceptor, auth, &ws_path, wg_target, conn_cancel,
+                    )
+                    .await
+                    {
+                        if !matches!(error, TransportError::Cancelled) {
+                            tracing::debug!(%peer_addr, %error, "WSS UDP ingress connection closed");
                         }
                     }
                 });
@@ -422,6 +563,43 @@ async fn handle_ingress_conn(
     peer_addr: SocketAddr,
     acceptor: TlsAcceptor,
     ingress: TlsIngressAuth,
+    ws_path: &str,
+    wg_target: SocketAddr,
+    cancel: CancellationToken,
+) -> Result<(), TransportError> {
+    let mut stream =
+        tokio::time::timeout(Duration::from_secs(AUTH_TIMEOUT_SECS), acceptor.accept(tcp))
+            .await
+            .map_err(|_| TransportError::Tls("TLS accept timed out".into()))?
+            .map_err(TransportError::tls)?;
+    let mut first = [0u8; 1];
+    let n = tokio::time::timeout(
+        Duration::from_secs(AUTH_TIMEOUT_SECS),
+        stream.read(&mut first),
+    )
+    .await
+    .map_err(|_| TransportError::Auth("carrier detection timed out".into()))??;
+    if n == 0 {
+        return Err(TransportError::Auth("EOF before first carrier byte".into()));
+    }
+    let prefixed = PrefixedStream {
+        first: Some(first[0]),
+        inner: stream,
+    };
+    if first[0] == b'G' {
+        let ws = server_handshake(prefixed, ws_path).await?;
+        run_authenticated_ingress_stream(ws, peer_addr, ingress, wg_target, cancel).await
+    } else {
+        run_authenticated_ingress_stream(prefixed, peer_addr, ingress, wg_target, cancel).await
+    }
+}
+
+async fn handle_wss_ingress_conn(
+    tcp: TcpStream,
+    peer_addr: SocketAddr,
+    acceptor: TlsAcceptor,
+    ingress: TlsIngressAuth,
+    ws_path: &str,
     wg_target: SocketAddr,
     cancel: CancellationToken,
 ) -> Result<(), TransportError> {
@@ -429,6 +607,25 @@ async fn handle_ingress_conn(
         .await
         .map_err(|_| TransportError::Tls("TLS accept timed out".into()))?
         .map_err(TransportError::tls)?;
+    let ws = tokio::time::timeout(
+        Duration::from_secs(AUTH_TIMEOUT_SECS),
+        server_handshake(stream, ws_path),
+    )
+    .await
+    .map_err(|_| TransportError::Auth("WebSocket upgrade timed out".into()))??;
+    run_authenticated_ingress_stream(ws, peer_addr, ingress, wg_target, cancel).await
+}
+
+async fn run_authenticated_ingress_stream<S>(
+    stream: S,
+    peer_addr: SocketAddr,
+    ingress: TlsIngressAuth,
+    wg_target: SocketAddr,
+    cancel: CancellationToken,
+) -> Result<(), TransportError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let (mut tls_read, tls_write) = tokio::io::split(stream);
     let tls_write = Arc::new(Mutex::new(tls_write));
 
@@ -461,7 +658,7 @@ async fn handle_ingress_conn(
     tracing::debug!(
         %peer_addr,
         peer_key = %auth.peer_public_key,
-        "authenticated TLS UDP path established"
+        "authenticated UDP carrier path established"
     );
 
     let mut udp_buf = vec![0u8; MAX_FRAME_PAYLOAD];

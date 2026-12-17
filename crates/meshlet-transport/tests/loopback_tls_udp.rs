@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use meshlet_transport::{
     mint_ticket, run_tls_udp_ingress, run_udp_over_tls_client, PathAuth, PeerAuthorizer,
-    TlsClientConfig, TlsIngressAuth, TlsServerConfig, TransportError,
+    TlsClientConfig, TlsIngressAuth, TlsServerConfig, TransportError, DEFAULT_WS_PATH,
 };
 use tokio::net::{TcpListener, UdpSocket};
 use tokio_util::sync::CancellationToken;
@@ -76,6 +76,7 @@ async fn spawn_ingress(
                 relay_id: "relay-1".into(),
                 authorizer,
             },
+            DEFAULT_WS_PATH.to_string(),
             wg_target,
             child,
         )

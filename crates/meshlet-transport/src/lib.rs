@@ -17,6 +17,7 @@ pub mod error;
 pub mod frame;
 pub mod ticket;
 pub mod tls_udp;
+pub mod ws;
 
 pub use error::TransportError;
 pub use frame::{
@@ -25,6 +26,8 @@ pub use frame::{
 pub use ticket::{decode_hmac_key, mint_ticket, verify_ticket, PathAuth, MAX_TICKET_TTL_SECS};
 pub use tls_udp::{
     crypto_provider, is_wg_handshake_initiation, run_tls_udp_ingress, run_udp_over_tls_client,
-    run_udp_over_tls_client_probed, PeerAuthorizer, TlsClientConfig, TlsIngressAuth,
-    TlsServerConfig, UdpRecoveryProbe,
+    run_udp_over_tls_client_probed, run_udp_over_wss_client, run_udp_over_wss_client_probed,
+    run_wss_udp_ingress, PeerAuthorizer, TlsClientConfig, TlsIngressAuth, TlsServerConfig,
+    UdpRecoveryProbe,
 };
+pub use ws::{client_handshake, server_handshake, websocket_accept, WsStream, DEFAULT_WS_PATH};

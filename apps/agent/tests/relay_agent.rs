@@ -323,6 +323,7 @@ mod netns_e2e {
             transport_ingress: None,
             path_tickets: Default::default(),
             udp_probe_targets: Default::default(),
+            peer_transports: Default::default(),
             device_peers: vec![RelayDevicePeer {
                 device_id: "client-1".into(),
                 public_key: client_pub.clone(),

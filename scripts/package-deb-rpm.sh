@@ -136,6 +136,7 @@ enabled = false
 # tls_key_file = "/etc/meshlet/relay-tls.key"
 # server_name = "relay1.example.com"
 # pinned_cert_file = "/etc/meshlet/relay-tls.crt"
+# ws_path = "/meshlet-transport"
 CONFIG
 
 mkdir -p "$rootdir/usr/bin" "$rootdir/usr/share/meshlet"
