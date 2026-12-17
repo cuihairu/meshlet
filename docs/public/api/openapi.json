@@ -381,6 +381,76 @@
         },
         "type": "object"
       },
+      "BackbonePeerView": {
+        "properties": {
+          "allowed_ips": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "endpoint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "overlay_address": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          },
+          "transport": {
+            "$ref": "#/components/schemas/TransportProtocol"
+          }
+        },
+        "required": [
+          "public_key",
+          "overlay_address",
+          "transport",
+          "allowed_ips"
+        ],
+        "type": "object"
+      },
+      "BackbonePlanView": {
+        "properties": {
+          "desired_config_hash": {
+            "type": "string"
+          },
+          "listen_port": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "peers": {
+            "items": {
+              "$ref": "#/components/schemas/BackbonePeerView"
+            },
+            "type": "array"
+          },
+          "relay_id": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "network_id",
+          "revision",
+          "relay_id",
+          "listen_port",
+          "desired_config_hash",
+          "peers"
+        ],
+        "type": "object"
+      },
       "BackupResponse": {
         "description": "Response of `POST /api/v1/system/backup`.",
         "properties": {
@@ -542,6 +612,54 @@
           "version",
           "url",
           "sha256"
+        ],
+        "type": "object"
+      },
+      "Connector": {
+        "description": "One ingress address `(transport, host, port)` of a Relay.",
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "port": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "transport": {
+            "$ref": "#/components/schemas/TransportProtocol"
+          }
+        },
+        "required": [
+          "id",
+          "transport",
+          "host",
+          "port"
+        ],
+        "type": "object"
+      },
+      "ConnectorInput": {
+        "additionalProperties": false,
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "port": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "transport": {
+            "$ref": "#/components/schemas/TransportProtocol"
+          }
+        },
+        "required": [
+          "transport",
+          "host",
+          "port"
         ],
         "type": "object"
       },
@@ -1007,6 +1125,43 @@
           "address",
           "timeout_secs",
           "interval_secs"
+        ],
+        "type": "object"
+      },
+      "CreateRelayRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "connectors": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorInput"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "overlay_address": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          },
+          "status": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RelayStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "public_key",
+          "overlay_address",
+          "connectors"
         ],
         "type": "object"
       },
@@ -2072,6 +2227,32 @@
           "server_version",
           "peers",
           "netcheck_ack"
+        ],
+        "type": "object"
+      },
+      "HomeRelayAssignment": {
+        "description": "A device's sticky home relay + designated backup (VIP never moves).",
+        "properties": {
+          "assigned_at": {
+            "type": "string"
+          },
+          "backup_relay_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "home_relay_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "home_relay_id",
+          "assigned_at"
         ],
         "type": "object"
       },
@@ -4085,6 +4266,57 @@
         ],
         "type": "object"
       },
+      "RelayStatus": {
+        "description": "Operational status of a Relay.",
+        "enum": [
+          "active",
+          "draining",
+          "down"
+        ],
+        "type": "string"
+      },
+      "RelayView": {
+        "properties": {
+          "connectors": {
+            "items": {
+              "$ref": "#/components/schemas/Connector"
+            },
+            "type": "array"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "overlay_address": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RelayStatus"
+          }
+        },
+        "required": [
+          "id",
+          "network_id",
+          "name",
+          "public_key",
+          "overlay_address",
+          "status",
+          "connectors",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "ReleaseChannel": {
         "description": "The channel a node subscribes to. `Stable` is the default: mesh nodes are\ninfrastructure and must not roll dev builds without an explicit opt-in.",
         "enum": [
@@ -4825,6 +5057,16 @@
           "pending"
         ],
         "type": "object"
+      },
+      "TransportProtocol": {
+        "description": "Carrier protocol underneath WireGuard (ADR-018 fallback order).",
+        "enum": [
+          "wg_udp",
+          "quic",
+          "wss",
+          "tls_443"
+        ],
+        "type": "string"
       },
       "TunnelConfig": {
         "properties": {
@@ -7397,6 +7639,41 @@
         ]
       }
     },
+    "/api/v1/networks/{network_id}/home-relays": {
+      "get": {
+        "operationId": "list_home_relays_handler",
+        "parameters": [
+          {
+            "description": "network_id",
+            "in": "path",
+            "name": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/HomeRelayAssignment"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Device home assignments"
+          }
+        },
+        "summary": "`GET /api/v1/networks/{network_id}/home-relays` (Network Viewer+).",
+        "tags": [
+          "relays"
+        ]
+      }
+    },
     "/api/v1/networks/{network_id}/host-forwards": {
       "post": {
         "operationId": "create_host_forward_handler",
@@ -8078,6 +8355,242 @@
         },
         "tags": [
           "registrations"
+        ]
+      }
+    },
+    "/api/v1/networks/{network_id}/relays": {
+      "get": {
+        "operationId": "list_relays_handler",
+        "parameters": [
+          {
+            "description": "network_id",
+            "in": "path",
+            "name": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RelayView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "List relays"
+          }
+        },
+        "summary": "`GET /api/v1/networks/{network_id}/relays` (Network Viewer+).",
+        "tags": [
+          "relays"
+        ]
+      },
+      "post": {
+        "operationId": "create_relay_handler",
+        "parameters": [
+          {
+            "description": "network_id",
+            "in": "path",
+            "name": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRelayRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayView"
+                }
+              }
+            },
+            "description": "Relay registered"
+          }
+        },
+        "summary": "`POST /api/v1/networks/{network_id}/relays` (Network Admin+).",
+        "tags": [
+          "relays"
+        ]
+      }
+    },
+    "/api/v1/networks/{network_id}/relays/assign-home": {
+      "post": {
+        "operationId": "assign_home_relays_handler",
+        "parameters": [
+          {
+            "description": "network_id",
+            "in": "path",
+            "name": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/HomeRelayAssignment"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Sticky home assignments"
+          }
+        },
+        "summary": "`POST /api/v1/networks/{network_id}/relays/assign-home` (Network Admin+):\nsticky least-loaded assignment across `active` relays (VIP never moves).",
+        "tags": [
+          "relays"
+        ]
+      }
+    },
+    "/api/v1/networks/{network_id}/relays/{relay_id}": {
+      "delete": {
+        "operationId": "delete_relay_handler",
+        "parameters": [
+          {
+            "description": "network_id",
+            "in": "path",
+            "name": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "relay_id",
+            "in": "path",
+            "name": "relay_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Relay deleted"
+          }
+        },
+        "summary": "`DELETE /api/v1/networks/{network_id}/relays/{relay_id}` (Network Admin+).",
+        "tags": [
+          "relays"
+        ]
+      }
+    },
+    "/api/v1/networks/{network_id}/relays/{relay_id}/backbone": {
+      "get": {
+        "operationId": "get_backbone_plan_handler",
+        "parameters": [
+          {
+            "description": "network_id",
+            "in": "path",
+            "name": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "relay_id",
+            "in": "path",
+            "name": "relay_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackbonePlanView"
+                }
+              }
+            },
+            "description": "Backbone full-mesh plan"
+          }
+        },
+        "summary": "`GET /api/v1/networks/{network_id}/relays/{relay_id}/backbone` (Network Viewer+):\nController-computed full-mesh backbone plan for the relay-agent.",
+        "tags": [
+          "relays"
+        ]
+      }
+    },
+    "/api/v1/networks/{network_id}/relays/{relay_id}/connectors": {
+      "post": {
+        "operationId": "add_connector_handler",
+        "parameters": [
+          {
+            "description": "network_id",
+            "in": "path",
+            "name": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "relay_id",
+            "in": "path",
+            "name": "relay_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayView"
+                }
+              }
+            },
+            "description": "Connector added"
+          }
+        },
+        "summary": "`POST /api/v1/networks/{network_id}/relays/{relay_id}/connectors` (Network Admin+).",
+        "tags": [
+          "relays"
         ]
       }
     },

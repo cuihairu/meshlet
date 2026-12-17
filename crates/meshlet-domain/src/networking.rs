@@ -7,4 +7,5 @@ pub mod cidr;
 pub mod egress;
 pub mod ipam;
 pub mod peer_routes;
+pub mod relay;
 pub mod relay_set;

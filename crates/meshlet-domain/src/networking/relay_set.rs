@@ -136,7 +136,7 @@ impl RelaySet {
 /// WireGuard public key shape: 44 base64 characters ending in `=` (32 bytes
 /// encoded). A charset check only — no decode, no new dependency; the key's
 /// *validity* is proven by the handshake itself, this only rejects garbage.
-fn is_wg_public_key(key: &str) -> bool {
+pub(crate) fn is_wg_public_key(key: &str) -> bool {
     key.len() == 44
         && key.ends_with('=')
         && key[..43]

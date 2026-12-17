@@ -1,6 +1,6 @@
 # ADR-018: Controller / Relay / Connector / Transport Domain Boundaries
 
-Status: Proposed 2026-12-15 (source: docs/analysis/architecture-review-2026-12-15.md §6.1–6.3)
+Status: Accepted 2026-12-15 (source: docs/analysis/architecture-review-2026-12-15.md §6.1–6.3); domain + control-plane slice implemented 2026-12-17 (`meshlet_domain::networking::relay` — Relay/Connector/Transport/Path vocabulary, full-mesh backbone plan with transport-sensitive `meshlet-relay-backbone-v1` hash, sticky home-relay assignment + verified-backup no-preempt failover, WG-UDP→WSS/TLS-443→UDP-recovery transport state machine; migration `024_relays.sql` + `/networks/{id}/relays*` endpoints; relay-agent process split & local WSS adapter runtime remain follow-up)
 
 ## Context
 

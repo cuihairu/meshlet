@@ -54,7 +54,7 @@ pub use health::{
 };
 pub use invites::{generate_token, token_hash, Invite, InviteError};
 pub use ipam::{Ipam, IpamError};
-pub use networking::{cidr, egress, ipam, peer_routes, relay_set};
+pub use networking::{cidr, egress, ipam, peer_routes, relay, relay_set};
 pub use p2p::{
     classify_probe, classify_promote_probe, decide_direct_path, decide_direct_path_with_trust,
     direct_peer_allowed_ips, endpoint_candidates, is_lan_reachable, is_private_ip,

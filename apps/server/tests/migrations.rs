@@ -407,7 +407,7 @@ async fn migrations_are_idempotent_across_reopens() {
     // 016 only adds columns to tasks (confirmed_at/rejected_at/parent_task_id), no new table;
     // 018 adds netcheck_runs and 020 adds netcheck_current.
     let tables = tables(&pool).await;
-    assert_eq!(tables.len(), 36);
+    assert_eq!(tables.len(), 39);
     for expected in [
         "network_members",
         "registration_policy",

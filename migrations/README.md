@@ -1,6 +1,6 @@
 # migrations
 
-SQLx migrations 落库目录。当前版本：`023_external_identity.sql`。
+SQLx migrations 落库目录。当前版本：`024_relays.sql`。
 
 | 版本 | 内容 |
 | --- | --- |
@@ -27,6 +27,7 @@ SQLx migrations 落库目录。当前版本：`023_external_identity.sql`。
 | 021_network_full_tunnel | ADR-015 全流量开关：`networks.full_tunnel`（INTEGER 0/1，默认 0；存量行保持仅覆盖网/LAN 路由行为） |
 | 022_account_rbac | ADR-016 账号/RBAC/注册策略：`users` 增 `instance_role`/`status`/`must_change_password`，`networks` 增 `owner_id`，新表 `network_members`、`registration_policy`（默认 `closed`）、`account_invitations`（回填最早用户为 Owner、存量网络补 Owner 成员行） |
 | 023_external_identity | ADR-017 外部身份源：`identity_providers`（OIDC/LDAP + onboarding）、`external_identities`（`iss\|sub` / `entryUUID` 绑定，禁 email 自动绑定）、`group_role_mappings`（禁授 Owner）、`pending_external_logins`、`role_grants`（来源审计） |
+| 024_relays | ADR-018 Relay/Connector 分离与 sticky home：`relays`、`relay_connectors`（wg_udp/quic/wss/tls_443）、`device_home_relays`（VIP 不随 relay 迁移） |
 
 ## 应用方式
 
