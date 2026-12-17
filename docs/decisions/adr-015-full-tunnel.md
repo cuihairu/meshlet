@@ -72,8 +72,49 @@ settings-page card for the switch.
 
 ## Revisit
 
-If a deployment needs split-tunnel exceptions beyond the built-in set (corporate
-DNS, internal RFC1918 islands reachable via another route), promote the deferred
-bypass list to in-scope. If hub-side SNAT proves insufficient on some VPS images
-(no return route), revisit the hub egress model together with ADR-014
-(coexistence) rather than patching per-host.
+If hub-side SNAT proves insufficient on some VPS images (no return route),
+revisit the hub egress model together with ADR-014 (coexistence) rather than
+patching per-host.
+
+### Implemented (2026-12-17): split-tunnel bypass list & proxy-TUN coexistence
+
+The deferred bypass list is promoted to in-scope as host-local agent config
+(`[dataplane.coexistence]`, never pushed by the hub — same footing as
+`hub_endpoint` and `/etc/resolv.conf`):
+
+```toml
+[dataplane.coexistence]
+# yield (default) = never probe/re-weight/park proxy-TUN adapters (Clash Meta
+#                   Tunnel / mihomo / sing-box); pin = pin meshlet's physical
+#                   egress to pin_interface; off = legacy behaviour.
+proxy_tun_mode = "yield"
+# pin_interface = "eth0"           # required when proxy_tun_mode = "pin"
+# Extra prefixes routed via the physical egress under full_tunnel (e.g. a
+# corporate intranet reachable through the LAN router). 0.0.0.0/0, the meshlet
+# overlay, local connected subnets, built-in exceptions and Clash's fake-ip
+# pool (198.18.0.0/15) are always excluded.
+bypass_prefixes = ["10.10.0.0/16"]
+# Local proxy client's upstream servers: pinned as /32 via the physical egress
+# under full_tunnel so the proxy's own outbound leg is never captured by /0.
+proxy_upstream_endpoints = ["203.0.113.50:443"]
+```
+
+Invariants (unit-tested):
+- Physical-pin egress discovery (Linux & Windows) skips proxy-TUN adapters even
+  when their default route has a lower metric than the physical NIC.
+- In `yield` / `pin` mode, the Linux route executor (`plan_active_backup`) no
+  longer parks unnamed proxy-TUN routes at metric 1000+, and the agent's
+  `EgressManager` never probes them or passes them to `apply_order`.
+- SLO `egress.coexistence` reports the mode, detected proxy TUNs, protected
+  interfaces and configured bypass/upstream counts.
+
+Real-machine acceptance matrix (requires a host running the proxy client;
+tracked in `todo-active.md`):
+
+| Proxy client | full_tunnel | mode | Expected evidence |
+| --- | --- | --- | --- |
+| Clash Verge (Meta Tunnel, Windows) | off | yield | `slo.json` `egress.coexistence.detected_proxy_tuns` lists Meta Tunnel; Meta interface metric unchanged by meshlet |
+| Clash Verge (Meta Tunnel, Windows) | on | yield | hub endpoint + DNS + `proxy_upstream_endpoints` pinned via the physical NIC (`Protocol=32`), never Meta Tunnel; fake-ip sites still open; meshlet overlay reachable |
+| mihomo / Clash (Linux TUN) | on | yield | `ip route show default` keeps mihomo's metric untouched; `ip route show proto 32` rides the physical NIC |
+| sing-box (Linux/Windows TUN) | on | pin | meshlet egress + pins stay on `pin_interface` across proxy auto-route restarts; no route flapping |
+| Any proxy + corporate bypass | on | yield | `bypass_prefixes` reachable via the physical router while default internet egresses via the hub |

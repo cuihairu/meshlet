@@ -36,6 +36,8 @@ pub struct WindowsNetworkBackend {
     /// background threads such as [crate::direct_rtt], the adapter handle is held
     /// persistently by the same runtime.
     pub(super) nt: Option<Arc<NtRuntime>>,
+    /// Proxy-TUN coexistence policy (`[dataplane.coexistence]`).
+    pub(super) coexistence: meshlet_domain::CoexistencePolicy,
 }
 
 impl WindowsNetworkBackend {
@@ -45,7 +47,14 @@ impl WindowsNetworkBackend {
             wireguard_exe_override: None,
             hub_endpoint: None,
             nt: None,
+            coexistence: meshlet_domain::CoexistencePolicy::default(),
         }
+    }
+
+    /// Inject the proxy-TUN coexistence policy (default = `yield`).
+    pub fn with_coexistence(mut self, policy: meshlet_domain::CoexistencePolicy) -> Self {
+        self.coexistence = policy;
+        self
     }
 
     pub fn with_interface(mut self, interface: impl Into<String>) -> Self {

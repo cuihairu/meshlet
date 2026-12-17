@@ -28,7 +28,9 @@
 
 use super::backend::LinuxNetworkBackend;
 use super::parser::parse_default_routes;
+use crate::link::is_proxy_tun;
 use crate::NetworkError;
+use meshlet_domain::{CoexistencePolicy, ProxyTunMode};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Metric step between consecutive entries of the wanted order (kernel rule:
@@ -70,15 +72,53 @@ pub(crate) fn plan_active_backup(
     outlets: &[EgressRoute],
     order: &[String],
 ) -> Result<Vec<(EgressRoute, u32)>, NetworkError> {
+    plan_active_backup_with_policy(
+        outlets,
+        order,
+        &CoexistencePolicy {
+            proxy_tun_mode: ProxyTunMode::Off,
+            ..CoexistencePolicy::default()
+        },
+    )
+}
+
+/// Clash / proxy-TUN coexistence variant of [`plan_active_backup`]:
+/// - `Yield` / `Pin`: protected interfaces and any interface recognised by
+///   [`is_proxy_tun`] are **never** ordered and **never parked** at 1000+ —
+///   their kernel metric belongs to the proxy and is left untouched;
+/// - `Pin`: `order` may only name the pinned physical NIC (`pin_interface`).
+pub(crate) fn plan_active_backup_with_policy(
+    outlets: &[EgressRoute],
+    order: &[String],
+    coexistence: &CoexistencePolicy,
+) -> Result<Vec<(EgressRoute, u32)>, NetworkError> {
     if order.is_empty() {
         return Err(NetworkError::Io(
             "active-backup order is empty: name at least one uplink".to_string(),
         ));
     }
+    if coexistence.proxy_tun_mode == ProxyTunMode::Pin {
+        let pin = coexistence.pin_interface.as_deref().unwrap_or_default();
+        if let Some(other) = order.iter().find(|name| name.as_str() != pin) {
+            return Err(NetworkError::Io(format!(
+                "coexistence pin mode pins egress to {pin:?}; refusing to re-weight {other:?}"
+            )));
+        }
+    }
+    let is_protected = |iface: &str| {
+        coexistence.is_protected(iface)
+            || (coexistence.proxy_tun_mode != ProxyTunMode::Off && is_proxy_tun(iface))
+    };
     for (i, name) in order.iter().enumerate() {
         if order[..i].iter().any(|n| n == name) {
             return Err(NetworkError::Io(format!(
                 "active-backup order names {name} twice"
+            )));
+        }
+        if is_protected(name) {
+            return Err(NetworkError::Io(format!(
+                "active-backup order names protected proxy-TUN interface {name} (coexistence {})",
+                coexistence.proxy_tun_mode.as_str()
             )));
         }
         if !outlets.iter().any(|r| &r.interface == name) {
@@ -99,6 +139,9 @@ pub(crate) fn plan_active_backup(
     }
     let mut unordered = EGRESS_UNORDERED_METRIC_BASE;
     for route in outlets {
+        if is_protected(&route.interface) {
+            continue;
+        }
         if !target.contains_key(&route.interface) {
             target.insert(route.interface.clone(), unordered);
             unordered += EGRESS_METRIC_STEP;
@@ -147,7 +190,7 @@ impl LinuxNetworkBackend {
         order: &[String],
     ) -> Result<Vec<EgressRoute>, NetworkError> {
         let outlets = self.egress_outlets_sync()?;
-        let deltas = plan_active_backup(&outlets, order)?;
+        let deltas = plan_active_backup_with_policy(&outlets, order, &self.coexistence)?;
 
         // Phase 1 — delete every moving route by its full identity
         // (prefix + nexthop + old metric): the del can only match the exact

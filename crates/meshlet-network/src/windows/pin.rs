@@ -30,11 +30,12 @@
 use std::net::Ipv4Addr;
 
 use meshlet_domain::Ipv4Cidr;
+use meshlet_domain::ProxyTunMode;
 use meshlet_netdriver::physical_pin::{
-    egress_from_pin_rows, plan_is_full_tunnel, plan_physical_pins, stale_pins, PhysicalEgress,
+    egress_from_pin_rows, plan_is_full_tunnel, plan_physical_pins_with, stale_pins, PhysicalEgress,
     PinRow, PHYSICAL_PIN_ROUTE_METRIC, PHYSICAL_PIN_ROUTE_PROTO,
 };
-use meshlet_netdriver::DevicePlan;
+use meshlet_netdriver::{is_proxy_tun, DevicePlan};
 
 use super::parsing::is_windows_lan_interface;
 use super::WindowsNetworkBackend;
@@ -60,7 +61,18 @@ impl WindowsNetworkBackend {
     fn physical_egress_sync(&self, managed: &str) -> Result<PhysicalEgress, NetworkError> {
         let mut defaults = crate::windows::egress::read_default_routes_sync();
         defaults.retain(|route| {
-            !route.interface.is_empty() && !route.interface.eq_ignore_ascii_case(managed)
+            let proxy = self.coexistence.proxy_tun_mode != ProxyTunMode::Off
+                && (self.coexistence.is_protected(&route.interface)
+                    || is_proxy_tun(&route.interface));
+            !route.interface.is_empty()
+                && !route.interface.eq_ignore_ascii_case(managed)
+                && !proxy
+                && (self.coexistence.proxy_tun_mode != ProxyTunMode::Pin
+                    || self
+                        .coexistence
+                        .pin_interface
+                        .as_deref()
+                        .is_some_and(|pin| route.interface.eq_ignore_ascii_case(pin)))
         });
         defaults.sort_by_key(|route| route.metric);
         let physical = defaults.first();
@@ -191,7 +203,13 @@ impl WindowsNetworkBackend {
                 .peers
                 .first()
                 .and_then(|peer| peer.endpoint.as_deref());
-            plan_physical_pins(true, hub_endpoint, &egress, overlay.as_ref())
+            plan_physical_pins_with(
+                true,
+                hub_endpoint,
+                &egress,
+                overlay.as_ref(),
+                &self.coexistence,
+            )
         } else {
             Vec::new()
         };

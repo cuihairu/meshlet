@@ -476,8 +476,12 @@ impl Agent {
             })
             .collect();
         // Single data-plane writer: every kernel mutation below (egress
-        // re-weight included) shares this writer's gate.
-        let writer = writer::DataPlaneWriter::new(backend);
+        // re-weight included) shares this writer's gate. The host-local
+        // proxy-TUN coexistence policy rides the backend into physical pins
+        // and egress re-weighting.
+        let writer = writer::DataPlaneWriter::new(
+            backend.with_coexistence(config.dataplane.coexistence.clone()),
+        );
         // Plan A: LAN neighbour discovery (opt-in). Derive our WireGuard public
         // key from the private key and announce our LAN addresses + wg listen
         // port. All of it is best-effort: no key / no addresses / bind failure
@@ -558,7 +562,10 @@ impl Agent {
                         "egress active-backup armed: {:?}",
                         config.dataplane.egress.active_backup
                     );
-                    Some(m.with_metered(config.dataplane.egress.metered.clone()))
+                    Some(
+                        m.with_metered(config.dataplane.egress.metered.clone())
+                            .with_coexistence(config.dataplane.coexistence.clone()),
+                    )
                 }
                 Err(e) => {
                     tracing::warn!("egress active-backup disabled: {e}");

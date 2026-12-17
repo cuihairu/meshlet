@@ -1497,6 +1497,7 @@ mod tests {
                 probeless: false,
                 metered: false,
             }],
+            coexistence: None,
         });
         let snap = collect_snapshot(&input);
         let e = snap.egress.expect("egress section present");

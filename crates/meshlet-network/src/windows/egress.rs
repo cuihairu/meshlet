@@ -383,6 +383,18 @@ impl super::backend::WindowsNetworkBackend {
         &self,
         order: &[String],
     ) -> Result<Vec<WindowsEgressOutlet>, NetworkError> {
+        if self.coexistence.proxy_tun_mode == meshlet_domain::ProxyTunMode::Pin {
+            let pin = self
+                .coexistence
+                .pin_interface
+                .as_deref()
+                .unwrap_or_default();
+            if let Some(other) = order.iter().find(|n| !n.eq_ignore_ascii_case(pin)) {
+                return Err(NetworkError::Io(format!(
+                    "coexistence pin mode pins egress to {pin:?}; refusing to re-weight {other:?}"
+                )));
+            }
+        }
         let media = read_adapter_media_sync();
         let before = read_default_routes_sync();
         let outlets = outlets_from_default_routes(&before, &media);

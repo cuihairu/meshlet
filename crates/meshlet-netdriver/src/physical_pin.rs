@@ -29,7 +29,7 @@
 use std::net::Ipv4Addr;
 
 use meshlet_domain::peer_routes::FULL_TUNNEL_EXCEPTION_PREFIXES;
-use meshlet_domain::Ipv4Cidr;
+use meshlet_domain::{CoexistencePolicy, Ipv4Cidr};
 
 use crate::plan::RouteConfig;
 
@@ -132,6 +132,33 @@ pub fn plan_physical_pins(
     egress: &PhysicalEgress,
     overlay: Option<&Ipv4Cidr>,
 ) -> Vec<Ipv4Cidr> {
+    plan_physical_pins_with(
+        full_tunnel,
+        hub_endpoint,
+        egress,
+        overlay,
+        &CoexistencePolicy::default(),
+    )
+}
+
+/// ADR-015 deferred split-tunnel + proxy-TUN coexistence: [`plan_physical_pins`]
+/// plus the host-local [`CoexistencePolicy`] extras:
+/// - `proxy_upstream_endpoints`: each literal IPv4 upstream of a local proxy
+///   client (Clash / mihomo / sing-box) is pinned as `/32` onto the physical
+///   egress so the proxy's own outbound leg is never captured by meshlet's
+///   `/0` (which would loop or kill the proxy);
+/// - `bypass_prefixes`: extra operator prefixes routed via the physical
+///   egress. Prefixes that overlap the meshlet overlay, any local connected
+///   subnet, a built-in exception block, or the proxy `fake-ip` pool
+///   (`198.18.0.0/15`) are skipped — a pin there would be redundant or would
+///   hijack traffic that belongs on another path.
+pub fn plan_physical_pins_with(
+    full_tunnel: bool,
+    hub_endpoint: Option<&str>,
+    egress: &PhysicalEgress,
+    overlay: Option<&Ipv4Cidr>,
+    coexistence: &CoexistencePolicy,
+) -> Vec<Ipv4Cidr> {
     if !full_tunnel {
         return Vec::new();
     }
@@ -147,6 +174,29 @@ pub fn plan_physical_pins(
             continue;
         }
         pins.push(Ipv4Cidr::new(*server, 32).expect("a /32 is a valid CIDR"));
+    }
+    for endpoint in &coexistence.proxy_upstream_endpoints {
+        if let Some(host) =
+            endpoint_host_ipv4(endpoint).filter(|host| !covered_without_pin(*host, egress, overlay))
+        {
+            pins.push(Ipv4Cidr::new(host, 32).expect("a /32 is a valid CIDR"));
+        }
+    }
+    let fake_ip = CoexistencePolicy::fake_ip_prefix();
+    let exceptions: Vec<Ipv4Cidr> = FULL_TUNNEL_EXCEPTION_PREFIXES
+        .iter()
+        .filter_map(|prefix| prefix.parse::<Ipv4Cidr>().ok())
+        .collect();
+    for prefix in &coexistence.bypass_prefixes {
+        if prefix.prefix_len() == 0
+            || prefix.overlaps(&fake_ip)
+            || overlay.is_some_and(|ov| prefix.overlaps(ov))
+            || egress.subnets.iter().any(|subnet| prefix.overlaps(subnet))
+            || exceptions.iter().any(|ex| ex.contains_cidr(prefix))
+        {
+            continue;
+        }
+        pins.push(*prefix);
     }
     pins.sort_by_key(|cidr| (u32::from(cidr.network()), cidr.prefix_len()));
     pins.dedup();
@@ -313,6 +363,58 @@ mod tests {
             vec![cidr("8.8.8.8/32")],
             "loopback stub, LAN gateway and LAN endpoint are covered; only the public resolver needs a pin"
         );
+    }
+
+    #[test]
+    fn coexistence_pins_proxy_upstreams_and_bypass_prefixes_safely() {
+        let overlay = cidr(OVERLAY);
+        let reading = egress(&["8.8.8.8"]);
+        let policy = CoexistencePolicy {
+            proxy_upstream_endpoints: vec![
+                "198.51.100.10:443".into(),
+                "198.51.100.11".into(),
+                // A hostname has no literal IPv4 to pin (DNS pins cover it).
+                "proxy.example.com:443".into(),
+                // An upstream on the overlay rides the tunnel, not the underlay.
+                "10.240.0.1:8443".into(),
+            ],
+            bypass_prefixes: vec![
+                cidr("10.10.0.0/16"),   // corporate intranet via physical gw → pinned
+                cidr("10.240.1.0/24"),  // overlaps overlay → skipped
+                cidr("192.168.1.0/24"), // local connected subnet → already covered
+                cidr("198.18.0.0/16"),  // Clash fake-ip pool → must enter proxy TUN
+                cidr("127.0.0.0/8"),    // built-in exception → skipped
+                cidr("0.0.0.0/0"),      // full-tunnel default itself → skipped
+            ],
+            ..CoexistencePolicy::default()
+        };
+        let pins = plan_physical_pins_with(
+            true,
+            Some("203.0.113.7:51820"),
+            &reading,
+            Some(&overlay),
+            &policy,
+        );
+        assert_eq!(
+            pins,
+            vec![
+                cidr("8.8.8.8/32"),
+                cidr("10.10.0.0/16"),
+                cidr("198.51.100.10/32"),
+                cidr("198.51.100.11/32"),
+                cidr("203.0.113.7/32"),
+            ],
+            "sorted by (network, prefix_len), only safe upstreams + non-overlapping bypasses"
+        );
+        // full_tunnel off → no pins even when extras are configured (stale sweep clears).
+        assert!(plan_physical_pins_with(
+            false,
+            Some("203.0.113.7:51820"),
+            &reading,
+            Some(&overlay),
+            &policy,
+        )
+        .is_empty());
     }
 
     #[test]

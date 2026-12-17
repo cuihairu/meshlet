@@ -1042,4 +1042,66 @@ default dev up3 scope link metric 300\n\
             "metric collision"
         );
     }
+
+    #[test]
+    fn coexistence_yield_never_parks_or_orders_proxy_tuns() {
+        use crate::linux::egress::plan_active_backup_with_policy;
+        use meshlet_domain::{CoexistencePolicy, ProxyTunMode};
+        let outlet = |name: &str, metric: u32| EgressRoute {
+            interface: name.to_string(),
+            gateway: Some(Ipv4Addr::new(10, 199, 8, 1)),
+            metric,
+        };
+        // Clash Meta Tunnel sits at a lower metric than both physical NICs.
+        let outlets = vec![
+            outlet("Meta", 10),
+            outlet("mihomo", 50),
+            outlet("eth0", 100),
+            outlet("wlan0", 200),
+        ];
+        let yield_policy = CoexistencePolicy {
+            proxy_tun_mode: ProxyTunMode::Yield,
+            ..CoexistencePolicy::default()
+        };
+        let deltas = plan_active_backup_with_policy(
+            &outlets,
+            &["eth0".to_string(), "wlan0".to_string()],
+            &yield_policy,
+        )
+        .unwrap();
+        assert!(
+            deltas
+                .iter()
+                .all(|(r, _)| r.interface == "eth0" || r.interface == "wlan0"),
+            "proxy TUNs must never be deleted/re-added or parked at 1000+: {deltas:?}"
+        );
+        assert!(
+            plan_active_backup_with_policy(&outlets, &["Meta".to_string()], &yield_policy).is_err(),
+            "ordering a proxy TUN as a meshlet uplink is refused"
+        );
+
+        // Pin mode only permits the pinned physical NIC.
+        let pin_policy = CoexistencePolicy {
+            proxy_tun_mode: ProxyTunMode::Pin,
+            pin_interface: Some("eth0".into()),
+            ..CoexistencePolicy::default()
+        };
+        assert!(
+            plan_active_backup_with_policy(&outlets, &["wlan0".to_string()], &pin_policy).is_err()
+        );
+        assert!(
+            plan_active_backup_with_policy(&outlets, &["eth0".to_string()], &pin_policy).is_ok()
+        );
+
+        // Off mode preserves the legacy parking of unnamed default routes.
+        let off_policy = CoexistencePolicy {
+            proxy_tun_mode: ProxyTunMode::Off,
+            ..CoexistencePolicy::default()
+        };
+        let legacy =
+            plan_active_backup_with_policy(&outlets, &["eth0".to_string()], &off_policy).unwrap();
+        assert!(legacy
+            .iter()
+            .any(|(r, m)| r.interface == "Meta" && *m == 1000));
+    }
 }

@@ -55,6 +55,12 @@ impl UnsupportedBackend {
         self
     }
 
+    /// Assembly parity with the Linux/Windows backends: the placeholder
+    /// backend performs no physical pins, so the policy is accepted and ignored.
+    pub fn with_coexistence(self, _policy: meshlet_domain::CoexistencePolicy) -> Self {
+        self
+    }
+
     fn refuse(&self, operation: &str) -> NetworkError {
         NetworkError::Unsupported(format!(
             "operation `{operation}` on interface `{}` needs a platform dataplane backend \

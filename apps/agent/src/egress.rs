@@ -42,6 +42,7 @@
 //! host-level state, so the decision log stays untouched).
 
 use meshlet_domain::egress::{ActiveBackupPlan, EgressTable, SwitchDecision, SwitchReason};
+use meshlet_domain::{CoexistencePolicy, ProxyTunMode};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -79,6 +80,10 @@ pub trait EgressKernel: Send {
     /// (`wg show <if> latest-handshakes`); `None` = no peer has ever
     /// handshaken. The two-phase switch verifier consumes this.
     fn freshest_handshake_age(&self) -> Result<Option<u64>, meshlet_network::NetworkError>;
+    /// Push the latest coexistence policy (with newly detected proxy-TUN
+    /// interfaces in `protected_interfaces`) into the executor so re-weighting
+    /// never touches them. Default = no-op (mock kernels).
+    fn update_coexistence(&mut self, _policy: CoexistencePolicy) {}
 }
 
 /// Production kernel face: the agent's Linux network backend (a `Clone`, so
@@ -110,6 +115,11 @@ impl EgressKernel for LinuxEgressKernel {
 
     fn freshest_handshake_age(&self) -> Result<Option<u64>, meshlet_network::NetworkError> {
         Ok(self.0.handshake_ages_sync()?.values().min().copied())
+    }
+
+    fn update_coexistence(&mut self, policy: CoexistencePolicy) {
+        let backend = std::mem::take(&mut self.0).with_coexistence(policy);
+        self.0 = backend;
     }
 }
 
@@ -144,6 +154,11 @@ impl EgressKernel for WindowsEgressKernel {
 
     fn freshest_handshake_age(&self) -> Result<Option<u64>, meshlet_network::NetworkError> {
         Ok(self.0.handshake_ages_sync()?.values().min().copied())
+    }
+
+    fn update_coexistence(&mut self, policy: CoexistencePolicy) {
+        let backend = std::mem::take(&mut self.0).with_coexistence(policy);
+        self.0 = backend;
     }
 }
 
@@ -196,6 +211,23 @@ pub struct EgressEvidence {
     #[serde(default)]
     pub broken_reapplies: u32,
     pub outlets: Vec<OutletHealth>,
+    /// Proxy-TUN coexistence evidence (`None` = policy inactive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coexistence: Option<CoexistenceEvidence>,
+}
+
+/// Coexistence observation on the SLO egress section (host-level evidence,
+/// never a peer label).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoexistenceEvidence {
+    pub mode: String,
+    /// Proxy-TUN adapters observed on default routes this round.
+    pub detected_proxy_tuns: Vec<String>,
+    /// Interfaces whose metrics meshlet refuses to touch.
+    pub protected_interfaces: Vec<String>,
+    pub pinned_interface: Option<String>,
+    pub bypass_prefixes: usize,
+    pub proxy_upstreams: usize,
 }
 
 fn health_label(h: meshlet_domain::egress::EgressHealth) -> &'static str {
@@ -246,6 +278,9 @@ pub struct EgressManager {
     armed_order: Option<Vec<String>>,
     /// When the last remedial re-apply ran (its anti-storm gate).
     last_repair_at: Option<u64>,
+    /// Proxy-TUN coexistence policy (`yield` default = proxy adapters are
+    /// neither probed nor re-weighted).
+    coexistence: CoexistencePolicy,
     evidence: EgressEvidence,
 }
 
@@ -274,6 +309,7 @@ impl EgressManager {
             verify_switch_at: None,
             armed_order: None,
             last_repair_at: None,
+            coexistence: CoexistencePolicy::default(),
             evidence: EgressEvidence {
                 order,
                 active: None,
@@ -284,8 +320,23 @@ impl EgressManager {
                 freshest_handshake_age_secs: None,
                 broken_reapplies: 0,
                 outlets: Vec::new(),
+                coexistence: None,
             },
         })
+    }
+
+    /// Apply the proxy-TUN coexistence policy. In `Pin` mode the managed
+    /// egress order collapses to the single pinned physical NIC.
+    pub fn with_coexistence(mut self, policy: CoexistencePolicy) -> Self {
+        if policy.proxy_tun_mode == ProxyTunMode::Pin {
+            if let Some(pin) = policy.pin_interface.clone() {
+                self.order = vec![pin];
+                self.table = EgressTable::new(ActiveBackupPlan::new(self.order.clone()));
+                self.evidence.order = self.order.clone();
+            }
+        }
+        self.coexistence = policy;
+        self
     }
 
     /// Declare the cost-metered subset (NET-STAB-09): names must already be in
@@ -324,8 +375,42 @@ impl EgressManager {
                 return;
             }
         };
+        // Coexistence: detect proxy-TUN adapters on default routes and mark
+        // them protected — neither probed above nor re-weighted/parked by the
+        // executor below. `Pin` mode additionally narrows outlets to the
+        // pinned physical NIC.
+        let mut detected_proxy: Vec<String> = readings
+            .iter()
+            .map(|r| r.interface.clone())
+            .filter(|name| meshlet_network::is_proxy_tun(name))
+            .collect();
+        detected_proxy.sort();
+        detected_proxy.dedup();
+        if self.coexistence.proxy_tun_mode != ProxyTunMode::Off {
+            self.coexistence.protected_interfaces = detected_proxy.clone();
+            self.kernel.update_coexistence(self.coexistence.clone());
+            self.evidence.coexistence = Some(CoexistenceEvidence {
+                mode: self.coexistence.proxy_tun_mode.as_str().to_string(),
+                detected_proxy_tuns: detected_proxy,
+                protected_interfaces: self.coexistence.protected_interfaces.clone(),
+                pinned_interface: self.coexistence.pin_interface.clone(),
+                bypass_prefixes: self.coexistence.bypass_prefixes.len(),
+                proxy_upstreams: self.coexistence.proxy_upstream_endpoints.len(),
+            });
+        } else {
+            self.evidence.coexistence = None;
+        }
         let by_iface: BTreeMap<String, Option<Ipv4Addr>> = readings
             .into_iter()
+            .filter(|r| {
+                !self.coexistence.is_protected(&r.interface)
+                    && (self.coexistence.proxy_tun_mode != ProxyTunMode::Pin
+                        || self
+                            .coexistence
+                            .pin_interface
+                            .as_deref()
+                            .is_some_and(|pin| r.interface.eq_ignore_ascii_case(pin)))
+            })
             .map(|r| (r.interface, r.gateway))
             .collect();
 
@@ -518,6 +603,8 @@ mod tests {
         /// Scripted freshest handshake age (`None` = never handshaken).
         freshest: Mutex<Option<u64>>,
         fail_handshake: Mutex<bool>,
+        probed: Mutex<Vec<String>>,
+        coexistence: Mutex<Option<CoexistencePolicy>>,
     }
 
     struct MockKernel {
@@ -536,6 +623,8 @@ mod tests {
                 fail_apply: Mutex::new(false),
                 freshest: Mutex::new(Some(10)),
                 fail_handshake: Mutex::new(false),
+                probed: Mutex::new(Vec::new()),
+                coexistence: Mutex::new(None),
             });
             (
                 Self {
@@ -562,6 +651,11 @@ mod tests {
         }
         fn probe(&self, interface: &str, gateway: Ipv4Addr) -> Option<u128> {
             self.inner.probe_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner
+                .probed
+                .lock()
+                .unwrap()
+                .push(interface.to_string());
             (self.inner.probe_result.lock().unwrap())(interface, gateway)
         }
         fn freshest_handshake_age(&self) -> Result<Option<u64>, meshlet_network::NetworkError> {
@@ -571,6 +665,9 @@ mod tests {
                 ));
             }
             Ok(*self.inner.freshest.lock().unwrap())
+        }
+        fn update_coexistence(&mut self, policy: CoexistencePolicy) {
+            *self.inner.coexistence.lock().unwrap() = Some(policy);
         }
     }
 
@@ -986,5 +1083,63 @@ mod tests {
             e.last_error
         );
         assert_eq!(e.verification.as_deref(), Some("pending"));
+    }
+
+    #[test]
+    fn yield_mode_never_probes_or_orders_a_proxy_tun() {
+        let mut readings = two_outlets();
+        readings.push(OutletReading {
+            interface: "Meta Tunnel".to_string(),
+            gateway: Some("198.18.0.1".parse().unwrap()),
+        });
+        let (k, inner) = MockKernel::new(readings);
+        let mut m = EgressManager::new(vec!["up1".to_string(), "up2".to_string()], Box::new(k))
+            .unwrap()
+            .with_coexistence(CoexistencePolicy {
+                proxy_tun_mode: ProxyTunMode::Yield,
+                ..CoexistencePolicy::default()
+            });
+        m.round_inner(1_000);
+        assert_eq!(
+            inner.probed.lock().unwrap().as_slice(),
+            ["up1", "up2"],
+            "the proxy TUN is never probed as a meshlet outlet"
+        );
+        assert_eq!(
+            inner.orders.lock().unwrap().as_slice(),
+            [vec!["up1".to_string(), "up2".to_string()]],
+            "the proxy TUN is never passed to apply_order"
+        );
+        let pushed = inner.coexistence.lock().unwrap().clone().unwrap();
+        assert_eq!(pushed.protected_interfaces, vec!["Meta Tunnel".to_string()]);
+        let ev = m.evidence().coexistence.clone().unwrap();
+        assert_eq!(ev.mode, "yield");
+        assert_eq!(ev.detected_proxy_tuns, vec!["Meta Tunnel".to_string()]);
+    }
+
+    #[test]
+    fn pin_mode_collapses_order_and_probing_to_the_pinned_nic() {
+        let mut readings = two_outlets();
+        readings.push(OutletReading {
+            interface: "mihomo".to_string(),
+            gateway: Some("198.18.0.1".parse().unwrap()),
+        });
+        let (k, inner) = MockKernel::new(readings);
+        let mut m = EgressManager::new(vec!["up1".to_string(), "up2".to_string()], Box::new(k))
+            .unwrap()
+            .with_coexistence(CoexistencePolicy {
+                proxy_tun_mode: ProxyTunMode::Pin,
+                pin_interface: Some("up1".to_string()),
+                ..CoexistencePolicy::default()
+            });
+        m.round_inner(1_000);
+        assert_eq!(inner.probed.lock().unwrap().as_slice(), ["up1"]);
+        assert_eq!(
+            inner.orders.lock().unwrap().as_slice(),
+            [vec!["up1".to_string()]]
+        );
+        let ev = m.evidence().coexistence.clone().unwrap();
+        assert_eq!(ev.mode, "pin");
+        assert_eq!(ev.pinned_interface.as_deref(), Some("up1"));
     }
 }

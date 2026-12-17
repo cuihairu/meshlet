@@ -19,8 +19,23 @@ struct RawDataplaneConfig {
     tunnel_backend: Option<String>,
     direct_connect: Option<RawDirectConnectConfig>,
     egress: Option<RawEgressConfig>,
+    coexistence: Option<RawCoexistenceConfig>,
     probe: Option<RawProbeConfig>,
     backoff: Option<RawBackoffConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawCoexistenceConfig {
+    /// Proxy-TUN coexistence stance: `"yield"` (default), `"pin"`, or `"off"`.
+    proxy_tun_mode: Option<String>,
+    /// Physical NIC pinned in `"pin"` mode (e.g. `"eth0"` / `"Ethernet"`).
+    pin_interface: Option<String>,
+    /// Extra split-tunnel CIDRs routed via the physical egress under full_tunnel.
+    bypass_prefixes: Option<Vec<String>>,
+    /// Local proxy client's upstream server endpoints (`ipv4:port` or bare IPv4)
+    /// pinned as `/32` via the physical egress under full_tunnel.
+    proxy_upstream_endpoints: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -380,6 +395,11 @@ pub struct DataplaneConfig {
     /// Empty = feature off (Linux and Windows at runtime; Linux re-weights
     /// route metrics, Windows re-weights interface metrics).
     pub egress: EgressConfig,
+    /// Proxy-TUN coexistence policy (`[dataplane.coexistence]`): yield/pin/off
+    /// stance toward Clash/mihomo/sing-box adapters + host-local full-tunnel
+    /// bypass prefixes and proxy upstream endpoints. Default = `yield` with no
+    /// extra bypasses (identical behaviour when no proxy TUN is present).
+    pub coexistence: meshlet_domain::CoexistencePolicy,
 }
 
 /// NET-STAB-09 multi-egress active-backup configuration. Empty (the default)
@@ -587,6 +607,7 @@ impl Default for DataplaneConfig {
             poll_interval_secs: 30,
             direct_connect: DirectConnectConfig::default(),
             egress: EgressConfig::default(),
+            coexistence: meshlet_domain::CoexistencePolicy::default(),
             probe: ProbeConfig::default(),
             backoff: BackoffConfig::default(),
         }
@@ -807,6 +828,45 @@ impl AgentConfig {
                 "dataplane.direct_connect.listen_port must be 1..=65535".into(),
             ));
         }
+        let raw_coex = dataplane.coexistence.unwrap_or_default();
+        let proxy_tun_mode = match raw_coex.proxy_tun_mode.as_deref() {
+            None => meshlet_domain::ProxyTunMode::default(),
+            Some(raw) => meshlet_domain::ProxyTunMode::parse(raw).ok_or_else(|| {
+                ConfigError::InvalidDataPlane(format!(
+                    "dataplane.coexistence.proxy_tun_mode must be \"yield\" | \"pin\" | \"off\", got {raw:?}"
+                ))
+            })?,
+        };
+        let mut bypass_prefixes = Vec::new();
+        for entry in raw_coex.bypass_prefixes.unwrap_or_default() {
+            let cidr = entry.parse::<meshlet_domain::Ipv4Cidr>().map_err(|e| {
+                ConfigError::InvalidDataPlane(format!(
+                    "dataplane.coexistence.bypass_prefixes entry {entry:?}: {e}"
+                ))
+            })?;
+            if !bypass_prefixes.contains(&cidr) {
+                bypass_prefixes.push(cidr);
+            }
+        }
+        let coexistence = meshlet_domain::CoexistencePolicy {
+            proxy_tun_mode,
+            pin_interface: raw_coex
+                .pin_interface
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            bypass_prefixes,
+            proxy_upstream_endpoints: raw_coex
+                .proxy_upstream_endpoints
+                .unwrap_or_default()
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            protected_interfaces: Vec::new(),
+        };
+        coexistence
+            .validate()
+            .map_err(ConfigError::InvalidDataPlane)?;
         let raw_egress = dataplane.egress.unwrap_or_default();
         let egress = EgressConfig {
             active_backup: raw_egress.active_backup.clone().unwrap_or_default(),
@@ -986,6 +1046,7 @@ impl AgentConfig {
                 poll_interval_secs,
                 direct_connect,
                 egress,
+                coexistence,
                 probe,
                 backoff,
             },

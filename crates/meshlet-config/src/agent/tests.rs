@@ -275,6 +275,51 @@ fn upgrade_index_url_parses_and_blank_becomes_none() {
 }
 
 #[test]
+fn coexistence_config_parses_validates_and_defaults_to_yield() {
+    use meshlet_domain::ProxyTunMode;
+    // Omitted section: yield, no bypasses, inactive unless a proxy TUN is seen.
+    let def = AgentConfig::from_toml("").unwrap();
+    assert_eq!(
+        def.dataplane.coexistence.proxy_tun_mode,
+        ProxyTunMode::Yield
+    );
+    assert!(def.dataplane.coexistence.is_active());
+    assert!(!def.dataplane.coexistence.has_custom_overrides());
+
+    let cfg = AgentConfig::from_toml(
+        r#"
+[dataplane.coexistence]
+proxy_tun_mode = "pin"
+pin_interface = "Ethernet"
+bypass_prefixes = ["10.10.0.0/16", "10.10.0.0/16"]
+proxy_upstream_endpoints = ["198.51.100.10:443"]
+"#,
+    )
+    .unwrap();
+    let coex = &cfg.dataplane.coexistence;
+    assert_eq!(coex.proxy_tun_mode, ProxyTunMode::Pin);
+    assert_eq!(coex.pin_interface.as_deref(), Some("Ethernet"));
+    assert_eq!(coex.bypass_prefixes.len(), 1, "duplicates deduplicated");
+    assert_eq!(coex.proxy_upstream_endpoints, vec!["198.51.100.10:443"]);
+
+    // Pin without pin_interface is refused at load time.
+    assert!(AgentConfig::from_toml("[dataplane.coexistence]\nproxy_tun_mode = \"pin\"\n").is_err());
+    // 0.0.0.0/0 cannot be a bypass prefix.
+    assert!(
+        AgentConfig::from_toml("[dataplane.coexistence]\nbypass_prefixes = [\"0.0.0.0/0\"]\n")
+            .is_err()
+    );
+    // Malformed CIDR / unknown mode refused.
+    assert!(AgentConfig::from_toml(
+        "[dataplane.coexistence]\nbypass_prefixes = [\"not-a-cidr\"]\n"
+    )
+    .is_err());
+    assert!(
+        AgentConfig::from_toml("[dataplane.coexistence]\nproxy_tun_mode = \"hijack\"\n").is_err()
+    );
+}
+
+#[test]
 fn upgrade_release_public_key_and_signature_policy_validate() {
     // Default: auto policy, no configured key (embedded key empty in dev builds).
     let d = AgentConfig::from_toml("").unwrap().upgrade;

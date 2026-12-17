@@ -24,8 +24,11 @@ use std::net::Ipv4Addr;
 
 use meshlet_domain::Ipv4Cidr;
 
+use meshlet_domain::ProxyTunMode;
+
+use crate::link::is_proxy_tun;
 use crate::physical_pin::{
-    egress_from_pin_rows, plan_is_full_tunnel, plan_physical_pins, stale_pins, PhysicalEgress,
+    egress_from_pin_rows, plan_is_full_tunnel, plan_physical_pins_with, stale_pins, PhysicalEgress,
     PinRow, PHYSICAL_PIN_ROUTE_METRIC, PHYSICAL_PIN_ROUTE_PROTO,
 };
 use crate::{DevicePlan, NetworkError};
@@ -133,7 +136,23 @@ impl super::LinuxNetworkBackend {
             .map(|out| String::from_utf8_lossy(&out.stdout).to_string())
             .unwrap_or_default();
         let mut outlets = parse_default_routes(&default);
-        outlets.retain(|route| route.interface != self.interface);
+        // Coexistence (Clash/mihomo/sing-box): a proxy TUN often installs a
+        // lower-metric default of its own — pinning hub/DNS onto it would
+        // loop the tunnel through the proxy. `Pin` mode instead selects only
+        // the operator-pinned physical NIC.
+        outlets.retain(|route| {
+            let proxy = self.coexistence.proxy_tun_mode != ProxyTunMode::Off
+                && (self.coexistence.is_protected(&route.interface)
+                    || is_proxy_tun(&route.interface));
+            route.interface != self.interface
+                && !proxy
+                && (self.coexistence.proxy_tun_mode != ProxyTunMode::Pin
+                    || self
+                        .coexistence
+                        .pin_interface
+                        .as_deref()
+                        .is_some_and(|pin| route.interface == pin))
+        });
         outlets.sort_by_key(|route| route.metric);
         let physical = outlets.first();
         let gateway = physical.and_then(|route| route.gateway);
@@ -223,7 +242,13 @@ impl super::LinuxNetworkBackend {
                 .peers
                 .first()
                 .and_then(|peer| peer.endpoint.as_deref());
-            plan_physical_pins(true, hub_endpoint, &egress, overlay.as_ref())
+            plan_physical_pins_with(
+                true,
+                hub_endpoint,
+                &egress,
+                overlay.as_ref(),
+                &self.coexistence,
+            )
         } else {
             Vec::new()
         };

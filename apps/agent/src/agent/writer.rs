@@ -144,6 +144,10 @@ impl<K: crate::egress::EgressKernel> crate::egress::EgressKernel for GatedEgress
     fn freshest_handshake_age(&self) -> Result<Option<u64>, meshlet_network::NetworkError> {
         self.inner.freshest_handshake_age()
     }
+
+    fn update_coexistence(&mut self, policy: meshlet_domain::CoexistencePolicy) {
+        self.inner.update_coexistence(policy);
+    }
 }
 
 #[cfg(test)]

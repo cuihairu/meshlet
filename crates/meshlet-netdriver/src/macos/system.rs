@@ -68,6 +68,12 @@ impl MacSystemBackend {
         self
     }
 
+    /// Assembly parity with the Linux/Windows backends: macOS has no
+    /// physical-pin surface yet, so the policy is accepted and ignored.
+    pub fn with_coexistence(self, _policy: meshlet_domain::CoexistencePolicy) -> Self {
+        self
+    }
+
     /// Test hook (mirrors each backend's assembly surface): boringtun commands
     /// are prefixed with `sudo -n`.
     pub fn with_sudo(mut self) -> Self {

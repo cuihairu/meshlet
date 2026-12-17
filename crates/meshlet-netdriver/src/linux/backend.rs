@@ -18,6 +18,9 @@ pub struct LinuxNetworkBackend {
     sudo: bool,
     /// Managed tunnel interface name (default `wg0`).
     pub(super) interface: String,
+    /// Proxy-TUN coexistence policy (`[dataplane.coexistence]`): host-local
+    /// split-tunnel bypasses / proxy upstream pins + yield/pin/off stance.
+    pub(super) coexistence: meshlet_domain::CoexistencePolicy,
 }
 
 impl LinuxNetworkBackend {
@@ -26,7 +29,15 @@ impl LinuxNetworkBackend {
             netns: None,
             sudo: false,
             interface: "wg0".to_string(),
+            coexistence: meshlet_domain::CoexistencePolicy::default(),
         }
+    }
+
+    /// Inject the proxy-TUN coexistence policy (default = `yield`, no extra
+    /// bypasses — identical behaviour when no proxy TUN is present).
+    pub fn with_coexistence(mut self, policy: meshlet_domain::CoexistencePolicy) -> Self {
+        self.coexistence = policy;
+        self
     }
 
     /// Test hook: run commands inside the given network namespace.

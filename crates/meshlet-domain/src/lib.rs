@@ -9,6 +9,7 @@
 
 pub mod auth;
 pub mod build;
+pub mod coexistence;
 pub mod config_state;
 pub mod conflict;
 pub mod entities;
@@ -21,6 +22,8 @@ pub mod task;
 pub mod tokens;
 pub mod totp;
 pub mod trust_boundary;
+
+pub use coexistence::{CoexistencePolicy, ProxyTunMode, PROXY_FAKE_IP_PREFIX};
 
 // Module-split step ③: the auth / networking / presence groups are directories
 // under `auth::`, `networking::`, `presence::`; the original root module paths
