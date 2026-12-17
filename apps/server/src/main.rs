@@ -72,6 +72,11 @@ async fn main() {
     };
 
     info!(bind = %config.bind, overlay = %config.overlay_cidr, "starting meshlet-server");
+    if let Some(warning) =
+        meshlet_config::cleartext_control_plane_warning(&config.bind, config.cookie_secure)
+    {
+        tracing::warn!(bind = %config.bind, cookie_secure = config.cookie_secure, "{warning}");
+    }
     let listener = match tokio::net::TcpListener::bind(&config.bind).await {
         Ok(listener) => listener,
         Err(error) => startup_failure("bind", &config.bind, error),

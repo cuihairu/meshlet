@@ -20,7 +20,8 @@ pub use agent::{
 };
 pub use relay_agent::{RelayAgentConfig, RelayTransportConfig};
 pub use server::{
-    BackupConfig, DataPlaneConfig, ReleaseEntry, ServerConfig, SshDistributeConfig, SshHostOverride,
+    cleartext_control_plane_warning, BackupConfig, DataPlaneConfig, ReleaseEntry, ServerConfig,
+    SshDistributeConfig, SshHostOverride,
 };
 pub use trusted_proxy::{TrustedProxyConfig, TrustedProxyParseError, TrustedProxySource};
 

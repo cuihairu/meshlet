@@ -185,6 +185,34 @@ pub struct SshHostOverride {
     pub port: Option<u16>,
 }
 
+/// Architecture review 2026-12-15 §7.1: a non-loopback cleartext control-plane
+/// listener with `cookie_secure = false` exposes session cookies and bearer
+/// credentials on the wire. Loopback development and HTTPS-terminated reverse
+/// proxies (`cookie_secure = true`) do not warn; wildcard/hostname binds warn
+/// conservatively unless they resolve syntactically to loopback / `localhost`.
+pub fn cleartext_control_plane_warning(bind: &str, cookie_secure: bool) -> Option<String> {
+    if cookie_secure {
+        return None;
+    }
+    let bind = bind.trim();
+    let is_loopback = match bind.parse::<std::net::SocketAddr>() {
+        Ok(addr) => addr.ip().is_loopback(),
+        Err(_) => bind
+            .rsplit_once(':')
+            .map(|(host, _)| {
+                host.trim_matches(['[', ']'])
+                    .eq_ignore_ascii_case("localhost")
+            })
+            .unwrap_or(false),
+    };
+    if is_loopback {
+        return None;
+    }
+    Some(format!(
+        "cleartext HTTP control plane on non-loopback {bind} with cookie_secure=false: session cookies and bearer tokens are exposed on the wire; terminate TLS at a reverse proxy and set cookie_secure = true"
+    ))
+}
+
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
@@ -403,6 +431,29 @@ overlay_cidr = "172.30.0.0/16"
         assert!(!ServerConfig::default().cookie_secure);
         let c = ServerConfig::from_toml("cookie_secure = true").unwrap();
         assert!(c.cookie_secure);
+    }
+
+    #[test]
+    fn non_loopback_cleartext_bind_warns_and_loopback_or_https_do_not() {
+        for bind in [
+            "127.0.0.1:8080",
+            "[::1]:8080",
+            "localhost:8080",
+            "LOCALHOST:8080",
+        ] {
+            assert_eq!(cleartext_control_plane_warning(bind, false), None, "{bind}");
+        }
+        for bind in [
+            "0.0.0.0:8080",
+            "192.168.1.10:8080",
+            "[::]:8080",
+            "203.0.113.5:80",
+        ] {
+            let warning = cleartext_control_plane_warning(bind, false)
+                .unwrap_or_else(|| panic!("expected warning for {bind}"));
+            assert!(warning.contains("cookie_secure = true"), "{warning}");
+            assert_eq!(cleartext_control_plane_warning(bind, true), None, "{bind}");
+        }
     }
 
     #[test]
