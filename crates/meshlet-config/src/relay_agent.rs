@@ -11,6 +11,47 @@ use serde::Deserialize;
 use crate::agent::is_cleartext_non_loopback;
 use crate::{ConfigError, TunnelBackend};
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawRelayTransportConfig {
+    enabled: Option<bool>,
+    listen: Option<String>,
+    tls_cert_file: Option<String>,
+    tls_key_file: Option<String>,
+    server_name: Option<String>,
+    pinned_cert_file: Option<String>,
+}
+
+/// ADR-018 §6.2 TLS-443 carrier settings (`[transport]` on `meshlet-relay-agent`).
+///
+/// Off by default (`enabled = false`): existing relays keep native `wg_udp`
+/// only. When enabled, `tls_cert_file` + `tls_key_file` terminate inbound
+/// TLS-443 UDP fallback streams; `pinned_cert_file` (optional PEM) lets the
+/// dialer pin a self-signed / private-CA peer relay certificate in addition
+/// to `webpki-roots` (certificate verification is never disabled).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelayTransportConfig {
+    pub enabled: bool,
+    pub listen: String,
+    pub tls_cert_file: Option<String>,
+    pub tls_key_file: Option<String>,
+    pub server_name: Option<String>,
+    pub pinned_cert_file: Option<String>,
+}
+
+impl Default for RelayTransportConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            listen: "0.0.0.0:443".into(),
+            tls_cert_file: None,
+            tls_key_file: None,
+            server_name: None,
+            pinned_cert_file: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct RawRelayAgentConfig {
@@ -22,6 +63,7 @@ struct RawRelayAgentConfig {
     private_key_file: Option<String>,
     poll_interval_secs: Option<u64>,
     tunnel_backend: Option<String>,
+    transport: Option<RawRelayTransportConfig>,
 }
 
 /// Validated standalone relay-agent configuration.
@@ -36,6 +78,7 @@ pub struct RelayAgentConfig {
     pub private_key_file: Option<String>,
     pub poll_interval_secs: u64,
     pub tunnel_backend: TunnelBackend,
+    pub transport: RelayTransportConfig,
 }
 
 impl Default for RelayAgentConfig {
@@ -53,6 +96,7 @@ impl Default for RelayAgentConfig {
             private_key_file: None,
             poll_interval_secs: 15,
             tunnel_backend: TunnelBackend::Service,
+            transport: RelayTransportConfig::default(),
         }
     }
 }
@@ -105,6 +149,7 @@ impl RelayAgentConfig {
             .private_key_file
             .map(|p| p.trim().to_string())
             .filter(|p| !p.is_empty());
+        let transport = validate_transport(raw.transport.unwrap_or_default())?;
         Ok(Self {
             server_url: server_url.trim_end_matches('/').to_string(),
             relay_token,
@@ -114,6 +159,7 @@ impl RelayAgentConfig {
             private_key_file,
             poll_interval_secs: raw.poll_interval_secs.unwrap_or(15).max(1),
             tunnel_backend,
+            transport,
         })
     }
 
@@ -122,6 +168,48 @@ impl RelayAgentConfig {
             .map_err(|e| ConfigError::Parse(format!("read {}: {e}", path.display())))?;
         Self::from_toml(&raw)
     }
+}
+
+fn validate_transport(raw: RawRelayTransportConfig) -> Result<RelayTransportConfig, ConfigError> {
+    let listen = raw
+        .listen
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "0.0.0.0:443".into());
+    if listen.parse::<std::net::SocketAddr>().is_err() {
+        return Err(ConfigError::InvalidDataPlane(format!(
+            "transport.listen {listen:?} must be ip:port"
+        )));
+    }
+    let tls_cert_file = raw
+        .tls_cert_file
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let tls_key_file = raw
+        .tls_key_file
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let pinned_cert_file = raw
+        .pinned_cert_file
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let enabled = raw.enabled.unwrap_or(false);
+    if enabled && (tls_cert_file.is_none() || tls_key_file.is_none()) {
+        return Err(ConfigError::InvalidDataPlane(
+            "transport.enabled requires transport.tls_cert_file and transport.tls_key_file".into(),
+        ));
+    }
+    Ok(RelayTransportConfig {
+        enabled,
+        listen,
+        tls_cert_file,
+        tls_key_file,
+        server_name: raw
+            .server_name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        pinned_cert_file,
+    })
 }
 
 #[cfg(test)]
@@ -156,5 +244,40 @@ mod tests {
         )
         .unwrap();
         assert_eq!(https.poll_interval_secs, 1, "poll interval floored at 1s");
+        assert!(!https.transport.enabled);
+    }
+
+    #[test]
+    fn transport_section_validates_listen_and_cert_pair() {
+        let ok = RelayAgentConfig::from_toml(
+            "server_url = \"https://cp.example.com\"\nrelay_token = \"mlr_x\"\n\
+             [transport]\nenabled = true\nlisten = \"127.0.0.1:8443\"\n\
+             tls_cert_file = \"/etc/meshlet/tls.crt\"\ntls_key_file = \"/etc/meshlet/tls.key\"\n\
+             pinned_cert_file = \"/etc/meshlet/peer.crt\"",
+        )
+        .unwrap();
+        assert!(ok.transport.enabled);
+        assert_eq!(ok.transport.listen, "127.0.0.1:8443");
+        assert_eq!(
+            ok.transport.pinned_cert_file.as_deref(),
+            Some("/etc/meshlet/peer.crt")
+        );
+
+        // Mismatched cert/key pair or bad listen address fails closed.
+        assert!(RelayAgentConfig::from_toml(
+            "server_url = \"https://cp.example.com\"\nrelay_token = \"mlr_x\"\n\
+             [transport]\nenabled = true\ntls_cert_file = \"/etc/meshlet/tls.crt\""
+        )
+        .is_err());
+        assert!(RelayAgentConfig::from_toml(
+            "server_url = \"https://cp.example.com\"\nrelay_token = \"mlr_x\"\n\
+             [transport]\nlisten = \"not-an-addr\""
+        )
+        .is_err());
+        assert!(RelayAgentConfig::from_toml(
+            "server_url = \"https://cp.example.com\"\nrelay_token = \"mlr_x\"\n\
+             [transport]\nenabled = true"
+        )
+        .is_err());
     }
 }

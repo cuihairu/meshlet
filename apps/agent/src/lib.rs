@@ -38,6 +38,7 @@ pub mod probe;
 pub mod reconcile;
 pub mod relay_agent;
 pub mod relay_quality;
+pub(crate) mod relay_transport;
 pub mod runner;
 pub mod self_update;
 pub mod server;

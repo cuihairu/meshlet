@@ -18,7 +18,7 @@ pub use agent::{
     AgentConfig, DataplaneConfig, DirectConnectConfig, McpConfig, ProbeConfig, SshConfigSyncConfig,
     TrayConfig, TunnelBackend, UpgradeConfig,
 };
-pub use relay_agent::RelayAgentConfig;
+pub use relay_agent::{RelayAgentConfig, RelayTransportConfig};
 pub use server::{
     BackupConfig, DataPlaneConfig, ReleaseEntry, ServerConfig, SshDistributeConfig, SshHostOverride,
 };

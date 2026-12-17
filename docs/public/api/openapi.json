@@ -4519,6 +4519,10 @@
           "relay_overlay_address": {
             "type": "string"
           },
+          "relay_public_key": {
+            "description": "Owning relay's WireGuard public key (used as `PathAuth.peer_public_key`\nwhen dialing a peer's TLS-443 ingress; public, never hashed).",
+            "type": "string"
+          },
           "revision": {
             "format": "int64",
             "minimum": 0,
@@ -4534,6 +4538,16 @@
                 "type": "null"
               }
             ]
+          },
+          "udp_probe_targets": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RelayUdpProbeTarget"
+            },
+            "description": "Target backbone relay WireGuard public key → native `wg_udp` recovery\nprobe target (excluded from `desired_config_hash`).",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
           }
         },
         "required": [
@@ -4589,6 +4603,23 @@
         },
         "required": [
           "hmac_key_hex"
+        ],
+        "type": "object"
+      },
+      "RelayUdpProbeTarget": {
+        "description": "Native `wg_udp` recovery-probe target for a `tls_443` backbone peer.",
+        "properties": {
+          "endpoint": {
+            "description": "`host:port` of the peer relay's preferred `wg_udp` connector.",
+            "type": "string"
+          },
+          "relay_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "relay_id",
+          "endpoint"
         ],
         "type": "object"
       },

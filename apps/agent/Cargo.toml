@@ -12,6 +12,7 @@ meshlet-netjournal = { workspace = true }
 meshlet-domain = { workspace = true }
 meshlet-publish = { workspace = true }
 meshlet-local-ipc = { workspace = true }
+meshlet-transport = { workspace = true }
 meshlet-updater = { workspace = true }
 tokio = { workspace = true }
 ureq = { workspace = true }

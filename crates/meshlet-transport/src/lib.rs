@@ -24,6 +24,7 @@ pub use frame::{
 };
 pub use ticket::{decode_hmac_key, mint_ticket, verify_ticket, PathAuth, MAX_TICKET_TTL_SECS};
 pub use tls_udp::{
-    crypto_provider, run_tls_udp_ingress, run_udp_over_tls_client, PeerAuthorizer, TlsClientConfig,
-    TlsIngressAuth, TlsServerConfig,
+    crypto_provider, is_wg_handshake_initiation, run_tls_udp_ingress, run_udp_over_tls_client,
+    run_udp_over_tls_client_probed, PeerAuthorizer, TlsClientConfig, TlsIngressAuth,
+    TlsServerConfig, UdpRecoveryProbe,
 };

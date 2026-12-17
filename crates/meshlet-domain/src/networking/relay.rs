@@ -333,6 +333,15 @@ pub struct RelayTransportIngress {
     pub hmac_key_hex: String,
 }
 
+/// Native `wg_udp` recovery-probe target for a `tls_443` backbone peer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RelayUdpProbeTarget {
+    pub relay_id: String,
+    /// `host:port` of the peer relay's preferred `wg_udp` connector.
+    pub endpoint: String,
+}
+
 /// Full desired dataplane plan for a **standalone relay-agent** (ADR-018):
 /// the relay↔relay backbone peers plus every device homed (or backed up) to
 /// this relay. Never carries any WireGuard private key.
@@ -341,6 +350,10 @@ pub struct RelayTransportIngress {
 pub struct RelayPlan {
     pub network_id: String,
     pub relay_id: String,
+    /// Owning relay's WireGuard public key (used as `PathAuth.peer_public_key`
+    /// when dialing a peer's TLS-443 ingress; public, never hashed).
+    #[serde(default)]
+    pub relay_public_key: String,
     pub revision: u64,
     pub listen_port: u16,
     #[cfg_attr(feature = "openapi", schema(value_type = String))]
@@ -360,6 +373,10 @@ pub struct RelayPlan {
     /// rotation never rebuilds the kernel tunnel.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub path_tickets: BTreeMap<String, String>,
+    /// Target backbone relay WireGuard public key → native `wg_udp` recovery
+    /// probe target (excluded from `desired_config_hash`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub udp_probe_targets: BTreeMap<String, RelayUdpProbeTarget>,
     pub desired_config_hash: String,
 }
 
@@ -396,6 +413,8 @@ pub struct RelayPlanInputs<'a> {
     /// Pre-minted TLS-443 path tickets keyed by target relay public key
     /// (not hashed; minted by the server using `meshlet-transport`).
     pub path_tickets: BTreeMap<String, String>,
+    /// Native `wg_udp` probe targets keyed by target relay public key (not hashed).
+    pub udp_probe_targets: BTreeMap<String, RelayUdpProbeTarget>,
 }
 
 /// Compute the complete standalone relay-agent plan (ADR-018 `HubPlan →
@@ -488,6 +507,7 @@ pub fn compute_relay_plan(
     let mut plan = RelayPlan {
         network_id: inputs.network_id.to_string(),
         relay_id: self_relay.id.clone(),
+        relay_public_key: self_relay.public_key.clone(),
         revision: inputs.revision,
         listen_port: inputs.listen_port,
         overlay_cidr: inputs.overlay_cidr,
@@ -498,6 +518,7 @@ pub fn compute_relay_plan(
         device_peers,
         transport_ingress: inputs.transport_ingress,
         path_tickets: inputs.path_tickets,
+        udp_probe_targets: inputs.udp_probe_targets,
         desired_config_hash: String::new(),
     };
     let canonical = serde_json::to_vec(&(
@@ -1238,6 +1259,7 @@ mod tests {
             transport_override: transport,
             transport_ingress: None,
             path_tickets: BTreeMap::new(),
+            udp_probe_targets: BTreeMap::new(),
         };
 
         let p1 = compute_relay_plan(&r1, &all, mk(None)).unwrap();

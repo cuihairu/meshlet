@@ -2639,6 +2639,7 @@ dependencies = [
  "meshlet-netjournal",
  "meshlet-network",
  "meshlet-publish",
+ "meshlet-transport",
  "meshlet-updater",
  "rmcp",
  "semver",

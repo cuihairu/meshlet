@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use meshlet_config::RelayAgentConfig;
 use meshlet_domain::networking::relay::{RelayApplyReceipt, RelayPlan};
@@ -37,6 +37,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::writer::DataPlaneWriter;
+use crate::relay_transport::RelayTransport;
 
 /// Backoff cap for consecutive fetch/reconcile failures (seconds).
 pub const RELAY_BACKOFF_MAX_SECS: u64 = 30;
@@ -174,6 +175,7 @@ pub struct RelayAgent {
     runtime: tokio::runtime::Runtime,
     cancel: CancellationToken,
     http: ureq::Agent,
+    transport: RelayTransport,
 }
 
 impl RelayAgent {
@@ -194,6 +196,7 @@ impl RelayAgent {
             .timeout_write(Duration::from_secs(15))
             .build();
         let ledger_path = RelayLedger::path(Path::new(&config.state_dir));
+        let transport = RelayTransport::new(&config.transport)?;
         Ok(Self {
             config,
             private_key,
@@ -202,6 +205,7 @@ impl RelayAgent {
             runtime,
             cancel: CancellationToken::new(),
             http,
+            transport,
         })
     }
 
@@ -213,15 +217,43 @@ impl RelayAgent {
     /// receipt describing the outcome (apply errors are carried in
     /// `receipt.error` after last-good rollback so the Controller sees them).
     pub fn reconcile_once(&mut self, plan: &RelayPlan) -> RelayApplyReceipt {
-        let local_plan =
+        let mut local_plan =
             relay_plan_to_device_plan(plan, &self.config.interface, self.private_key.clone());
         let ledger = RelayLedger::load(&self.ledger_path);
-        let outcome = self.apply_if_needed(plan, &local_plan, &ledger);
-        let peer_handshakes = self
+        let outcome = (|| {
+            if let Err(error) = self.transport.ensure_ingress(&self.runtime, plan) {
+                // Ingress admission only affects *inbound* TLS fallback; never
+                // break the native WG-UDP data plane because of it.
+                tracing::warn!(%error, "relay TLS-443 ingress unavailable");
+            }
+            let kernel_public_key = if plan.relay_public_key.is_empty() {
+                self.writer
+                    .reader()
+                    .inspect_sync()
+                    .ok()
+                    .and_then(|snapshot| snapshot.local_public_key)
+            } else {
+                None
+            };
+            self.transport
+                .prepare_pumps(&self.runtime, plan, kernel_public_key.as_deref())?;
+            self.transport.rewrite_endpoints(&mut local_plan);
+            self.apply_if_needed(plan, &local_plan, &ledger)
+        })();
+        let handshake_ages = self
             .writer
             .reader()
             .handshake_ages_sync()
-            .unwrap_or_default();
+            .map_err(|e| e.to_string());
+        if outcome.is_ok() {
+            let now_unix = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            self.transport
+                .observe_and_decide(plan, &handshake_ages, now_unix, Instant::now());
+        }
+        let peer_handshakes = handshake_ages.unwrap_or_default();
         match outcome {
             Ok(applied) => {
                 if applied {
@@ -336,7 +368,14 @@ impl RelayAgent {
     /// Fetch the desired plan without blocking shutdown: the blocking HTTP
     /// call runs on the runtime and is dropped immediately on cancellation.
     pub fn fetch_plan(&self) -> Result<RelayPlan, String> {
-        let url = format!("{}/api/v1/agent/relay/desired", self.config.server_url);
+        let url = match self.transport.current_override() {
+            Some(transport) => format!(
+                "{}/api/v1/agent/relay/desired?transport={}",
+                self.config.server_url,
+                transport.as_str()
+            ),
+            None => format!("{}/api/v1/agent/relay/desired", self.config.server_url),
+        };
         let token = self.config.relay_token.clone();
         let http = self.http.clone();
         let cancel = self.cancel.clone();
@@ -446,6 +485,7 @@ impl RelayAgent {
             }
             backoff = (backoff * 2).min(Duration::from_secs(RELAY_BACKOFF_MAX_SECS));
         }
+        self.transport.shutdown();
         self.cancel.cancel();
         tracing::info!("relay-agent stopped");
     }
@@ -491,6 +531,7 @@ mod tests {
         RelayPlan {
             network_id: "net-1".into(),
             relay_id: "r1".into(),
+            relay_public_key: "self-relay".into(),
             revision: 4,
             listen_port: 51820,
             overlay_cidr: "10.240.0.0/24".parse().unwrap(),
@@ -509,6 +550,7 @@ mod tests {
             }],
             transport_ingress: None,
             path_tickets: Default::default(),
+            udp_probe_targets: Default::default(),
             device_peers: vec![
                 RelayDevicePeer {
                     device_id: "dev-a".into(),

@@ -301,6 +301,7 @@ mod netns_e2e {
         let plan = RelayPlan {
             network_id: "net-1".into(),
             relay_id: "relay-1".into(),
+            relay_public_key: "self-relay".into(),
             revision: 1,
             listen_port: 51820,
             overlay_cidr: "10.240.60.0/24".parse().unwrap(),
@@ -319,6 +320,7 @@ mod netns_e2e {
             }],
             transport_ingress: None,
             path_tickets: Default::default(),
+            udp_probe_targets: Default::default(),
             device_peers: vec![RelayDevicePeer {
                 device_id: "client-1".into(),
                 public_key: client_pub.clone(),

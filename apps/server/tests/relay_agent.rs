@@ -504,6 +504,8 @@ async fn tls443_path_tickets_transport_override_and_pre026_key_backfill() {
         json!(r1_key_hex),
         "only r1's own ingress key is delivered to r1"
     );
+    assert_eq!(plan["relay_public_key"], json!(key(1)));
+    assert_eq!(plan["udp_probe_targets"][key(2)]["relay_id"], json!(r2));
     assert_ne!(r1_key_hex, r2_key_hex);
     let ticket = plan["path_tickets"][key(2)].as_str().unwrap();
     let live_r2_key_hex = h

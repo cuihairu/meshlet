@@ -25,7 +25,7 @@ use meshlet_domain::auth::rbac::NetworkRole;
 use meshlet_domain::generate_token;
 use meshlet_domain::networking::relay::{
     compute_relay_plan, RelayApplyReceipt, RelayDeviceInput, RelayPlan, RelayPlanInputs,
-    RelayStatus, RelayTransportIngress, TransportProtocol,
+    RelayStatus, RelayTransportIngress, RelayUdpProbeTarget, TransportProtocol,
 };
 use meshlet_domain::{token_hash, NetworkId, RouteMode};
 use serde::{Deserialize, Serialize};
@@ -367,16 +367,26 @@ fn build_relay_plan(
         .map(|r| r.revision)
         .unwrap_or(0);
 
-    let (transport_ingress, path_tickets) = if include_agent_secrets {
+    let (transport_ingress, path_tickets, udp_probe_targets) = if include_agent_secrets {
         let ingress = mesh
             .relay_ingress_key(&auth.relay_id)
             .map(|k| RelayTransportIngress {
                 hmac_key_hex: k.to_string(),
             });
         let mut tickets = BTreeMap::new();
+        let mut probes = BTreeMap::new();
         let now_unix = chrono::Utc::now().timestamp();
         let expires = now_unix.saturating_add(meshlet_transport::MAX_TICKET_TTL_SECS);
         for peer in relays.iter().filter(|r| r.id != auth.relay_id) {
+            if let Some(udp) = peer.select_connector(Some(TransportProtocol::WgUdp)) {
+                probes.insert(
+                    peer.public_key.clone(),
+                    RelayUdpProbeTarget {
+                        relay_id: peer.id.clone(),
+                        endpoint: udp.authority(),
+                    },
+                );
+            }
             if peer
                 .select_connector(Some(TransportProtocol::Tls443))
                 .is_none()
@@ -393,9 +403,9 @@ fn build_relay_plan(
                     .map_err(|e| AgentApiError::Internal(format!("mint relay path ticket: {e}")))?;
             tickets.insert(peer.public_key.clone(), ticket);
         }
-        (ingress, tickets)
+        (ingress, tickets, probes)
     } else {
-        (None, BTreeMap::new())
+        (None, BTreeMap::new(), BTreeMap::new())
     };
 
     compute_relay_plan(
@@ -414,6 +424,7 @@ fn build_relay_plan(
             transport_override,
             transport_ingress,
             path_tickets,
+            udp_probe_targets,
         },
     )
     .map_err(|e| AgentApiError::Internal(format!("build relay plan: {e}")))
