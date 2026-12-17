@@ -29,6 +29,9 @@ pub enum AuthApiError {
     AlreadyBootstrapped,
     #[error("login rate limit exceeded; retry later")]
     RateLimited,
+    /// ADR-017: an upstream identity provider (OIDC/LDAP) is unreachable or failing.
+    #[error("{0}")]
+    BadGateway(String),
     #[error("{0}")]
     Internal(String),
 }
@@ -71,6 +74,7 @@ impl IntoResponse for AuthApiError {
                 ErrorCode::TooManyRequests,
                 "login rate limit exceeded; retry later".into(),
             ),
+            AuthApiError::BadGateway(m) => (StatusCode::BAD_GATEWAY, ErrorCode::Internal, m),
             AuthApiError::Internal(m) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Internal, m)
             }

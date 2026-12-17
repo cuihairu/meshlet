@@ -1,6 +1,6 @@
 # ADR-017: External Identity Providers (OIDC / LDAP)
 
-Status: Proposed 2026-12-15 (source: docs/analysis/architecture-review-2026-12-15.md §6.5)
+Status: Accepted 2026-12-15 (source: docs/analysis/architecture-review-2026-12-15.md §6.5); login-time slice implemented 2026-12-17 (migration `023_external_identity.sql`, `meshlet_domain::auth::external`, `auth::oidc` / `auth::ldap` / `auth::external_store` / `auth::external`; SCIM / scheduled sync remains deferred below)
 
 ## Context
 

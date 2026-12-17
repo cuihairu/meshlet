@@ -24,7 +24,11 @@
 pub(crate) mod accounts;
 pub(crate) mod endpoints;
 mod error;
+pub(crate) mod external;
+pub(crate) mod external_store;
 mod extract;
+pub(crate) mod ldap;
+pub(crate) mod oidc;
 pub(crate) mod rbac_store;
 mod store;
 
@@ -41,6 +45,15 @@ pub(crate) use endpoints::{
     SessionResponse, TotpEnrollResponse, TotpStatusResponse,
 };
 pub use error::AuthApiError;
+pub(crate) use external::{
+    approve_pending_external_handler, create_group_mapping_handler, create_provider_handler,
+    delete_group_mapping_handler, delete_provider_handler, ldap_login_handler,
+    list_account_role_grants_handler, list_admin_providers_handler,
+    list_external_identities_handler, list_group_mappings_handler, list_pending_external_handler,
+    list_public_providers_handler, oidc_callback_handler, oidc_start_handler,
+    reject_pending_external_handler, test_provider_handler, unlink_external_identity_handler,
+    update_provider_handler, OidcFlowStore,
+};
 pub use extract::{
     AccountManagerUser, AuthenticatedUser, CsrfHeader, InstanceOwnerUser, WriteUser,
 };
@@ -132,6 +145,8 @@ pub struct AppState {
     /// P1 server scaling: version-keyed device-plan cache (invalidated by
     /// per-network plan epochs + the SSH-inputs epoch; never serves a stale plan).
     pub plan_cache: Arc<crate::plan_cache::DevicePlanCache>,
+    /// ADR-017: single-use, TTL-bounded in-flight OIDC PKCE flows.
+    pub oidc_flows: Arc<OidcFlowStore>,
 }
 
 pub type SharedAppState = Arc<AppState>;
@@ -168,6 +183,7 @@ impl AppState {
             trusted_proxies: meshlet_config::TrustedProxyConfig::default(),
             release_index: Vec::new(),
             plan_cache: Arc::new(crate::plan_cache::DevicePlanCache::new()),
+            oidc_flows: Arc::new(OidcFlowStore::default()),
         }
     }
 

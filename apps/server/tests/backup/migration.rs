@@ -105,6 +105,16 @@ async fn version_eight_backup_is_upgraded_in_staging_before_restore() {
     ] {
         sqlx::query(stmt).execute(&pool).await.unwrap();
     }
+    // 023_external_identity: drop the ADR-017 tables so staged restore re-runs 023.
+    for stmt in [
+        "DROP TABLE role_grants",
+        "DROP TABLE pending_external_logins",
+        "DROP TABLE group_role_mappings",
+        "DROP TABLE external_identities",
+        "DROP TABLE identity_providers",
+    ] {
+        sqlx::query(stmt).execute(&pool).await.unwrap();
+    }
     sqlx::query("DELETE FROM _sqlx_migrations WHERE version >= 9")
         .execute(&pool)
         .await
@@ -136,7 +146,7 @@ async fn version_eight_backup_is_upgraded_in_staging_before_restore() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(version, 22);
+    assert_eq!(version, 23);
     let default_segments: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM segments")
         .fetch_one(&pool)
         .await

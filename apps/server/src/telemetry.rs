@@ -127,7 +127,7 @@ impl From<&AuthApiError> for ErrorCategory {
             AuthApiError::InvalidInput(_) => ErrorCategory::Validation,
             AuthApiError::AlreadyBootstrapped => ErrorCategory::Conflict,
             AuthApiError::RateLimited => ErrorCategory::RateLimited,
-            AuthApiError::Internal(_) => ErrorCategory::Internal,
+            AuthApiError::BadGateway(_) | AuthApiError::Internal(_) => ErrorCategory::Internal,
         }
     }
 }

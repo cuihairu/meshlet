@@ -118,10 +118,14 @@ async fn segment_default_migration_repairs_missing_rows_and_assignments() {
 async fn schema_stores_no_private_key_material() {
     // ADR-010 / §11.2: private keys never leave the client, so no private key column exists at the schema level.
     //
-    // Exemption: `users.totp_secret` (014_user_totp). RFC 6238 requires the server to hold the TOTP
-    // shared key to verify codes -- this is a **symmetric** shared key, a different class from the
-    // WireGuard **asymmetric private key** that ADR-010 targets; the private-key/seed checks stay strict, and
-    // `secret` columns are now checked table by table, column by column (only totp_secret is allowed, it is not a blanket pass for all secret columns).
+    // Exemptions are explicit (table, column) pairs of server-held symmetric /
+    // upstream connector credentials — never WireGuard node private keys and
+    // never raw session / invitation / API tokens:
+    // - `users.totp_secret` (014): RFC 6238 TOTP shared key for local 2FA checks;
+    // - `identity_providers.client_secret` / `ldap_bind_password` (023, ADR-017):
+    //   upstream OIDC confidential-client secret / LDAP service-account bind
+    //   password — write-only in the admin API (never serialized to clients);
+    // - `users.password_hash` (001): Argon2id PHC digest for local rescue login.
     let pool = db().await;
     let all = table_sql(&pool).await;
     assert!(
@@ -129,12 +133,26 @@ async fn schema_stores_no_private_key_material() {
         "schema must not contain private key columns: {all}"
     );
     assert!(!all.contains("seed"));
-    const SECRET_EXEMPT: [&str; 1] = ["totp_secret"];
+    const SECRET_EXEMPT: [(&str, &str); 3] = [
+        ("users", "totp_secret"),
+        ("identity_providers", "client_secret"),
+        ("identity_providers", "ldap_bind_password"),
+    ];
+    const PASSWORD_EXEMPT: [(&str, &str); 3] = [
+        ("users", "password_hash"),
+        ("users", "must_change_password"), // 0/1 flag (022), not a password
+        ("identity_providers", "ldap_bind_password"),
+    ];
     for table in tables(&pool).await {
         for col in columns(&pool, &table).await {
             assert!(
-                !col.contains("secret") || SECRET_EXEMPT.contains(&col.as_str()),
+                !col.contains("secret") || SECRET_EXEMPT.contains(&(table.as_str(), col.as_str())),
                 "unexpected secret column {table}.{col}"
+            );
+            assert!(
+                !col.contains("password")
+                    || PASSWORD_EXEMPT.contains(&(table.as_str(), col.as_str())),
+                "unexpected password column {table}.{col}"
             );
         }
     }
@@ -389,11 +407,16 @@ async fn migrations_are_idempotent_across_reopens() {
     // 016 only adds columns to tasks (confirmed_at/rejected_at/parent_task_id), no new table;
     // 018 adds netcheck_runs and 020 adds netcheck_current.
     let tables = tables(&pool).await;
-    assert_eq!(tables.len(), 31);
+    assert_eq!(tables.len(), 36);
     for expected in [
         "network_members",
         "registration_policy",
         "account_invitations",
+        "identity_providers",
+        "external_identities",
+        "group_role_mappings",
+        "pending_external_logins",
+        "role_grants",
         "netcheck_current",
     ] {
         assert!(tables.contains(&expected.to_string()), "{tables:?}");

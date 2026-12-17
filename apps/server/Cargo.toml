@@ -18,6 +18,14 @@ chrono = { workspace = true }
 sha2 = { workspace = true }
 sqlx = { workspace = true }
 tower-http = { workspace = true }
+# ADR-017: OIDC discovery/JWKS/token HTTP + RS256/ES256 verification (already
+# in the workspace lockfile via rustls / agent self-update).
+ureq = { workspace = true }
+base64 = { workspace = true }
+ring = { workspace = true }
+url = { workspace = true }
+rustls = { workspace = true }
+webpki-roots = { workspace = true }
 meshlet-api-types = { workspace = true, features = ["openapi"] }
 meshlet-config = { workspace = true }
 # `openapi` turns on the `ToSchema` derives that make the published document
@@ -33,7 +41,6 @@ meshlet-updater = { workspace = true }
 tower = { workspace = true }
 http-body-util = { workspace = true }
 meshlet-agent = { workspace = true }
-ureq = { workspace = true }
 
 [build-dependencies]
 winresource = "0.1"

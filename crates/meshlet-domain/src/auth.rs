@@ -6,6 +6,7 @@
 //! - login rate limiting is an in-process fixed window (single-VPS deployment, ADR-002), counted per key (e.g. IP+email);
 //! - **no default admin password**: the first admin can only be created via the "empty-DB bootstrap" (§11.4).
 
+pub mod external;
 pub mod invites;
 pub mod qr;
 pub mod rbac;

@@ -496,6 +496,54 @@ impl AuthStore {
         Ok(())
     }
 
+    /// ADR-017: atomically consume a pre-issued local invitation for an
+    /// external login (marks `used_at`, inserts the external-only account
+    /// with the invitation's role, and grants its network role if any).
+    pub async fn redeem_invitation_for_external(
+        &self,
+        invite: &AccountInvitationRow,
+        user: &User,
+        now: &Timestamp,
+    ) -> Result<(), RbacStoreError> {
+        let mut tx = self.pool.begin().await?;
+        let used = sqlx::query(
+            "UPDATE account_invitations SET used_at = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL",
+        )
+        .bind(now.as_str())
+        .bind(&invite.id)
+        .execute(&mut *tx)
+        .await?;
+        if used.rows_affected() != 1 {
+            return Err(RbacStoreError::InvitationInvalid);
+        }
+        sqlx::query(
+            "INSERT INTO users (id, email, password_hash, created_at, instance_role, status, must_change_password) \
+             VALUES (?, ?, ?, ?, ?, 'active', 0)",
+        )
+        .bind(&user.id.0)
+        .bind(&user.email)
+        .bind(&user.password_hash)
+        .bind(user.created_at.as_str())
+        .bind(invite.instance_role.as_str())
+        .execute(&mut *tx)
+        .await?;
+        if let (Some(net), Some(role)) = (&invite.network_id, invite.network_role) {
+            sqlx::query(
+                "INSERT INTO network_members (network_id, user_id, role, granted_by, created_at) \
+                 VALUES (?, ?, ?, ?, ?)",
+            )
+            .bind(net)
+            .bind(&user.id.0)
+            .bind(role.as_str())
+            .bind(&invite.invited_by.0)
+            .bind(now.as_str())
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     // ---------------------------------------------------- invitations ----
 
     pub async fn create_account_invitation(

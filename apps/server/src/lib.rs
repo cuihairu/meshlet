@@ -170,6 +170,67 @@ pub fn router(state: SharedAppState) -> Router {
             "/api/v1/networks/{network_id}/members/{user_id}",
             delete(auth::delete_network_member_handler),
         )
+        // ADR-017: external identity providers (OIDC / LDAP).
+        .route(
+            "/api/v1/auth/external/providers",
+            get(auth::list_public_providers_handler),
+        )
+        .route(
+            "/api/v1/auth/oidc/{provider_id}/start",
+            get(auth::oidc_start_handler),
+        )
+        .route(
+            "/api/v1/auth/oidc/{provider_id}/callback",
+            get(auth::oidc_callback_handler),
+        )
+        .route(
+            "/api/v1/auth/ldap/{provider_id}/login",
+            post(auth::ldap_login_handler),
+        )
+        .route(
+            "/api/v1/auth/admin/providers",
+            post(auth::create_provider_handler).get(auth::list_admin_providers_handler),
+        )
+        .route(
+            "/api/v1/auth/admin/providers/{provider_id}",
+            put(auth::update_provider_handler).delete(auth::delete_provider_handler),
+        )
+        .route(
+            "/api/v1/auth/admin/providers/{provider_id}/test",
+            post(auth::test_provider_handler),
+        )
+        .route(
+            "/api/v1/auth/admin/providers/{provider_id}/mappings",
+            post(auth::create_group_mapping_handler).get(auth::list_group_mappings_handler),
+        )
+        .route(
+            "/api/v1/auth/admin/mappings/{mapping_id}",
+            delete(auth::delete_group_mapping_handler),
+        )
+        .route(
+            "/api/v1/auth/admin/pending-external",
+            get(auth::list_pending_external_handler),
+        )
+        .route(
+            "/api/v1/auth/admin/pending-external/approve",
+            post(auth::approve_pending_external_handler),
+        )
+        .route(
+            "/api/v1/auth/admin/pending-external/reject",
+            post(auth::reject_pending_external_handler),
+        )
+        .route(
+            "/api/v1/auth/admin/external-identities",
+            get(auth::list_external_identities_handler),
+        )
+        .route(
+            "/api/v1/auth/admin/external-identities/{provider_id}/{user_id}",
+            delete(auth::unlink_external_identity_handler),
+        )
+        .route(
+            "/api/v1/auth/admin/accounts/{user_id}/role-grants",
+            get(auth::list_account_role_grants_handler),
+        )
         .route(
             "/api/v1/networks",
             post(create_network_handler).get(list_networks_handler),

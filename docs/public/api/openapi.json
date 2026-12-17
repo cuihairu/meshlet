@@ -40,6 +40,95 @@
         ],
         "type": "object"
       },
+      "AdminProviderView": {
+        "properties": {
+          "client_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "groups_claim": {
+            "type": "string"
+          },
+          "has_client_secret": {
+            "type": "boolean"
+          },
+          "has_ldap_bind_password": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ProviderKind"
+          },
+          "ldap_bind_dn": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ldap_group_attr": {
+            "type": "string"
+          },
+          "ldap_id_attr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ldap_starttls": {
+            "type": "boolean"
+          },
+          "ldap_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ldap_user_base": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ldap_user_filter": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "onboarding": {
+            "$ref": "#/components/schemas/OnboardingPolicy"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "enabled",
+          "onboarding",
+          "has_client_secret",
+          "ldap_starttls",
+          "has_ldap_bind_password",
+          "ldap_group_attr",
+          "groups_claim"
+        ],
+        "type": "object"
+      },
       "AliasView": {
         "properties": {
           "alias_cidr": {
@@ -575,6 +664,44 @@
         "required": [
           "token_id",
           "token"
+        ],
+        "type": "object"
+      },
+      "CreateGroupMappingRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "group_name": {
+            "type": "string"
+          },
+          "instance_role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InstanceRole"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "network_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "network_role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NetworkRole"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "group_name"
         ],
         "type": "object"
       },
@@ -1671,6 +1798,58 @@
         ],
         "type": "object"
       },
+      "ExternalIdentityView": {
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "external_key": {
+            "type": "string"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider_id",
+          "external_key",
+          "user_id",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "ExternalLoginResponse": {
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
       "Finding": {
         "description": "One named root-cause finding with its targeted fix.",
         "properties": {
@@ -1709,6 +1888,59 @@
           "udp"
         ],
         "type": "string"
+      },
+      "GroupMappingView": {
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "group_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "instance_role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InstanceRole"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "network_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "network_role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NetworkRole"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "provider_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "provider_id",
+          "group_name",
+          "created_by",
+          "created_at"
+        ],
+        "type": "object"
       },
       "HealthState": {
         "enum": [
@@ -2127,6 +2359,22 @@
           "invited_by",
           "created_at",
           "expires_at"
+        ],
+        "type": "object"
+      },
+      "LdapLoginRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "password"
         ],
         "type": "object"
       },
@@ -2631,6 +2879,16 @@
         ],
         "type": "object"
       },
+      "OnboardingPolicy": {
+        "description": "Per-provider onboarding policy (independent of ADR-016 local registration\nmode: local registration can be `closed` while a corporate IdP is `allowed`).",
+        "enum": [
+          "disabled",
+          "invite",
+          "pending",
+          "allowed"
+        ],
+        "type": "string"
+      },
       "Overall": {
         "description": "Overall verdict of one netcheck run.\n`Unknown` = no evidence at all was collected — absence of evidence is not\nhealth (§7.5), so it is explicitly distinct from [Overall::Healthy].",
         "enum": [
@@ -2742,6 +3000,68 @@
         "required": [
           "device_id",
           "name"
+        ],
+        "type": "object"
+      },
+      "PendingExternalActionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "external_key": {
+            "type": "string"
+          },
+          "provider_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider_id",
+          "external_key"
+        ],
+        "type": "object"
+      },
+      "PendingExternalView": {
+        "properties": {
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "external_key": {
+            "type": "string"
+          },
+          "first_seen_at": {
+            "type": "string"
+          },
+          "groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "last_seen_at": {
+            "type": "string"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "provider_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider_id",
+          "provider_name",
+          "external_key",
+          "groups",
+          "first_seen_at",
+          "last_seen_at"
         ],
         "type": "object"
       },
@@ -2933,6 +3253,48 @@
             "type": "object"
           }
         ]
+      },
+      "ProviderHealthView": {
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "healthy": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "healthy",
+          "detail"
+        ],
+        "type": "object"
+      },
+      "ProviderKind": {
+        "description": "External provider kind.",
+        "enum": [
+          "oidc",
+          "ldap"
+        ],
+        "type": "string"
+      },
+      "PublicProviderView": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ProviderKind"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind"
+        ],
+        "type": "object"
       },
       "PublishCheckRequest": {
         "properties": {
@@ -3807,6 +4169,29 @@
         ],
         "type": "object"
       },
+      "RoleGrantView": {
+        "properties": {
+          "granted_at": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "role",
+          "source",
+          "granted_at"
+        ],
+        "type": "object"
+      },
       "RouteConfig": {
         "properties": {
           "destination": {
@@ -4521,6 +4906,98 @@
         ],
         "type": "object"
       },
+      "UpsertProviderRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "client_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client_secret": {
+            "description": "Write-only; omitted on update keeps the stored secret.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "groups_claim": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "issuer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ProviderKind"
+          },
+          "ldap_bind_dn": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ldap_bind_password": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ldap_group_attr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ldap_id_attr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ldap_starttls": {
+            "type": "boolean"
+          },
+          "ldap_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ldap_user_base": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ldap_user_filter": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "onboarding": {
+            "$ref": "#/components/schemas/OnboardingPolicy"
+          }
+        },
+        "required": [
+          "name",
+          "kind"
+        ],
+        "type": "object"
+      },
       "WgPeerDiagnostic": {
         "description": "One wg-mlt interface reading (R-DIAG \"wg show: peer/handshake/traffic\").",
         "properties": {
@@ -5155,6 +5632,445 @@
         ]
       }
     },
+    "/api/v1/auth/admin/accounts/{user_id}/role-grants": {
+      "get": {
+        "operationId": "list_account_role_grants_handler",
+        "parameters": [
+          {
+            "description": "user_id",
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RoleGrantView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "`GET /api/v1/auth/admin/accounts/{user_id}/role-grants`: auditable role\nprovenance (`local` vs `provider:<id>:<group>`).",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/admin/external-identities": {
+      "get": {
+        "operationId": "list_external_identities_handler",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ExternalIdentityView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/admin/external-identities/{provider_id}/{user_id}": {
+      "delete": {
+        "operationId": "unlink_external_identity_handler",
+        "parameters": [
+          {
+            "description": "provider_id",
+            "in": "path",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "user_id",
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/admin/mappings/{mapping_id}": {
+      "delete": {
+        "operationId": "delete_group_mapping_handler",
+        "parameters": [
+          {
+            "description": "mapping_id",
+            "in": "path",
+            "name": "mapping_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/admin/pending-external": {
+      "get": {
+        "operationId": "list_pending_external_handler",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PendingExternalView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/admin/pending-external/approve": {
+      "post": {
+        "operationId": "approve_pending_external_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PendingExternalActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalLoginResponse"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "`POST /api/v1/auth/admin/pending-external/approve`: provision the queued\nexternal identity as a `member` (plus its mapped group grants) and link it.",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/admin/pending-external/reject": {
+      "post": {
+        "operationId": "reject_pending_external_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PendingExternalActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/admin/providers": {
+      "get": {
+        "operationId": "list_admin_providers_handler",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AdminProviderView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      },
+      "post": {
+        "operationId": "create_provider_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertProviderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminProviderView"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/admin/providers/{provider_id}": {
+      "delete": {
+        "operationId": "delete_provider_handler",
+        "parameters": [
+          {
+            "description": "provider_id",
+            "in": "path",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      },
+      "put": {
+        "operationId": "update_provider_handler",
+        "parameters": [
+          {
+            "description": "provider_id",
+            "in": "path",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertProviderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminProviderView"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/admin/providers/{provider_id}/mappings": {
+      "get": {
+        "operationId": "list_group_mappings_handler",
+        "parameters": [
+          {
+            "description": "provider_id",
+            "in": "path",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/GroupMappingView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      },
+      "post": {
+        "operationId": "create_group_mapping_handler",
+        "parameters": [
+          {
+            "description": "provider_id",
+            "in": "path",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateGroupMappingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupMappingView"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/admin/providers/{provider_id}/test": {
+      "post": {
+        "operationId": "test_provider_handler",
+        "parameters": [
+          {
+            "description": "provider_id",
+            "in": "path",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderHealthView"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "`POST /api/v1/auth/admin/providers/{id}/test`: probe OIDC discovery + JWKS,\nor LDAP connect (+ StartTLS) + service bind — surfaces degraded/failing\nproviders in the console without reading server logs.",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/api/v1/auth/bootstrap": {
       "post": {
         "operationId": "bootstrap_handler",
@@ -5181,6 +6097,30 @@
           }
         },
         "summary": "`POST /api/v1/auth/bootstrap`: only usable on an empty database; creates the first admin and logs in immediately.",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/external/providers": {
+      "get": {
+        "operationId": "list_public_providers_handler",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PublicProviderView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "`GET /api/v1/auth/external/providers` (public: login-page buttons only).",
         "tags": [
           "auth"
         ]
@@ -5271,6 +6211,48 @@
         ]
       }
     },
+    "/api/v1/auth/ldap/{provider_id}/login": {
+      "post": {
+        "operationId": "ldap_login_handler",
+        "parameters": [
+          {
+            "description": "provider_id",
+            "in": "path",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LdapLoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalLoginResponse"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "`POST /api/v1/auth/ldap/{provider_id}/login`: service-bind → search →\nuser-bind verify → Meshlet session (never logs or stores the password).",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/api/v1/auth/login": {
       "post": {
         "operationId": "login_handler",
@@ -5339,6 +6321,70 @@
           }
         },
         "summary": "`GET /api/v1/auth/me`: returns the current session user.",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/oidc/{provider_id}/callback": {
+      "get": {
+        "operationId": "oidc_callback_handler",
+        "parameters": [
+          {
+            "description": "provider_id",
+            "in": "path",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "`GET /api/v1/auth/oidc/{provider_id}/callback`: verifies state + PKCE +\nJWKS signature + pinned claims, then issues Meshlet's own session cookie.",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/oidc/{provider_id}/start": {
+      "get": {
+        "operationId": "oidc_start_handler",
+        "parameters": [
+          {
+            "description": "provider_id",
+            "in": "path",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "`GET /api/v1/auth/oidc/{provider_id}/start`: 302 to the IdP with PKCE S256.",
         "tags": [
           "auth"
         ]
