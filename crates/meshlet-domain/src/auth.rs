@@ -8,6 +8,7 @@
 
 pub mod invites;
 pub mod qr;
+pub mod rbac;
 
 use std::collections::HashMap;
 use std::time::Duration;

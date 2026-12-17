@@ -92,6 +92,19 @@ async fn version_eight_backup_is_upgraded_in_staging_before_restore() {
         .execute(&pool)
         .await
         .unwrap();
+    // 022_account_rbac: roll back the ADR-016 tables/columns so re-running 022
+    // during the staged restore does not hit duplicate tables/columns.
+    for stmt in [
+        "DROP TABLE account_invitations",
+        "DROP TABLE registration_policy",
+        "DROP TABLE network_members",
+        "ALTER TABLE networks DROP COLUMN owner_id",
+        "ALTER TABLE users DROP COLUMN must_change_password",
+        "ALTER TABLE users DROP COLUMN status",
+        "ALTER TABLE users DROP COLUMN instance_role",
+    ] {
+        sqlx::query(stmt).execute(&pool).await.unwrap();
+    }
     sqlx::query("DELETE FROM _sqlx_migrations WHERE version >= 9")
         .execute(&pool)
         .await
@@ -123,7 +136,7 @@ async fn version_eight_backup_is_upgraded_in_staging_before_restore() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(version, 21);
+    assert_eq!(version, 22);
     let default_segments: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM segments")
         .fetch_one(&pool)
         .await

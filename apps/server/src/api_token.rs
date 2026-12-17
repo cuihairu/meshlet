@@ -186,17 +186,21 @@ impl ApiTokenStore {
         raw_token: &str,
         now: &Timestamp,
     ) -> Result<Option<(UserId, TokenScope)>, sqlx::Error> {
-        let row = sqlx::query_as::<_, (String, String, Option<String>, Option<String>)>(
-            "SELECT user_id, scopes, revoked_at, last_used_at
-             FROM api_tokens WHERE token_hash = ?",
+        // ADR-016: join `users` so a deactivated account's API tokens stop
+        // authenticating immediately.
+        let row = sqlx::query_as::<_, (String, String, Option<String>, Option<String>, String)>(
+            "SELECT t.user_id, t.scopes, t.revoked_at, t.last_used_at, u.status \
+             FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?",
         )
         .bind(token_hash(raw_token))
         .fetch_optional(&self.pool)
         .await?;
-        let Some((user_id, scopes, revoked_at, last_used_at)) = row else {
+        let Some((user_id, scopes, revoked_at, last_used_at, user_status)) = row else {
             return Ok(None);
         };
-        if revoked_at.is_some() {
+        if revoked_at.is_some()
+            || user_status != meshlet_domain::auth::rbac::AccountStatus::Active.as_str()
+        {
             return Ok(None);
         }
         let Some(scope) = TokenScope::parse(&scopes) else {
@@ -228,6 +232,22 @@ impl ApiTokenStore {
                 .execute(&self.pool)
                 .await?;
         Ok(result.rows_affected() > 0)
+    }
+
+    /// ADR-016: revoke every token of a deactivated account immediately.
+    pub async fn revoke_all_for_user(
+        &self,
+        user_id: &UserId,
+        at: &Timestamp,
+    ) -> Result<u64, sqlx::Error> {
+        let result = sqlx::query(
+            "UPDATE api_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+        )
+        .bind(at.as_str())
+        .bind(&user_id.0)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
     }
 }
 

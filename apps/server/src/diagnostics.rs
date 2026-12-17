@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::{AuthenticatedUser, CsrfHeader, SharedAppState, WriteUser};
 use crate::service::{self, ServiceError};
+use meshlet_domain::auth::rbac::NetworkRole;
 
 // ---------------------------------------------------------------------------
 // Report structure
@@ -904,6 +905,9 @@ pub async fn run_diagnostics_handler(
     CsrfHeader: CsrfHeader,
     Path(network_id): Path<String>,
 ) -> Result<Json<DiagnosticsReport>, ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state.persist.lock().await;
     let now = service::now();
     // alias rows (the input to item 10 of §12.7) come from the DB (produced by
@@ -962,9 +966,12 @@ pub async fn run_diagnostics_handler(
 )]
 pub async fn get_diagnostics_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     Path(network_id): Path<String>,
 ) -> Result<Json<DiagnosticsReport>, ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
+        .await?;
     {
         let guard = state.mesh.lock().unwrap();
         service::require_network(&guard, &network_id)?;
@@ -1007,9 +1014,12 @@ const NETCHECK_AGGREGATE_WINDOW: u32 = 2000;
 )]
 pub async fn get_netcheck_aggregate_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     Path(network_id): Path<String>,
 ) -> Result<Json<meshlet_operations::persist::NetCheckAggregate>, ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
+        .await?;
     {
         let guard = state.mesh.lock().unwrap();
         service::require_network(&guard, &network_id)?;

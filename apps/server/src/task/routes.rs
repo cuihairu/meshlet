@@ -12,6 +12,7 @@ use crate::service::{MeshState, ServiceError};
 
 use super::dispatch::{ack, assign, confirm, pending_for, record_result, retry};
 use super::models::{AssignTaskRequest, TaskResultReport, TaskView};
+use meshlet_domain::auth::rbac::NetworkRole;
 
 /// List tasks per network (stable ordering by creation time; ties within the same second are broken by id —
 /// `created_at` has second-level precision and `tasks` is a HashMap, so without the id tiebreak the order would
@@ -56,6 +57,9 @@ pub(crate) async fn assign_handler(
     Path(network_id): Path<String>,
     Json(req): Json<AssignTaskRequest>,
 ) -> Result<(StatusCode, Json<TaskView>), ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state.persist.lock().await;
     let (view, record, new_seq, created) = {
         let mut guard = state.mesh.lock().unwrap();
@@ -98,9 +102,12 @@ pub(crate) async fn assign_handler(
 )]
 pub(crate) async fn list_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user_id): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     Path(network_id): Path<String>,
 ) -> Result<Json<Vec<TaskView>>, ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
+        .await?;
     let guard = state.mesh.lock().unwrap();
     Ok(Json(list_network(&guard, &network_id)))
 }
@@ -126,6 +133,9 @@ pub(crate) async fn confirm_handler(
     CsrfHeader: CsrfHeader,
     Path((network_id, task_id)): Path<(String, String)>,
 ) -> Result<(StatusCode, Json<TaskView>), ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state.persist.lock().await;
     let (record, newly) = {
         let mut guard = state.mesh.lock().unwrap();
@@ -190,6 +200,9 @@ pub(crate) async fn retry_handler(
     CsrfHeader: CsrfHeader,
     Path((network_id, task_id)): Path<(String, String)>,
 ) -> Result<(StatusCode, Json<TaskView>), ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state.persist.lock().await;
     let (record, new_seq, orig) = {
         let mut guard = state.mesh.lock().unwrap();

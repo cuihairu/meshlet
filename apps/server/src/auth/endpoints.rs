@@ -40,6 +40,10 @@ pub struct SessionResponse {
     pub two_factor_required: bool,
     /// TOTP is enabled for this user (the client uses this to decide whether to show the enrollment flow).
     pub two_factor_enabled: bool,
+    /// ADR-016: an admin-issued temporary password must be changed before
+    /// using the console (`POST /api/v1/auth/password`).
+    #[serde(default)]
+    pub must_change_password: bool,
 }
 
 /// Request body for TOTP enrollment/activation/disabling.
@@ -71,7 +75,10 @@ pub struct TotpEnrollResponse {
 }
 
 /// Create a session and set the cookie.
-async fn open_session(state: &AppState, user_id: &UserId) -> Result<HeaderMap, AuthApiError> {
+pub(super) async fn open_session(
+    state: &AppState,
+    user_id: &UserId,
+) -> Result<HeaderMap, AuthApiError> {
     let (raw_token, session) = Session::generate(user_id.clone(), service::now());
     state
         .auth
@@ -154,6 +161,7 @@ pub(crate) async fn bootstrap_handler(
             email,
             two_factor_required: false,
             two_factor_enabled: false,
+            must_change_password: false,
         }),
     )
         .into_response())
@@ -215,6 +223,18 @@ pub(crate) async fn login_handler(
         );
         return Err(AuthApiError::Unauthorized);
     };
+    // ADR-016: a deactivated account cannot log in (uniform 401, audited).
+    if record.status != meshlet_domain::auth::rbac::AccountStatus::Active {
+        record_audit(
+            &state,
+            Some(&record.id.0),
+            "user.login_failed",
+            Some(&record.id.0),
+            Some(serde_json::json!({ "email": record.email, "reason": "deactivated" })),
+        )
+        .await?;
+        return Err(AuthApiError::Unauthorized);
+    }
     let user_id = record.id.clone();
     let email = record.email;
     let password = req.password;
@@ -265,6 +285,7 @@ pub(crate) async fn login_handler(
                     email,
                     two_factor_required: true,
                     two_factor_enabled: true,
+                    must_change_password: record.must_change_password,
                 }),
             )
                 .into_response());
@@ -320,6 +341,7 @@ pub(crate) async fn login_handler(
             email,
             two_factor_required: false,
             two_factor_enabled: record.totp_enabled,
+            must_change_password: record.must_change_password,
         }),
     )
         .into_response())
@@ -575,5 +597,6 @@ pub async fn me_handler(
         email: record.email,
         two_factor_required: false,
         two_factor_enabled: record.totp_enabled,
+        must_change_password: record.must_change_password,
     }))
 }

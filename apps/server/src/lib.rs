@@ -131,6 +131,45 @@ pub fn router(state: SharedAppState) -> Router {
             "/api/v1/auth/2fa/disable",
             post(auth::two_factor_disable_handler),
         )
+        // ADR-016: account model, RBAC and registration policy.
+        .route(
+            "/api/v1/auth/policy",
+            get(auth::get_policy_handler).put(auth::set_policy_handler),
+        )
+        .route("/api/v1/auth/register", post(auth::register_handler))
+        .route("/api/v1/auth/password", post(auth::change_password_handler))
+        .route(
+            "/api/v1/auth/accounts",
+            post(auth::create_account_handler).get(auth::list_accounts_handler),
+        )
+        .route(
+            "/api/v1/auth/accounts/{user_id}/role",
+            post(auth::set_account_role_handler),
+        )
+        .route(
+            "/api/v1/auth/accounts/{user_id}/deactivate",
+            post(auth::deactivate_account_handler),
+        )
+        .route(
+            "/api/v1/auth/accounts/{user_id}/reactivate",
+            post(auth::reactivate_account_handler),
+        )
+        .route(
+            "/api/v1/auth/invitations",
+            post(auth::create_invitation_handler).get(auth::list_invitations_handler),
+        )
+        .route(
+            "/api/v1/auth/invitations/{invite_id}",
+            delete(auth::delete_invitation_handler),
+        )
+        .route(
+            "/api/v1/networks/{network_id}/members",
+            get(auth::list_network_members_handler).put(auth::put_network_member_handler),
+        )
+        .route(
+            "/api/v1/networks/{network_id}/members/{user_id}",
+            delete(auth::delete_network_member_handler),
+        )
         .route(
             "/api/v1/networks",
             post(create_network_handler).get(list_networks_handler),

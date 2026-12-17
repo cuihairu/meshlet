@@ -16,6 +16,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 
 use crate::auth::{AuthenticatedUser, CsrfHeader, SharedAppState, WriteUser};
+use meshlet_domain::auth::rbac::NetworkRole;
 
 pub fn routes() -> Router<SharedAppState> {
     Router::new()
@@ -47,6 +48,9 @@ pub(crate) async fn create_alias_handler(
     axum::extract::Path(network_id): axum::extract::Path<String>,
     Json(req): Json<crate::service::CreateAliasRequest>,
 ) -> Result<(StatusCode, Json<crate::service::AliasView>), crate::service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state
         .mesh
         .network_write_lock(&network_id)
@@ -132,9 +136,12 @@ pub(crate) async fn create_alias_handler(
 )]
 pub(crate) async fn list_aliases_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     axum::extract::Path(network_id): axum::extract::Path<String>,
 ) -> Result<Json<Vec<crate::service::AliasView>>, crate::service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
+        .await?;
     let guard = state.mesh.lock().unwrap();
     Ok(Json(crate::service::list_aliases(&guard, &network_id)?))
 }
@@ -153,9 +160,12 @@ pub(crate) async fn list_aliases_handler(
 )]
 pub(crate) async fn get_alias_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     axum::extract::Path((network_id, alias_id)): axum::extract::Path<(String, String)>,
 ) -> Result<Json<crate::service::AliasView>, crate::service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
+        .await?;
     let guard = state.mesh.lock().unwrap();
     Ok(Json(crate::service::get_alias(
         &guard,
@@ -182,6 +192,9 @@ pub(crate) async fn delete_alias_handler(
     CsrfHeader: CsrfHeader,
     axum::extract::Path((network_id, alias_id)): axum::extract::Path<(String, String)>,
 ) -> Result<StatusCode, crate::service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state
         .mesh
         .network_write_lock(&network_id)

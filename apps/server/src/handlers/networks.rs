@@ -7,6 +7,7 @@ use crate::service::{create_network, list_networks};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
+use meshlet_domain::auth::rbac::{can_create_network, InstanceRole, NetworkRole};
 #[utoipa::path(
     post,
     path = "/api/v1/networks",
@@ -21,6 +22,17 @@ pub(crate) async fn create_network_handler(
     CsrfHeader: CsrfHeader,
     Json(req): Json<service::CreateNetworkRequest>,
 ) -> Result<(StatusCode, Json<service::NetworkView>), service::ServiceError> {
+    // ADR-016: creating networks requires Instance Owner or Admin; the creator
+    // becomes the network's Owner (Admin does not gain access to other networks).
+    let actor = state
+        .require_console_ready(&user_id)
+        .await
+        .map_err(|e| service::ServiceError::Forbidden(e.to_string()))?;
+    if !can_create_network(actor.instance_role) {
+        return Err(service::ServiceError::Forbidden(
+            "instance admin or owner role required to create networks".into(),
+        ));
+    }
     // Mutate + persist inside one critical section (§17.3): the DB mirror stays in the same order as the in-memory changes.
     let _persist = state.mesh.global_write_lock().lock_owned().await;
     let (view, network, revision, staged) = {
@@ -52,6 +64,17 @@ pub(crate) async fn create_network_handler(
     crate::persist::commit_network(state.auth.pool(), &network, &revision, &audit)
         .await
         .map_err(crate::persist::internal)?;
+    state
+        .auth
+        .grant_network_role(
+            &view.id,
+            &user_id,
+            NetworkRole::Owner,
+            &user_id,
+            &service::now(),
+        )
+        .await
+        .map_err(|e| service::ServiceError::Internal(e.to_string()))?;
     state.mesh.commit_network(&view.id, &staged);
     crate::op_log!(
         info,
@@ -76,10 +99,33 @@ pub(crate) async fn create_network_handler(
 )]
 pub(crate) async fn list_networks_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
 ) -> Result<Json<Vec<service::NetworkView>>, service::ServiceError> {
-    let guard = state.mesh.lock().unwrap();
-    Ok(Json(list_networks(&guard)))
+    // ADR-016: Instance Owner sees every network; Admins and regular accounts
+    // only see networks where they hold an explicit membership grant.
+    let actor = state
+        .require_console_ready(&user_id)
+        .await
+        .map_err(|e| service::ServiceError::Forbidden(e.to_string()))?;
+    let all = {
+        let guard = state.mesh.lock().unwrap();
+        list_networks(&guard)
+    };
+    if actor.instance_role == InstanceRole::Owner {
+        return Ok(Json(all));
+    }
+    let grants = state
+        .auth
+        .network_roles_for_user(&user_id)
+        .await
+        .map_err(|e| service::ServiceError::Internal(e.to_string()))?;
+    let visible: std::collections::BTreeSet<String> =
+        grants.into_iter().map(|(id, _)| id).collect();
+    Ok(Json(
+        all.into_iter()
+            .filter(|n| visible.contains(&n.id))
+            .collect(),
+    ))
 }
 
 #[utoipa::path(
@@ -103,6 +149,9 @@ pub(crate) async fn set_network_full_tunnel_handler(
     axum::extract::Path(network_id): axum::extract::Path<String>,
     Json(req): Json<service::SetNetworkFullTunnelRequest>,
 ) -> Result<(StatusCode, Json<service::SetNetworkFullTunnelResponse>), service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     // Clone first → mutate the clone (the mesh lock is released before the
     // await, so the future must be Send) → persist → swap in, the same
     // discipline as revoke/labels/VIP reassignment ("no persistence, no

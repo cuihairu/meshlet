@@ -10,6 +10,7 @@ use crate::service::{
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
+use meshlet_domain::auth::rbac::NetworkRole;
 
 /// Device bootstrap registration (public endpoint; the device arrives with a
 /// bootstrap token, no user session). Records a Pending request and issues the
@@ -106,9 +107,12 @@ pub(crate) async fn register_device_handler(
 )]
 pub(crate) async fn list_registrations_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     axum::extract::Path(network_id): axum::extract::Path<String>,
 ) -> Result<Json<Vec<service::RegistrationView>>, service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
+        .await?;
     let guard = state.mesh.lock().unwrap();
     Ok(Json(list_registrations(&guard, &network_id)?))
 }
@@ -135,6 +139,9 @@ pub(crate) async fn approve_registration_handler(
     CsrfHeader: CsrfHeader,
     axum::extract::Path((network_id, device_id)): axum::extract::Path<(String, String)>,
 ) -> Result<(StatusCode, Json<service::ApproveRegistrationResponse>), service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state
         .mesh
         .network_write_lock(&network_id)
@@ -225,6 +232,9 @@ pub(crate) async fn deny_registration_handler(
     CsrfHeader: CsrfHeader,
     axum::extract::Path((network_id, device_id)): axum::extract::Path<(String, String)>,
 ) -> Result<StatusCode, service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state.persist.lock().await;
     let registration = {
         let mut guard = state.mesh.lock().unwrap();

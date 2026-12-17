@@ -1,6 +1,6 @@
 # ADR-016: Account Model, RBAC, and Registration Policy
 
-Status: Proposed 2026-12-15 (source: docs/analysis/architecture-review-2026-12-15.md §6.4)
+Status: Accepted 2026-12-15 (source: docs/analysis/architecture-review-2026-12-15.md §6.4); server/domain slice implemented 2026-12-17 (migration `022_account_rbac.sql`, `meshlet_domain::auth::rbac`, `auth::rbac_store` / `auth::accounts`, network-role enforcement across `/networks/{id}/*`)
 
 ## Context
 

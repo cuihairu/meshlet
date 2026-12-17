@@ -9,6 +9,7 @@ use axum::routing::{delete, post};
 use axum::{Json, Router};
 
 use crate::auth::{AuthenticatedUser, CsrfHeader, SharedAppState, WriteUser};
+use meshlet_domain::auth::rbac::NetworkRole;
 
 pub fn routes() -> Router<SharedAppState> {
     Router::new()
@@ -48,6 +49,9 @@ pub(crate) async fn create_segment_handler(
     axum::extract::Path(network_id): axum::extract::Path<String>,
     Json(req): Json<crate::service::CreateSegmentRequest>,
 ) -> Result<(StatusCode, Json<crate::service::SegmentView>), crate::service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state
         .mesh
         .network_write_lock(&network_id)
@@ -100,9 +104,12 @@ pub(crate) async fn create_segment_handler(
 )]
 pub(crate) async fn list_segments_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     axum::extract::Path(network_id): axum::extract::Path<String>,
 ) -> Result<Json<Vec<crate::service::SegmentView>>, crate::service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
+        .await?;
     let guard = state.mesh.lock().unwrap();
     Ok(Json(crate::service::list_segments(&guard, &network_id)?))
 }
@@ -125,6 +132,9 @@ pub(crate) async fn create_segment_grant_handler(
     axum::extract::Path(network_id): axum::extract::Path<String>,
     Json(req): Json<crate::service::CreateSegmentGrantRequest>,
 ) -> Result<(StatusCode, Json<crate::service::SegmentGrantView>), crate::service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state
         .mesh
         .network_write_lock(&network_id)
@@ -181,9 +191,12 @@ pub(crate) async fn create_segment_grant_handler(
 )]
 pub(crate) async fn list_segment_grants_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     axum::extract::Path(network_id): axum::extract::Path<String>,
 ) -> Result<Json<Vec<crate::service::SegmentGrantView>>, crate::service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
+        .await?;
     let guard = state.mesh.lock().unwrap();
     Ok(Json(crate::service::list_segment_grants(
         &guard,
@@ -209,6 +222,9 @@ pub(crate) async fn apply_segment_grant_handler(
     CsrfHeader: CsrfHeader,
     axum::extract::Path((network_id, grant_id)): axum::extract::Path<(String, String)>,
 ) -> Result<Json<crate::service::SegmentGrantView>, crate::service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state
         .mesh
         .network_write_lock(&network_id)
@@ -265,6 +281,9 @@ pub(crate) async fn revoke_segment_grant_handler(
     CsrfHeader: CsrfHeader,
     axum::extract::Path((network_id, grant_id)): axum::extract::Path<(String, String)>,
 ) -> Result<StatusCode, crate::service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state
         .mesh
         .network_write_lock(&network_id)

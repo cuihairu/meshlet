@@ -8,6 +8,7 @@ use crate::service::{create_route, delete_route, get_route, list_routes};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
+use meshlet_domain::auth::rbac::NetworkRole;
 #[utoipa::path(
     post,
     path = "/api/v1/networks/{network_id}/routes",
@@ -26,6 +27,9 @@ pub(crate) async fn create_route_handler(
     axum::extract::Path(network_id): axum::extract::Path<String>,
     Json(req): Json<service::CreateRouteRequest>,
 ) -> Result<(StatusCode, Json<service::RouteView>), service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state
         .mesh
         .network_write_lock(&network_id)
@@ -97,9 +101,12 @@ pub(crate) async fn create_route_handler(
 
 pub(crate) async fn list_routes_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     axum::extract::Path(network_id): axum::extract::Path<String>,
 ) -> Result<Json<Vec<service::RouteView>>, service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
+        .await?;
     let guard = state.mesh.lock().unwrap();
     Ok(Json(list_routes(&guard, &network_id)?))
 }
@@ -117,9 +124,12 @@ pub(crate) async fn list_routes_handler(
 )]
 pub(crate) async fn get_route_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     axum::extract::Path((network_id, route_id)): axum::extract::Path<(String, String)>,
 ) -> Result<Json<service::RouteView>, service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
+        .await?;
     let guard = state.mesh.lock().unwrap();
     Ok(Json(get_route(&guard, &network_id, &route_id)?))
 }
@@ -130,6 +140,9 @@ pub(crate) async fn delete_route_handler(
     CsrfHeader: CsrfHeader,
     axum::extract::Path((network_id, route_id)): axum::extract::Path<(String, String)>,
 ) -> Result<StatusCode, service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state
         .mesh
         .network_write_lock(&network_id)

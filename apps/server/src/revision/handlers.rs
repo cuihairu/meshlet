@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::auth::{AuthenticatedUser, CsrfHeader, SharedAppState, WriteUser};
 use crate::service::{self, ServiceError};
+use meshlet_domain::auth::rbac::NetworkRole;
 
 fn network_id_of(id: &str) -> meshlet_domain::NetworkId {
     meshlet_domain::NetworkId(id.to_string())
@@ -25,9 +26,12 @@ fn network_id_of(id: &str) -> meshlet_domain::NetworkId {
 )]
 pub(crate) async fn list_revisions_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     Path(network_id): Path<String>,
 ) -> Result<Json<Vec<RevisionView>>, ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
+        .await?;
     let mut views = {
         let guard = state.mesh.lock().unwrap();
         service::require_network(&guard, &network_id)?;
@@ -66,9 +70,12 @@ pub(crate) async fn list_revisions_handler(
 )]
 pub(crate) async fn get_revision_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     Path((network_id, revision)): Path<(String, u64)>,
 ) -> Result<Json<RevisionView>, ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
+        .await?;
     let (mut view, current) = {
         let guard = state.mesh.lock().unwrap();
         service::require_network(&guard, &network_id)?;
@@ -125,6 +132,9 @@ async fn apply_revision_impl(
     network_id: String,
     revision: u64,
 ) -> Result<Json<RevisionView>, ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let (revision_permit, should_apply) = {
         let revision_lock = state.revision_lock(&network_id);
         let revision_permit = revision_lock.clone().lock_owned().await;
@@ -331,6 +341,9 @@ async fn rollback_revision_impl(
     network_id: String,
     revision: u64,
 ) -> Result<Json<RevisionView>, ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let revision_permit = {
         let revision_lock = state.revision_lock(&network_id);
         let revision_permit = revision_lock.clone().lock_owned().await;

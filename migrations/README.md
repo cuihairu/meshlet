@@ -1,6 +1,6 @@
 # migrations
 
-SQLx migrations 落库目录。当前版本：`021_network_full_tunnel.sql`。
+SQLx migrations 落库目录。当前版本：`022_account_rbac.sql`。
 
 | 版本 | 内容 |
 | --- | --- |
@@ -25,6 +25,7 @@ SQLx migrations 落库目录。当前版本：`021_network_full_tunnel.sql`。
 | 019_netcheck_delivery | NET-DIAG 上报投递可靠性：`netcheck_runs.report_id` + `idx_netcheck_report`（network_id / device_id / report_id 唯一，重复上报幂等）+ `idx_netcheck_collected`（按收集时刻倒序的读取路径） |
 | 020_netcheck_current | NET-DIAG 实时判定：`netcheck_current`（network_id / device_id 主键，每设备一条最新判定，与已确认的 journal 运行无关）+ 重建 `idx_netcheck_collected`（设备时钟超前 Hub 5 分钟以上时改用 reported_at 排序） |
 | 021_network_full_tunnel | ADR-015 全流量开关：`networks.full_tunnel`（INTEGER 0/1，默认 0；存量行保持仅覆盖网/LAN 路由行为） |
+| 022_account_rbac | ADR-016 账号/RBAC/注册策略：`users` 增 `instance_role`/`status`/`must_change_password`，`networks` 增 `owner_id`，新表 `network_members`、`registration_policy`（默认 `closed`）、`account_invitations`（回填最早用户为 Owner、存量网络补 Owner 成员行） |
 
 ## 应用方式
 

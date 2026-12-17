@@ -15,6 +15,7 @@ use crate::service::ServiceError;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
+use meshlet_domain::auth::rbac::NetworkRole;
 
 #[utoipa::path(
     post,
@@ -34,6 +35,9 @@ pub(crate) async fn create_forward_handler(
     Path(network_id): Path<String>,
     Json(req): Json<CreatePublishForwardRequest>,
 ) -> Result<(StatusCode, Json<PublishForwardView>), ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state
         .mesh
         .network_write_lock(&network_id)
@@ -98,9 +102,12 @@ pub(crate) async fn create_forward_handler(
 
 pub(super) async fn list_forwards_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     Path(network_id): Path<String>,
 ) -> Result<Json<Vec<PublishForwardView>>, ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
+        .await?;
     let guard = state.mesh.lock().unwrap();
     Ok(Json(list_forwards(&guard, &network_id)?))
 }
@@ -119,9 +126,12 @@ pub(super) async fn list_forwards_handler(
 )]
 pub(crate) async fn get_forward_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     Path((network_id, forward_id)): Path<(String, String)>,
 ) -> Result<Json<PublishForwardView>, ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
+        .await?;
     let guard = state.mesh.lock().unwrap();
     Ok(Json(get_forward(&guard, &network_id, &forward_id)?))
 }
@@ -132,6 +142,9 @@ pub(super) async fn delete_forward_handler(
     CsrfHeader: CsrfHeader,
     Path((network_id, forward_id)): Path<(String, String)>,
 ) -> Result<StatusCode, ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state
         .mesh
         .network_write_lock(&network_id)
@@ -197,6 +210,9 @@ pub(crate) async fn create_http_route_handler(
     Path(network_id): Path<String>,
     Json(req): Json<CreatePublishHttpRouteRequest>,
 ) -> Result<(StatusCode, Json<PublishHttpRouteView>), ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state
         .mesh
         .network_write_lock(&network_id)
@@ -261,9 +277,12 @@ pub(crate) async fn create_http_route_handler(
 
 pub(super) async fn list_http_routes_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     Path(network_id): Path<String>,
 ) -> Result<Json<Vec<PublishHttpRouteView>>, ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
+        .await?;
     let guard = state.mesh.lock().unwrap();
     Ok(Json(list_http_routes(&guard, &network_id)?))
 }
@@ -282,9 +301,12 @@ pub(super) async fn list_http_routes_handler(
 )]
 pub(crate) async fn get_http_route_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     Path((network_id, route_id)): Path<(String, String)>,
 ) -> Result<Json<PublishHttpRouteView>, ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
+        .await?;
     let guard = state.mesh.lock().unwrap();
     Ok(Json(get_http_route(&guard, &network_id, &route_id)?))
 }
@@ -295,6 +317,9 @@ pub(super) async fn delete_http_route_handler(
     CsrfHeader: CsrfHeader,
     Path((network_id, route_id)): Path<(String, String)>,
 ) -> Result<StatusCode, ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state
         .mesh
         .network_write_lock(&network_id)
@@ -360,6 +385,9 @@ pub(crate) async fn create_probe_handler(
     Path(network_id): Path<String>,
     Json(req): Json<CreatePublishProbeRequest>,
 ) -> Result<(StatusCode, Json<PublishProbeView>), ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state
         .mesh
         .network_write_lock(&network_id)
@@ -424,9 +452,12 @@ pub(crate) async fn create_probe_handler(
 
 pub(super) async fn list_probes_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     Path(network_id): Path<String>,
 ) -> Result<Json<Vec<PublishProbeView>>, ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
+        .await?;
     let guard = state.mesh.lock().unwrap();
     Ok(Json(list_probes(&guard, &network_id)?))
 }
@@ -445,9 +476,12 @@ pub(super) async fn list_probes_handler(
 )]
 pub(crate) async fn get_probe_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     Path((network_id, probe_id)): Path<(String, String)>,
 ) -> Result<Json<PublishProbeView>, ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
+        .await?;
     let guard = state.mesh.lock().unwrap();
     Ok(Json(get_probe(&guard, &network_id, &probe_id)?))
 }
@@ -458,6 +492,9 @@ pub(super) async fn delete_probe_handler(
     CsrfHeader: CsrfHeader,
     Path((network_id, probe_id)): Path<(String, String)>,
 ) -> Result<StatusCode, ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state
         .mesh
         .network_write_lock(&network_id)
@@ -523,6 +560,9 @@ pub(crate) async fn create_dns_record_handler(
     Path(network_id): Path<String>,
     Json(req): Json<CreatePublishDnsRecordRequest>,
 ) -> Result<(StatusCode, Json<PublishDnsRecordView>), ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state
         .mesh
         .network_write_lock(&network_id)
@@ -587,9 +627,12 @@ pub(crate) async fn create_dns_record_handler(
 
 pub(super) async fn list_dns_records_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     Path(network_id): Path<String>,
 ) -> Result<Json<Vec<PublishDnsRecordView>>, ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
+        .await?;
     let guard = state.mesh.lock().unwrap();
     Ok(Json(list_dns_records(&guard, &network_id)?))
 }
@@ -608,9 +651,12 @@ pub(super) async fn list_dns_records_handler(
 )]
 pub(crate) async fn get_dns_record_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     Path((network_id, record_id)): Path<(String, String)>,
 ) -> Result<Json<PublishDnsRecordView>, ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
+        .await?;
     let guard = state.mesh.lock().unwrap();
     Ok(Json(get_dns_record(&guard, &network_id, &record_id)?))
 }
@@ -621,6 +667,9 @@ pub(super) async fn delete_dns_record_handler(
     CsrfHeader: CsrfHeader,
     Path((network_id, record_id)): Path<(String, String)>,
 ) -> Result<StatusCode, ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state
         .mesh
         .network_write_lock(&network_id)

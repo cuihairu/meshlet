@@ -109,6 +109,7 @@ impl From<&ServiceError> for ErrorCategory {
                 ErrorCategory::Validation
             }
             ServiceError::Conflict(_) | ServiceError::RouteConflict(_) => ErrorCategory::Conflict,
+            ServiceError::Forbidden(_) => ErrorCategory::Forbidden,
             ServiceError::Internal(_) => ErrorCategory::Internal,
         }
     }
@@ -118,7 +119,10 @@ impl From<&AuthApiError> for ErrorCategory {
     fn from(e: &AuthApiError) -> Self {
         match e {
             AuthApiError::Unauthorized => ErrorCategory::Unauthorized,
-            AuthApiError::ForbiddenCsrf | AuthApiError::ForbiddenScopes => ErrorCategory::Forbidden,
+            AuthApiError::ForbiddenCsrf
+            | AuthApiError::ForbiddenScopes
+            | AuthApiError::ForbiddenRole(_)
+            | AuthApiError::PasswordChangeRequired => ErrorCategory::Forbidden,
             AuthApiError::NotFound(_) => ErrorCategory::NotFound,
             AuthApiError::InvalidInput(_) => ErrorCategory::Validation,
             AuthApiError::AlreadyBootstrapped => ErrorCategory::Conflict,

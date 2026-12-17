@@ -6,6 +6,7 @@ use crate::service::{create_invite, revoke_invite};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
+use meshlet_domain::auth::rbac::NetworkRole;
 #[utoipa::path(
     post,
     path = "/api/v1/networks/{network_id}/invites",
@@ -24,6 +25,9 @@ pub(crate) async fn create_invite_handler(
     axum::extract::Path(network_id): axum::extract::Path<String>,
     Json(req): Json<service::CreateInviteRequest>,
 ) -> Result<(StatusCode, Json<service::CreateInviteResponse>), service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state.persist.lock().await;
     let (resp, invite) = {
         let mut guard = state.mesh.lock().unwrap();
@@ -80,6 +84,9 @@ pub(crate) async fn revoke_invite_handler(
     CsrfHeader: CsrfHeader,
     axum::extract::Path((network_id, invite_id)): axum::extract::Path<(String, String)>,
 ) -> Result<StatusCode, service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state.persist.lock().await;
     let invite = {
         let mut guard = state.mesh.lock().unwrap();

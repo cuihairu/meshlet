@@ -7,6 +7,7 @@ use crate::service::{list_devices, revoke_device};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
+use meshlet_domain::auth::rbac::NetworkRole;
 #[utoipa::path(
     get,
     path = "/api/v1/networks/{network_id}/devices",
@@ -20,9 +21,12 @@ use axum::Json;
 )]
 pub(crate) async fn list_devices_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     axum::extract::Path(network_id): axum::extract::Path<String>,
 ) -> Result<Json<Vec<service::DeviceView>>, service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
+        .await?;
     let guard = state.mesh.lock().unwrap();
     Ok(Json(list_devices(&guard, &network_id)?))
 }
@@ -44,6 +48,9 @@ pub(crate) async fn revoke_device_handler(
     CsrfHeader: CsrfHeader,
     axum::extract::Path((network_id, device_id)): axum::extract::Path<(String, String)>,
 ) -> Result<(StatusCode, Json<service::RevisionRef>), service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     // Finish revocation + revision bookkeeping + persistence first (in one
     // critical section), then invalidate the agent credential and record the
     // trail outside the lock.
@@ -118,6 +125,9 @@ pub(crate) async fn set_device_labels_handler(
     axum::extract::Path((network_id, device_id)): axum::extract::Path<(String, String)>,
     Json(req): Json<service::SetDeviceLabelsRequest>,
 ) -> Result<Json<service::DeviceView>, service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state
         .mesh
         .network_write_lock(&network_id)
@@ -188,6 +198,9 @@ pub(crate) async fn set_device_virtual_ip_handler(
     axum::extract::Path((network_id, device_id)): axum::extract::Path<(String, String)>,
     Json(req): Json<service::SetDeviceVirtualIpRequest>,
 ) -> Result<(StatusCode, Json<service::SetDeviceVirtualIpResponse>), service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     // Clone first → mutate the clone (the mesh lock is released before the
     // await, so the future must be Send) → persist → swap in, the same
     // discipline as revoke/labels ("no persistence, no pass-through").

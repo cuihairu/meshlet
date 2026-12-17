@@ -7,15 +7,29 @@ use meshlet_api_types::{ErrorCode, ErrorResponse};
 // Errors
 // ---------------------------------------------------------------------------
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum AuthApiError {
+    #[error("invalid credentials or authentication required")]
     Unauthorized,
+    #[error("mutating console requests must set X-Requested-With")]
     ForbiddenCsrf,
+    #[error("api token lacks write scope")]
     ForbiddenScopes,
+    /// ADR-016: authenticated, but the account lacks the required role.
+    #[error("{0}")]
+    ForbiddenRole(String),
+    /// ADR-016: an admin-issued temporary password must be changed first.
+    #[error("temporary password must be changed before using the console")]
+    PasswordChangeRequired,
+    #[error("{0}")]
     NotFound(String),
+    #[error("{0}")]
     InvalidInput(String),
+    #[error("admin user already exists; bootstrap is closed")]
     AlreadyBootstrapped,
+    #[error("login rate limit exceeded; retry later")]
     RateLimited,
+    #[error("{0}")]
     Internal(String),
 }
 
@@ -36,6 +50,12 @@ impl IntoResponse for AuthApiError {
                 StatusCode::FORBIDDEN,
                 ErrorCode::Forbidden,
                 "api token lacks write scope".into(),
+            ),
+            AuthApiError::ForbiddenRole(m) => (StatusCode::FORBIDDEN, ErrorCode::Forbidden, m),
+            AuthApiError::PasswordChangeRequired => (
+                StatusCode::FORBIDDEN,
+                ErrorCode::Forbidden,
+                "temporary password must be changed before using the console".into(),
             ),
             AuthApiError::NotFound(m) => (StatusCode::NOT_FOUND, ErrorCode::NotFound, m),
             AuthApiError::InvalidInput(m) => {

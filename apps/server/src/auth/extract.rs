@@ -1,7 +1,8 @@
-use super::{AuthApiError, SharedAppState};
+use super::{AuthApiError, SharedAppState, UserRecord};
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::{header, HeaderMap};
+use meshlet_domain::auth::rbac::{can_manage_accounts, AccountStatus, InstanceRole};
 use meshlet_domain::auth::{SESSION_COOKIE_NAME, SESSION_TTL_SECS};
 use meshlet_domain::{Timestamp, UserId};
 
@@ -145,6 +146,68 @@ impl FromRequestParts<SharedAppState> for WriteUser {
     }
 }
 
+pub(super) async fn load_active_user(
+    state: &super::AppState,
+    user_id: &UserId,
+) -> Result<UserRecord, AuthApiError> {
+    let record = state
+        .auth
+        .find_user_by_id(user_id)
+        .await
+        .map_err(|e| AuthApiError::Internal(e.to_string()))?
+        .ok_or(AuthApiError::Unauthorized)?;
+    if record.status != AccountStatus::Active {
+        return Err(AuthApiError::Unauthorized);
+    }
+    Ok(record)
+}
+
+/// ADR-016: Instance Owner only (registration policy, appointing/demoting
+/// instance Admins, transferring instance ownership).
+#[derive(Debug, Clone)]
+pub struct InstanceOwnerUser(pub UserId);
+
+impl FromRequestParts<SharedAppState> for InstanceOwnerUser {
+    type Rejection = AuthApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &SharedAppState,
+    ) -> Result<Self, Self::Rejection> {
+        let user_id = authenticate(state, parts).await?.user_id();
+        let record = load_active_user(state, &user_id).await?;
+        if record.instance_role != InstanceRole::Owner {
+            return Err(AuthApiError::ForbiddenRole(
+                "instance owner role required".into(),
+            ));
+        }
+        Ok(InstanceOwnerUser(user_id))
+    }
+}
+
+/// ADR-016: Instance Owner or Instance Admin (create/list accounts, invite).
+/// When used on a write route, pair with `WriteUser` + `CsrfHeader`.
+#[derive(Debug, Clone)]
+pub struct AccountManagerUser(pub UserId);
+
+impl FromRequestParts<SharedAppState> for AccountManagerUser {
+    type Rejection = AuthApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &SharedAppState,
+    ) -> Result<Self, Self::Rejection> {
+        let user_id = authenticate(state, parts).await?.user_id();
+        let record = load_active_user(state, &user_id).await?;
+        if !can_manage_accounts(record.instance_role) {
+            return Err(AuthApiError::ForbiddenRole(
+                "instance admin or owner role required".into(),
+            ));
+        }
+        Ok(AccountManagerUser(user_id))
+    }
+}
+
 /// CSRF extractor: admin write requests must carry `X-Requested-With: XMLHttpRequest`
 /// (a Console frontend convention), which together with SameSite=Strict forms
 /// a double line of defense.
@@ -173,7 +236,7 @@ impl FromRequestParts<SharedAppState> for CsrfHeader {
 
 /// Audit trail (§16.5): reuses [`crate::audit::record_or_fail`], mapping
 /// failures to this module's error (no audit record, no pass-through).
-pub(super) async fn record_audit(
+pub(crate) async fn record_audit(
     state: &SharedAppState,
     actor: Option<&str>,
     action: &str,

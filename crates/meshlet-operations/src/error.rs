@@ -50,6 +50,9 @@ pub enum ServiceError {
     /// does not count non-conflict rejections.
     #[error("{0}")]
     RouteConflict(String),
+    /// ADR-016: authenticated but lacks the required instance/network role (403).
+    #[error("{0}")]
+    Forbidden(String),
     #[error("{0}")]
     Internal(String),
 }
@@ -86,6 +89,9 @@ impl ServiceError {
             ),
             ServiceError::Conflict(_) | ServiceError::RouteConflict(_) => {
                 ErrorResponse::new(meshlet_api_types::ErrorCode::Conflict, self.to_string())
+            }
+            ServiceError::Forbidden(_) => {
+                ErrorResponse::new(meshlet_api_types::ErrorCode::Forbidden, self.to_string())
             }
             ServiceError::Internal(_) => {
                 ErrorResponse::new(meshlet_api_types::ErrorCode::Internal, self.to_string())
@@ -155,6 +161,7 @@ impl axum::response::IntoResponse for ServiceError {
             ServiceError::InvalidBootstrapToken => StatusCode::UNAUTHORIZED,
             ServiceError::InvalidCidr(_) | ServiceError::InvalidInput(_) => StatusCode::BAD_REQUEST,
             ServiceError::Conflict(_) | ServiceError::RouteConflict(_) => StatusCode::CONFLICT,
+            ServiceError::Forbidden(_) => StatusCode::FORBIDDEN,
             ServiceError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         (status, axum::Json(self.into_response())).into_response()

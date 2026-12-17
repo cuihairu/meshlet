@@ -1,6 +1,45 @@
 {
   "components": {
     "schemas": {
+      "AccountStatus": {
+        "description": "Account lifecycle state.",
+        "enum": [
+          "active",
+          "deactivated"
+        ],
+        "type": "string"
+      },
+      "AccountView": {
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "instance_role": {
+            "$ref": "#/components/schemas/InstanceRole"
+          },
+          "must_change_password": {
+            "type": "boolean"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AccountStatus"
+          },
+          "user_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "email",
+          "instance_role",
+          "status",
+          "must_change_password",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "AliasView": {
         "properties": {
           "alias_cidr": {
@@ -369,6 +408,22 @@
         ],
         "type": "object"
       },
+      "ChangePasswordRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "current_password": {
+            "type": "string"
+          },
+          "new_password": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "current_password",
+          "new_password"
+        ],
+        "type": "object"
+      },
       "ChannelRelease": {
         "description": "One entry of the remote release index, tagged with its channel.",
         "properties": {
@@ -399,6 +454,66 @@
           "url",
           "sha256"
         ],
+        "type": "object"
+      },
+      "CreateAccountRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "instance_role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InstanceRole"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "send_invite": {
+            "description": "`true` = issue a one-time activation invitation instead of a temporary password.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "type": "object"
+      },
+      "CreateAccountResponse": {
+        "properties": {
+          "account": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AccountView",
+                "description": "Present when a temporary password was generated (shown exactly once)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "invitation": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InvitationCreatedResponse",
+                "description": "Present when `send_invite = true`: one-time activation token."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "temporary_password": {
+            "description": "Random temporary password (`must_change_password = true`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "CreateAliasRequest": {
@@ -490,6 +605,52 @@
           "target_ipv4",
           "alias_ipv4"
         ],
+        "type": "object"
+      },
+      "CreateInvitationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "instance_role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InstanceRole"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "network_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "network_role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NetworkRole"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ttl_secs": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "CreateInviteRequest": {
@@ -1777,6 +1938,15 @@
         ],
         "type": "object"
       },
+      "InstanceRole": {
+        "description": "Instance-wide role (deployment scope).",
+        "enum": [
+          "member",
+          "admin",
+          "owner"
+        ],
+        "type": "string"
+      },
       "InterfaceDiagnostic": {
         "description": "One interface diagnostic entry (R-DIAG \"interface inventory: includes address/state/MTU\").",
         "properties": {
@@ -1880,6 +2050,83 @@
         "required": [
           "name",
           "media"
+        ],
+        "type": "object"
+      },
+      "InvitationCreatedResponse": {
+        "properties": {
+          "invitation": {
+            "$ref": "#/components/schemas/InvitationView"
+          },
+          "token": {
+            "description": "Raw one-time token (`mli_…`), returned exactly once.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "invitation",
+          "token"
+        ],
+        "type": "object"
+      },
+      "InvitationView": {
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "instance_role": {
+            "$ref": "#/components/schemas/InstanceRole"
+          },
+          "invited_by": {
+            "type": "string"
+          },
+          "network_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "network_role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NetworkRole"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revoked_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "used_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "instance_role",
+          "invited_by",
+          "created_at",
+          "expires_at"
         ],
         "type": "object"
       },
@@ -2301,6 +2548,44 @@
           "wg"
         ],
         "type": "object"
+      },
+      "NetworkMemberView": {
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "granted_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/NetworkRole"
+          },
+          "user_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "email",
+          "role",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "NetworkRole": {
+        "description": "Per-network business role.",
+        "enum": [
+          "viewer",
+          "admin",
+          "owner"
+        ],
+        "type": "string"
       },
       "NetworkView": {
         "properties": {
@@ -3249,6 +3534,63 @@
           }
         ]
       },
+      "PutNetworkMemberRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/NetworkRole"
+          },
+          "user_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "role"
+        ],
+        "type": "object"
+      },
+      "RegisterAccountRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "invite_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "password": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "password"
+        ],
+        "type": "object"
+      },
+      "RegisterAccountResponse": {
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "instance_role": {
+            "$ref": "#/components/schemas/InstanceRole"
+          },
+          "user_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "email",
+          "instance_role"
+        ],
+        "type": "object"
+      },
       "RegisterDeviceRequest": {
         "additionalProperties": false,
         "description": "Device bootstrap registration request (`POST /device-registrations`, public\nendpoint).\n`deny_unknown_fields` like [EnrollRequest]: a client that tries to send a\nprivate key gets a 400 rejection (private keys never leave the client, §11.2).",
@@ -3300,6 +3642,35 @@
           "status",
           "agent_token",
           "requested_at"
+        ],
+        "type": "object"
+      },
+      "RegistrationMode": {
+        "description": "Human account self-registration mode (post-bootstrap default: `Closed`).",
+        "enum": [
+          "closed",
+          "invite",
+          "open"
+        ],
+        "type": "string"
+      },
+      "RegistrationPolicyView": {
+        "properties": {
+          "initialized": {
+            "description": "`false` until `/auth/bootstrap` creates the first Owner account.",
+            "type": "boolean"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/RegistrationMode"
+          },
+          "require_device_approval": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "initialized",
+          "mode",
+          "require_device_approval"
         ],
         "type": "object"
       },
@@ -3593,6 +3964,10 @@
           "email": {
             "type": "string"
           },
+          "must_change_password": {
+            "description": "ADR-016: an admin-issued temporary password must be changed before\nusing the console (`POST /api/v1/auth/password`).",
+            "type": "boolean"
+          },
           "two_factor_enabled": {
             "description": "TOTP is enabled for this user (the client uses this to decide whether to show the enrollment flow).",
             "type": "boolean"
@@ -3610,6 +3985,18 @@
           "email",
           "two_factor_required",
           "two_factor_enabled"
+        ],
+        "type": "object"
+      },
+      "SetAccountRoleRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "instance_role": {
+            "$ref": "#/components/schemas/InstanceRole"
+          }
+        },
+        "required": [
+          "instance_role"
         ],
         "type": "object"
       },
@@ -3691,6 +4078,21 @@
         "required": [
           "network",
           "revision"
+        ],
+        "type": "object"
+      },
+      "SetRegistrationPolicyRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/RegistrationMode"
+          },
+          "require_device_approval": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mode"
         ],
         "type": "object"
       },
@@ -4594,6 +4996,165 @@
         ]
       }
     },
+    "/api/v1/auth/accounts": {
+      "get": {
+        "operationId": "list_accounts_handler",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AccountView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "`GET /api/v1/auth/accounts` (Owner / Admin).",
+        "tags": [
+          "auth"
+        ]
+      },
+      "post": {
+        "operationId": "create_account_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAccountRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateAccountResponse"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "`POST /api/v1/auth/accounts` (Owner / Admin; Admins can only create Members).\nEither returns a one-time temporary password (`must_change_password=true`)\nor, with `send_invite=true`, a one-time activation invitation.",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/accounts/{user_id}/deactivate": {
+      "post": {
+        "operationId": "deactivate_account_handler",
+        "parameters": [
+          {
+            "description": "user_id",
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "`POST /api/v1/auth/accounts/{user_id}/deactivate` (Owner / Admin; revokes\nsessions + API tokens immediately, never touches devices/tunnels).",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/accounts/{user_id}/reactivate": {
+      "post": {
+        "operationId": "reactivate_account_handler",
+        "parameters": [
+          {
+            "description": "user_id",
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "`POST /api/v1/auth/accounts/{user_id}/reactivate` (Instance Owner only).",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/accounts/{user_id}/role": {
+      "post": {
+        "operationId": "set_account_role_handler",
+        "parameters": [
+          {
+            "description": "user_id",
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetAccountRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountView"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "`POST /api/v1/auth/accounts/{user_id}/role` (Instance Owner only).",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/api/v1/auth/bootstrap": {
       "post": {
         "operationId": "bootstrap_handler",
@@ -4620,6 +5181,91 @@
           }
         },
         "summary": "`POST /api/v1/auth/bootstrap`: only usable on an empty database; creates the first admin and logs in immediately.",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/invitations": {
+      "get": {
+        "operationId": "list_invitations_handler",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/InvitationView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "`GET /api/v1/auth/invitations` (Owner sees all; Admin sees own).",
+        "tags": [
+          "auth"
+        ]
+      },
+      "post": {
+        "operationId": "create_invitation_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateInvitationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationCreatedResponse"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "`POST /api/v1/auth/invitations`: one-time, time-limited, revocable invite;\nthe granted roles can never exceed the inviter's own roles.",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/invitations/{invite_id}": {
+      "delete": {
+        "operationId": "delete_invitation_handler",
+        "parameters": [
+          {
+            "description": "invite_id",
+            "in": "path",
+            "name": "invite_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "`DELETE /api/v1/auth/invitations/{invite_id}`: revoke an unused invitation.",
         "tags": [
           "auth"
         ]
@@ -4693,6 +5339,118 @@
           }
         },
         "summary": "`GET /api/v1/auth/me`: returns the current session user.",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/password": {
+      "post": {
+        "operationId": "change_password_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangePasswordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "`POST /api/v1/auth/password`: change own password (clears\n`must_change_password`, revokes all sessions so the user re-authenticates).",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/policy": {
+      "get": {
+        "operationId": "get_policy_handler",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrationPolicyView"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "`GET /api/v1/auth/policy` (public: lets the login page know whether the\ninstance is initialized and whether self-registration is open/invite-only).",
+        "tags": [
+          "auth"
+        ]
+      },
+      "put": {
+        "operationId": "set_policy_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetRegistrationPolicyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrationPolicyView"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "`PUT /api/v1/auth/policy` (Instance Owner only).",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/register": {
+      "post": {
+        "operationId": "register_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterAccountRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisterAccountResponse"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "`POST /api/v1/auth/register` (public, governed by `registration_policy`):\n- `closed`: always refused;\n- `invite`: requires a valid one-time invitation (roles come from the invite);\n- `open`: creates a regular account with no network grants (or redeems an invite).",
         "tags": [
           "auth"
         ]
@@ -5738,6 +6496,122 @@
         },
         "tags": [
           "invites"
+        ]
+      }
+    },
+    "/api/v1/networks/{network_id}/members": {
+      "get": {
+        "operationId": "list_network_members_handler",
+        "parameters": [
+          {
+            "description": "network_id",
+            "in": "path",
+            "name": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/NetworkMemberView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "`GET /api/v1/networks/{network_id}/members` (Network Viewer+).",
+        "tags": [
+          "auth"
+        ]
+      },
+      "put": {
+        "operationId": "put_network_member_handler",
+        "parameters": [
+          {
+            "description": "network_id",
+            "in": "path",
+            "name": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutNetworkMemberRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkMemberView"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "`PUT /api/v1/networks/{network_id}/members` (Network Owner only): grant or\nupdate a member's role (including ownership transfer / co-owner).",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/networks/{network_id}/members/{user_id}": {
+      "delete": {
+        "operationId": "delete_network_member_handler",
+        "parameters": [
+          {
+            "description": "network_id",
+            "in": "path",
+            "name": "network_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "user_id",
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "`DELETE /api/v1/networks/{network_id}/members/{user_id}` (Network Owner\nonly; the sole network Owner cannot be removed before transferring).",
+        "tags": [
+          "auth"
         ]
       }
     },

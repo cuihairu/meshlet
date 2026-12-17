@@ -21,18 +21,29 @@
 // Split by responsibility: storage (store) / errors (error) / cookies · request
 // headers · extractors · audit (extract) / DTOs · sessions · endpoints
 // (endpoints); this file keeps the rate-limit constants and AppState.
+pub(crate) mod accounts;
 pub(crate) mod endpoints;
 mod error;
 mod extract;
+pub(crate) mod rbac_store;
 mod store;
 
+pub(crate) use accounts::{
+    change_password_handler, create_account_handler, create_invitation_handler,
+    deactivate_account_handler, delete_invitation_handler, delete_network_member_handler,
+    get_policy_handler, list_accounts_handler, list_invitations_handler,
+    list_network_members_handler, put_network_member_handler, reactivate_account_handler,
+    register_handler, set_account_role_handler, set_policy_handler,
+};
 pub(crate) use endpoints::{
     bootstrap_handler, login_handler, logout_handler, me_handler, two_factor_activate_handler,
     two_factor_disable_handler, two_factor_enroll_handler, two_factor_status_handler,
     SessionResponse, TotpEnrollResponse, TotpStatusResponse,
 };
 pub use error::AuthApiError;
-pub use extract::{AuthenticatedUser, CsrfHeader, WriteUser};
+pub use extract::{
+    AccountManagerUser, AuthenticatedUser, CsrfHeader, InstanceOwnerUser, WriteUser,
+};
 pub use store::{AuthStore, UserRecord};
 
 use meshlet_domain::auth::RateLimiter;
@@ -239,6 +250,61 @@ impl AppState {
     pub fn with_auth_blocking_concurrency(mut self, concurrency: usize) -> Self {
         self.auth_blocking = Arc::new(tokio::sync::Semaphore::new(concurrency));
         self
+    }
+
+    /// ADR-016: require an active account that has already replaced any
+    /// admin-issued temporary password (used by non-network console routes).
+    pub async fn require_console_ready(
+        &self,
+        user_id: &meshlet_domain::UserId,
+    ) -> Result<UserRecord, AuthApiError> {
+        let record = extract::load_active_user(self, user_id).await?;
+        if record.must_change_password {
+            return Err(AuthApiError::PasswordChangeRequired);
+        }
+        Ok(record)
+    }
+
+    /// ADR-016 server-side network authorization: Instance Owner is the
+    /// break-glass superuser; every other account needs an explicit
+    /// `network_members` grant >= `needed`. Instance Admins get **no**
+    /// automatic access to network business data.
+    pub async fn require_network_role(
+        &self,
+        user_id: &meshlet_domain::UserId,
+        network_id: &str,
+        needed: meshlet_domain::auth::rbac::NetworkRole,
+    ) -> Result<(), service::ServiceError> {
+        use meshlet_domain::auth::rbac::{authorize_network, AccountStatus};
+        let record = self
+            .auth
+            .find_user_by_id(user_id)
+            .await
+            .map_err(|e| service::ServiceError::Internal(e.to_string()))?
+            .ok_or_else(|| service::ServiceError::Forbidden("account not found".into()))?;
+        if record.status != AccountStatus::Active {
+            return Err(service::ServiceError::Forbidden(
+                "account is deactivated".into(),
+            ));
+        }
+        if record.must_change_password {
+            return Err(service::ServiceError::Forbidden(
+                "temporary password must be changed before using the console".into(),
+            ));
+        }
+        let member = self
+            .auth
+            .network_role(user_id, network_id)
+            .await
+            .map_err(|e| service::ServiceError::Internal(e.to_string()))?;
+        if authorize_network(record.instance_role, member, needed) {
+            Ok(())
+        } else {
+            Err(service::ServiceError::Forbidden(format!(
+                "network role {} required",
+                needed.as_str()
+            )))
+        }
     }
 
     /// Get the apply/rollback serialization gate for a network; other networks are

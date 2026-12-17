@@ -7,6 +7,7 @@ use crate::service::{create_host_forward, delete_host_forward, list_host_forward
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
+use meshlet_domain::auth::rbac::NetworkRole;
 #[utoipa::path(
     post,
     path = "/api/v1/networks/{network_id}/host-forwards",
@@ -25,6 +26,9 @@ pub(crate) async fn create_host_forward_handler(
     axum::extract::Path(network_id): axum::extract::Path<String>,
     Json(req): Json<service::CreateHostForwardRequest>,
 ) -> Result<(StatusCode, Json<service::HostForwardView>), service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state
         .mesh
         .network_write_lock(&network_id)
@@ -123,6 +127,9 @@ pub(crate) async fn delete_host_forward_handler(
     CsrfHeader: CsrfHeader,
     axum::extract::Path((network_id, alias_id)): axum::extract::Path<(String, String)>,
 ) -> Result<StatusCode, service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Admin)
+        .await?;
     let _persist = state
         .mesh
         .network_write_lock(&network_id)
@@ -164,9 +171,12 @@ pub(crate) async fn delete_host_forward_handler(
 
 pub(crate) async fn list_host_forwards_handler(
     State(state): State<SharedAppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     axum::extract::Path(network_id): axum::extract::Path<String>,
 ) -> Result<Json<Vec<service::HostForwardView>>, service::ServiceError> {
+    state
+        .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
+        .await?;
     let guard = state.mesh.lock().unwrap();
     Ok(Json(list_host_forwards(&guard, &network_id)?))
 }
