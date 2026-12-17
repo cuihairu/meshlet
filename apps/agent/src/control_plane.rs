@@ -493,16 +493,44 @@ mod tests {
                 let Ok(mut stream) = stream else { continue };
                 let seen = Arc::clone(&seen);
                 std::thread::spawn(move || {
-                    let mut buf = [0u8; 4096];
-                    let n = std::io::Read::read(&mut stream, &mut buf).unwrap_or(0);
-                    let req = String::from_utf8_lossy(&buf[..n]).into_owned();
-                    let first = {
-                        let mut guard = seen.lock().unwrap();
-                        let is_first = guard.is_empty();
-                        guard.push(req);
-                        is_first
-                    };
-                    if first {
+                    // Read the full HTTP request (headers + Content-Length or
+                    // chunked body — ureq uses chunked when no length is set)
+                    // so a segmented loopback write never truncates the JSON
+                    // body under parallel test load.
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 1024];
+                    loop {
+                        let n = std::io::Read::read(&mut stream, &mut chunk).unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(he) =
+                            buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4)
+                        {
+                            let headers = String::from_utf8_lossy(&buf[..he]).to_ascii_lowercase();
+                            if headers.contains("transfer-encoding:") && headers.contains("chunked")
+                            {
+                                if buf[he..].windows(5).any(|w| w == b"0\r\n\r\n") {
+                                    break;
+                                }
+                            } else {
+                                let len = headers
+                                    .lines()
+                                    .filter_map(|l| l.split_once(':'))
+                                    .find(|(k, _)| k.trim() == "content-length")
+                                    .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                                    .unwrap_or(0);
+                                if buf.len() >= he + len {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&buf).into_owned();
+                    let is_first = req.contains("\"first\"");
+                    seen.lock().unwrap().push(req);
+                    if is_first {
                         std::thread::sleep(Duration::from_millis(200));
                     }
                     let _ = stream.write_all(

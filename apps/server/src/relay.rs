@@ -225,6 +225,41 @@ pub(crate) async fn create_relay_handler(
         }
     }
 
+    // NET-STAB-02: per-network write gate + COW staging so the committed
+    // snapshot carries the new relay and advances `network_epoch` (invalidating
+    // the version-keyed device-plan cache for this network only).
+    let _net_guard = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
+    let mut staged = state.mesh.stage_cow();
+    let network = staged.network(&network_id)?;
+    if !network.overlay_cidr.contains(node.overlay_address) {
+        return Err(ServiceError::InvalidInput(format!(
+            "relay overlay_address {} is outside network overlay {}",
+            node.overlay_address, network.overlay_cidr
+        )));
+    }
+    if staged.hub_address(&network_id) == Some(node.overlay_address) {
+        return Err(ServiceError::Conflict(format!(
+            "{} is the hub address and cannot be assigned to a relay",
+            node.overlay_address
+        )));
+    }
+    if let Some(device) = staged
+        .registry
+        .devices()
+        .iter()
+        .find(|d| d.network_id.0 == network_id && d.virtual_ipv4 == node.overlay_address)
+    {
+        return Err(ServiceError::Conflict(format!(
+            "{} is already assigned to device {}",
+            node.overlay_address, device.name
+        )));
+    }
+    staged.restore_relay(node.clone());
+
     let mut tx = state
         .auth
         .pool()
@@ -264,6 +299,7 @@ pub(crate) async fn create_relay_handler(
     tx.commit()
         .await
         .map_err(|e| ServiceError::Internal(e.to_string()))?;
+    state.mesh.commit_network(&network_id, &staged);
     crate::audit::record_or_fail(
         &state,
         Some(&user_id.0),
@@ -338,6 +374,13 @@ pub(crate) async fn delete_relay_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Admin)
         .await?;
+    let _net_guard = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
+    let mut staged = state.mesh.stage_cow();
+    service::require_network(&staged, &network_id)?;
     let mut tx = state
         .auth
         .pool()
@@ -371,6 +414,10 @@ pub(crate) async fn delete_relay_handler(
     tx.commit()
         .await
         .map_err(|e| ServiceError::Internal(e.to_string()))?;
+    if let Some(list) = staged.relays.get_mut(&network_id) {
+        list.retain(|r| r.id != relay_id);
+    }
+    state.mesh.commit_network(&network_id, &staged);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -395,6 +442,13 @@ pub(crate) async fn add_connector_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Admin)
         .await?;
+    let _net_guard = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
+    let mut staged = state.mesh.stage_cow();
+    service::require_network(&staged, &network_id)?;
     let conn = Connector {
         id: format!("conn-{}", &generate_token()[..16]),
         transport: req.transport,
@@ -427,6 +481,8 @@ pub(crate) async fn add_connector_handler(
         .into_iter()
         .find(|r| r.id == relay_id)
         .ok_or_else(|| ServiceError::NetworkNotFound(format!("relay {relay_id}")))?;
+    staged.restore_relay(node.clone());
+    state.mesh.commit_network(&network_id, &staged);
     Ok((StatusCode::CREATED, Json(to_view(node, now))))
 }
 
@@ -448,10 +504,15 @@ pub(crate) async fn assign_home_relays_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Admin)
         .await?;
+    let _net_guard = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let now = service::now();
-    let nodes = load_relays(state.auth.pool(), &network_id)
-        .await
-        .map_err(map_err)?;
+    let mut staged = state.mesh.stage_cow();
+    service::require_network(&staged, &network_id)?;
+    let nodes = staged.relays(&network_id).to_vec();
     let active: Vec<String> = nodes
         .iter()
         .filter(|r| r.status == RelayStatus::Active)
@@ -462,16 +523,13 @@ pub(crate) async fn assign_home_relays_handler(
             "no active relay in this network".into(),
         ));
     }
-    let devices: Vec<String> = {
-        let mesh = state.mesh.lock().unwrap();
-        service::require_network(&mesh, &network_id)?;
-        mesh.registry
-            .devices()
-            .iter()
-            .filter(|d| d.is_active() && d.network_id.0 == network_id)
-            .map(|d| d.id.0.clone())
-            .collect()
-    };
+    let devices: Vec<String> = staged
+        .registry
+        .devices()
+        .iter()
+        .filter(|d| d.is_active() && d.network_id.0 == network_id)
+        .map(|d| d.id.0.clone())
+        .collect();
     let existing_rows = sqlx::query(
         "SELECT device_id, home_relay_id, backup_relay_id, assigned_at FROM device_home_relays WHERE network_id = ?",
     )
@@ -511,10 +569,12 @@ pub(crate) async fn assign_home_relays_handler(
         .execute(&mut *tx)
         .await
         .map_err(|e| map_err(RelayStoreError::Db(e)))?;
+        staged.restore_home_relay(&network_id, a.clone());
     }
     tx.commit()
         .await
         .map_err(|e| ServiceError::Internal(e.to_string()))?;
+    state.mesh.commit_network(&network_id, &staged);
     crate::audit::record_or_fail(
         &state,
         Some(&user_id.0),

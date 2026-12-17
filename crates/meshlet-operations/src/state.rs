@@ -103,6 +103,15 @@ pub struct MeshState {
     /// routine heartbeats never invalidate plans, and one network's SSH change
     /// never evicts another network's cached plans.
     pub(crate) ssh_inputs_epochs: HashMap<String, u64>,
+    /// ADR-018 / NET-STAB-02: registered relays per network (ordered by
+    /// `created_at, id`). Persisted in `relays` + `relay_connectors` (migration
+    /// 024); part of the device-plan inputs so `/relays*` mutations advance
+    /// `network_epoch` and invalidate the plan cache.
+    pub relays: HashMap<String, Vec<meshlet_domain::networking::relay::RelayNode>>,
+    /// ADR-018 / NET-STAB-02: sticky device → (home, backup) relay assignments
+    /// per network (`device_id` → assignment), persisted in `device_home_relays`.
+    pub home_relays:
+        HashMap<String, BTreeMap<String, meshlet_domain::networking::relay::HomeRelayAssignment>>,
 }
 
 impl MeshState {
@@ -133,6 +142,8 @@ impl MeshState {
             task_seq: 0,
             network_epochs: HashMap::new(),
             ssh_inputs_epochs: HashMap::new(),
+            relays: HashMap::new(),
+            home_relays: HashMap::new(),
         }
     }
 
@@ -248,6 +259,23 @@ impl MeshState {
             }
             None => {
                 self.deployments.remove(network_id);
+            }
+        }
+        match staged.relays.get(network_id) {
+            Some(relays) => {
+                self.relays.insert(network_id.to_string(), relays.clone());
+            }
+            None => {
+                self.relays.remove(network_id);
+            }
+        }
+        match staged.home_relays.get(network_id) {
+            Some(home) => {
+                self.home_relays
+                    .insert(network_id.to_string(), home.clone());
+            }
+            None => {
+                self.home_relays.remove(network_id);
             }
         }
         let staged_device_ids: std::collections::HashSet<&DeviceId> = staged
@@ -561,6 +589,49 @@ impl MeshState {
     /// Startup rebuild: pour back one invite (digest indexed; revoked/exhausted state is preserved as usual).
     pub(crate) fn restore_invite(&mut self, invite: Invite) {
         self.invites.insert(invite.token_hash.clone(), invite);
+    }
+
+    /// ADR-018: registered relays of `network_id` (empty when none registered —
+    /// the legacy single-hub case).
+    pub fn relays(&self, network_id: &str) -> &[meshlet_domain::networking::relay::RelayNode] {
+        self.relays
+            .get(network_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// ADR-018: sticky home/backup relay assignment of one device, if assigned.
+    pub fn home_relay_for(
+        &self,
+        network_id: &str,
+        device_id: &str,
+    ) -> Option<&meshlet_domain::networking::relay::HomeRelayAssignment> {
+        self.home_relays
+            .get(network_id)
+            .and_then(|m| m.get(device_id))
+    }
+
+    /// ADR-018 startup rebuild: pour back one relay (replacing any prior row
+    /// with the same id; boot does not bump the plan epoch).
+    pub fn restore_relay(&mut self, relay: meshlet_domain::networking::relay::RelayNode) {
+        let list = self.relays.entry(relay.network_id.clone()).or_default();
+        if let Some(existing) = list.iter_mut().find(|r| r.id == relay.id) {
+            *existing = relay;
+        } else {
+            list.push(relay);
+        }
+    }
+
+    /// ADR-018 startup rebuild: pour back one sticky home-relay assignment.
+    pub fn restore_home_relay(
+        &mut self,
+        network_id: &str,
+        assignment: meshlet_domain::networking::relay::HomeRelayAssignment,
+    ) {
+        self.home_relays
+            .entry(network_id.to_string())
+            .or_default()
+            .insert(assignment.device_id.clone(), assignment);
     }
 
     /// Startup rebuild: restore the route id sequence (deleted ids are never reused).

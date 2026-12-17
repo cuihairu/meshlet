@@ -468,6 +468,7 @@ pub(crate) fn hub_plan(topo: &Topology) -> DevicePlan {
         hub_address: Some(topo.hub.overlay.parse().unwrap()),
         publish: None,
         ssh_config: None,
+        relays: Vec::new(),
         desired_config_hash: "hub-hash".into(),
     }
 }
@@ -531,6 +532,7 @@ pub(crate) fn leaf_plan(
         hub_address: Some(hub.overlay.parse().unwrap()),
         publish: None,
         ssh_config: None,
+        relays: Vec::new(),
         desired_config_hash: hash.into(),
     }
 }

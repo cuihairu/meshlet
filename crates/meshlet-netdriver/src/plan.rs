@@ -129,7 +129,138 @@ pub struct DevicePlan {
     /// plans from old servers is unchanged and an upgrade triggers no needless network-wide replay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_config: Option<SshConfigPlan>,
+    /// NET-STAB-02 / ADR-018: this network's active relays in priority order
+    /// (each with its own WireGuard identity). Empty (old servers / networks
+    /// without registered relays) is omitted from serialization so existing
+    /// plan hashes stay byte-identical and the agent keeps single-hub behavior.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relays: Vec<meshlet_domain::networking::relay_set::RelayDescriptor>,
     pub desired_config_hash: String,
+}
+
+/// NET-STAB-02 / ADR-018: arrange the tunnel peer table around the active
+/// relay while keeping every backup relay handshaking in the background.
+///
+/// WireGuard AllowedIPs are exclusive per peer, so:
+/// - `peers[0]` becomes the **active relay** and owns every non-relay prefix
+///   (the overlay CIDR, LAN/alias routes, and `0.0.0.0/0` under full tunnel),
+///   preserving the existing "`peers[0]` is the hub" invariant;
+/// - each backup relay follows with **only its own `/32` overlay address** and
+///   a 25s keepalive, so its handshake stays fresh and `decide_relay` can
+///   promote it without a blind dial;
+/// - endpoints advertised by the server are preserved (the local
+///   `[dataplane] hub_endpoint` fallback still fills `None` on the active peer).
+///
+/// Returns `false` (peer table untouched) when `active_public_key` is not in
+/// `relays` or `peers` is empty.
+pub fn apply_active_relay_to_peers(
+    peers: &mut Vec<PeerConfig>,
+    relays: &[meshlet_domain::networking::relay_set::RelayDescriptor],
+    active_public_key: &str,
+) -> bool {
+    if peers.is_empty() || !relays.iter().any(|r| r.public_key == active_public_key) {
+        return false;
+    }
+    // Shared prefixes (the overlay segment, LAN/alias routes, and `0.0.0.0/0`
+    // under full tunnel) are the union of every peer's non-relay-/32 prefixes.
+    // Collecting across ALL peers — not just the previously active one — is
+    // what lets a backup (which only held its own `/32`) take over the full
+    // route set when promoted, and hand it back on a later switch.
+    let is_relay_host = |cidr: &meshlet_domain::Ipv4Cidr| {
+        cidr.prefix_len() == 32 && relays.iter().any(|r| r.overlay_address == cidr.network())
+    };
+    let mut shared: Vec<meshlet_domain::Ipv4Cidr> = Vec::new();
+    for peer in peers.iter() {
+        for cidr in &peer.allowed_ips {
+            if !is_relay_host(cidr) && !shared.contains(cidr) {
+                shared.push(*cidr);
+            }
+        }
+    }
+    shared.sort_by_key(|c| (u32::from(c.network()), c.prefix_len()));
+
+    let active_idx = match peers.iter().position(|p| p.public_key == active_public_key) {
+        Some(idx) => idx,
+        None => {
+            // The active relay peer is missing (e.g. legacy single-hub plan being
+            // upgraded): clone the template peer for the active relay identity.
+            let Some(desc) = relays.iter().find(|r| r.public_key == active_public_key) else {
+                return false;
+            };
+            let mut active_peer = peers[0].clone();
+            active_peer.public_key = desc.public_key.clone();
+            active_peer.endpoint = desc.endpoints.first().map(|sa| sa.to_string());
+            peers.push(active_peer);
+            peers.len() - 1
+        }
+    };
+    let mut active_peer = peers.remove(active_idx);
+
+    // Ensure backup peers exist and hold only their own /32 + keepalive.
+    let mut ordered = Vec::with_capacity(relays.len() + peers.len());
+    let mut backups: Vec<PeerConfig> = Vec::new();
+    for desc in relays {
+        if desc.public_key == active_public_key {
+            continue;
+        }
+        let host_cidr = meshlet_domain::Ipv4Cidr::new(desc.overlay_address, 32).expect("/32 valid");
+        if let Some(idx) = peers.iter().position(|p| p.public_key == desc.public_key) {
+            let mut p = peers.remove(idx);
+            p.allowed_ips.retain(|c| *c == host_cidr);
+            if !p.allowed_ips.contains(&host_cidr) {
+                p.allowed_ips.push(host_cidr);
+            }
+            p.allowed_ips
+                .sort_by_key(|c| (u32::from(c.network()), c.prefix_len()));
+            p.allowed_ips.dedup();
+            if p.persistent_keepalive_secs.is_none() {
+                p.persistent_keepalive_secs = Some(25);
+            }
+            if p.endpoint.is_none() {
+                p.endpoint = desc.endpoints.first().map(|sa| sa.to_string());
+            }
+            backups.push(p);
+        } else {
+            backups.push(PeerConfig {
+                public_key: desc.public_key.clone(),
+                allowed_ips: vec![host_cidr],
+                endpoint: desc.endpoints.first().map(|sa| sa.to_string()),
+                persistent_keepalive_secs: Some(25),
+            });
+        }
+    }
+    let active_own = meshlet_domain::Ipv4Cidr::new(
+        relays
+            .iter()
+            .find(|r| r.public_key == active_public_key)
+            .expect("checked above")
+            .overlay_address,
+        32,
+    )
+    .expect("/32 valid");
+    active_peer.public_key = active_public_key.to_string();
+    active_peer.allowed_ips = shared;
+    if !active_peer.allowed_ips.contains(&active_own) {
+        active_peer.allowed_ips.push(active_own);
+    }
+    active_peer
+        .allowed_ips
+        .sort_by_key(|c| (u32::from(c.network()), c.prefix_len()));
+    active_peer.allowed_ips.dedup();
+    if active_peer.persistent_keepalive_secs.is_none() {
+        active_peer.persistent_keepalive_secs = Some(25);
+    }
+    if active_peer.endpoint.is_none() {
+        if let Some(desc) = relays.iter().find(|r| r.public_key == active_public_key) {
+            active_peer.endpoint = desc.endpoints.first().map(|sa| sa.to_string());
+        }
+    }
+    ordered.push(active_peer);
+    ordered.extend(backups);
+    // Preserve any non-relay peers (defensive; relay plans only carry relays).
+    ordered.append(peers);
+    *peers = ordered;
+    true
 }
 
 /// Default tunnel MTU (the WireGuard default): the effective plan value when the plan sets no MTU
@@ -328,6 +459,7 @@ mod tests {
             hub_address: Some("10.240.0.1".parse().unwrap()),
             publish: None,
             ssh_config: None,
+            relays: Vec::new(),
             desired_config_hash: "meshlet-desired-v3:ab".into(),
         };
         let value = serde_json::to_value(&plan).unwrap();
@@ -341,6 +473,7 @@ mod tests {
         // adds no field and the hash pushed by old servers is unchanged — an upgrade triggers no
         // needless network-wide replay.
         assert!(value.get("ssh_config").is_none());
+        assert!(value.get("relays").is_none(), "empty relay set omitted");
         let round = serde_json::from_value::<DevicePlan>(value).unwrap();
         assert_eq!(round, plan);
 
@@ -353,6 +486,123 @@ mod tests {
         });
         let old: DevicePlan = serde_json::from_value(without_hub).unwrap();
         assert_eq!(old.hub_address, None);
+        assert!(old.relays.is_empty());
+    }
+
+    fn relay_desc(seed: u8, ip: &str) -> meshlet_domain::networking::relay_set::RelayDescriptor {
+        use base64::Engine as _;
+        meshlet_domain::networking::relay_set::RelayDescriptor {
+            public_key: base64::engine::general_purpose::STANDARD.encode([seed; 32]),
+            overlay_address: ip.parse().unwrap(),
+            endpoints: vec![format!("203.0.113.{seed}:51820").parse().unwrap()],
+        }
+    }
+
+    #[test]
+    fn active_relay_promotion_keeps_shared_prefixes_and_demotes_old_primary() {
+        let relays = vec![
+            relay_desc(1, "10.240.0.1"),
+            relay_desc(2, "10.240.0.2"),
+            relay_desc(3, "10.240.0.3"),
+        ];
+        let shared = vec![
+            "0.0.0.0/0".parse().unwrap(),
+            "10.240.0.0/16".parse().unwrap(),
+            "192.168.1.0/24".parse().unwrap(),
+        ];
+        let mut peers = vec![
+            PeerConfig {
+                public_key: relays[0].public_key.clone(),
+                allowed_ips: shared.clone(),
+                endpoint: Some("203.0.113.1:51820".into()),
+                persistent_keepalive_secs: Some(25),
+            },
+            PeerConfig {
+                public_key: relays[1].public_key.clone(),
+                allowed_ips: vec!["10.240.0.2/32".parse().unwrap()],
+                endpoint: Some("203.0.113.2:51820".into()),
+                persistent_keepalive_secs: Some(25),
+            },
+            PeerConfig {
+                public_key: relays[2].public_key.clone(),
+                allowed_ips: vec!["10.240.0.3/32".parse().unwrap()],
+                endpoint: None,
+                persistent_keepalive_secs: None,
+            },
+        ];
+
+        // Promote backup relay 2: it must take over ALL shared prefixes, and
+        // relay 1 becomes a /32-only handshaking backup.
+        assert!(apply_active_relay_to_peers(
+            &mut peers,
+            &relays,
+            &relays[1].public_key
+        ));
+        assert_eq!(peers.len(), 3);
+        assert_eq!(peers[0].public_key, relays[1].public_key);
+        assert_eq!(
+            peers[0].allowed_ips,
+            vec![
+                "0.0.0.0/0".parse().unwrap(),
+                "10.240.0.0/16".parse().unwrap(),
+                "10.240.0.2/32".parse().unwrap(),
+                "192.168.1.0/24".parse().unwrap(),
+            ]
+        );
+        assert_eq!(peers[1].public_key, relays[0].public_key);
+        assert_eq!(peers[1].allowed_ips, vec!["10.240.0.1/32".parse().unwrap()]);
+        assert_eq!(peers[2].public_key, relays[2].public_key);
+        assert_eq!(peers[2].allowed_ips, vec!["10.240.0.3/32".parse().unwrap()]);
+        assert_eq!(peers[2].endpoint.as_deref(), Some("203.0.113.3:51820"));
+        assert_eq!(peers[2].persistent_keepalive_secs, Some(25));
+
+        // Switching again to relay 3 still finds the shared prefixes on peer 1/2.
+        assert!(apply_active_relay_to_peers(
+            &mut peers,
+            &relays,
+            &relays[2].public_key
+        ));
+        assert_eq!(peers[0].public_key, relays[2].public_key);
+        assert!(peers[0]
+            .allowed_ips
+            .contains(&"192.168.1.0/24".parse().unwrap()));
+        assert!(peers[0].allowed_ips.contains(&"0.0.0.0/0".parse().unwrap()));
+        assert_eq!(peers[0].allowed_ips.len(), 4);
+
+        // Unknown active key or empty peers are a no-op returning false.
+        let snapshot = peers.clone();
+        assert!(!apply_active_relay_to_peers(
+            &mut peers,
+            &relays,
+            "not-a-relay"
+        ));
+        assert_eq!(peers, snapshot);
+        assert!(!apply_active_relay_to_peers(
+            &mut Vec::new(),
+            &relays,
+            &relays[0].public_key
+        ));
+    }
+
+    #[test]
+    fn active_relay_missing_from_legacy_peer_table_is_synthesized() {
+        let relays = vec![relay_desc(1, "10.240.0.1"), relay_desc(2, "10.240.0.2")];
+        let mut peers = vec![PeerConfig {
+            public_key: relays[0].public_key.clone(),
+            allowed_ips: vec!["10.240.0.0/16".parse().unwrap()],
+            endpoint: Some("198.51.100.9:51820".into()),
+            persistent_keepalive_secs: Some(25),
+        }];
+        assert!(apply_active_relay_to_peers(
+            &mut peers,
+            &relays,
+            &relays[1].public_key
+        ));
+        assert_eq!(peers.len(), 2);
+        assert_eq!(peers[0].public_key, relays[1].public_key);
+        assert_eq!(peers[0].endpoint.as_deref(), Some("203.0.113.2:51820"));
+        assert_eq!(peers[1].public_key, relays[0].public_key);
+        assert_eq!(peers[1].endpoint.as_deref(), Some("198.51.100.9:51820"));
     }
 
     #[test]
@@ -379,6 +629,7 @@ mod tests {
             hub_address: None,
             publish: None,
             ssh_config: None,
+            relays: Vec::new(),
             desired_config_hash: "h".into(),
         };
         let mut value = serde_json::to_value(&plan).unwrap();

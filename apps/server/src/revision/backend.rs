@@ -167,6 +167,7 @@ impl ConfigApplyBackend for HubDataPlaneBackend {
             hub_address: None,
             publish: None,
             ssh_config: None,
+            relays: Vec::new(),
             desired_config_hash: String::new(),
         };
         check.tunnel.private_key = self.read_private_key()?;
@@ -242,6 +243,7 @@ impl ConfigApplyBackend for HubDataPlaneBackend {
             hub_address: None,
             publish: None,
             ssh_config: None,
+            relays: Vec::new(),
             desired_config_hash: String::new(),
         };
         if !backend
@@ -284,6 +286,7 @@ impl ConfigApplyBackend for HubDataPlaneBackend {
                 hub_address: None,
                 publish: None,
                 ssh_config: None,
+                relays: Vec::new(),
                 desired_config_hash: String::new(),
             };
             if !backend

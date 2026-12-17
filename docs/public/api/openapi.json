@@ -1370,6 +1370,13 @@
               }
             ]
           },
+          "relays": {
+            "description": "NET-STAB-02 / ADR-018: this network's active relays in priority order\n(each with its own WireGuard identity). Empty (old servers / networks\nwithout registered relays) is omitted from serialization so existing\nplan hashes stay byte-identical and the agent keeps single-hub behavior.",
+            "items": {
+              "$ref": "#/components/schemas/RelayDescriptor"
+            },
+            "type": "array"
+          },
           "routes": {
             "items": {
               "$ref": "#/components/schemas/RouteConfig"
@@ -4263,6 +4270,32 @@
           "platform",
           "public_key",
           "requested_at"
+        ],
+        "type": "object"
+      },
+      "RelayDescriptor": {
+        "description": "One relay with its own independent WireGuard identity.\n\n`public_key` is **the** identity (44-character base64 WireGuard public\nkey, validated); `overlay_address` is the relay's IPAM-allocated overlay\naddress; `endpoints` are the underlay `ip:port` sockets this relay\nannounces. A relay may announce several endpoints — that is still *one*\nrelay; identity multiplicity would defeat the standby purpose.",
+        "properties": {
+          "endpoints": {
+            "description": "Underlay endpoints this relay announces (at least one).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "overlay_address": {
+            "description": "The relay's overlay address inside the network.",
+            "type": "string"
+          },
+          "public_key": {
+            "description": "The relay's WireGuard public key (its identity in the mesh).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "public_key",
+          "overlay_address",
+          "endpoints"
         ],
         "type": "object"
       },

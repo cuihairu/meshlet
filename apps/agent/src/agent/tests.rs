@@ -154,6 +154,7 @@ mod tests {
             hub_address: hub.map(|h| h.parse().unwrap()),
             publish: None,
             ssh_config: None,
+            relays: Vec::new(),
             desired_config_hash: "hash".into(),
         }
     }
@@ -460,6 +461,7 @@ mod tests {
             hub_address: None,
             publish: None,
             ssh_config: None,
+            relays: Vec::new(),
             desired_config_hash: "hash".into(),
         };
         for index in 0..17 {
@@ -623,6 +625,7 @@ mod tests {
             hub_address: None,
             publish: None,
             ssh_config: None,
+            relays: Vec::new(),
             desired_config_hash: "h".into(),
         };
         // Old-version plan defaulting to None -> raised to the floor.

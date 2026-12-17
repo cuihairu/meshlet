@@ -44,6 +44,62 @@ impl super::Agent {
         // incumbent's handshake age (incumbent dead -> next one), and a rotation forces a replay.
         let (hub_endpoint, hub_rotated) = self.select_hub_endpoint(plan);
         let mut local_plan = plan_with_hub_endpoint(plan, hub_endpoint.as_deref());
+        // NET-STAB-02 / ADR-018: local sticky relay failover. Every relay stays
+        // in the kernel peer table (backups hold only their own /32 + keepalive
+        // so their handshakes stay warm); the handshake-verified active relay
+        // is promoted to peers[0] owning all shared prefixes. Single-hub plans
+        // (`plan.relays` empty) skip this entirely.
+        let mut relay_switched = false;
+        if !plan.relays.is_empty() {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let ages = self.writer.reader().handshake_ages_sync().map_err(|_| ());
+            let persisted = super::relay_failover::load(&self.state_dir);
+            match super::relay_failover::select_active_relay(
+                &plan.relays,
+                persisted.as_ref(),
+                ages.as_ref().map_err(|_| ()),
+                now_ms,
+            ) {
+                Some((selection, next_ledger)) => {
+                    if let Some(ledger) = next_ledger {
+                        if let Err(error) = super::relay_failover::save(&self.state_dir, &ledger) {
+                            tracing::warn!(error = %error, "relay-set ledger not saved");
+                        }
+                        if selection.failover {
+                            self.slo.note_relay_switch();
+                        }
+                        if selection.switched {
+                            tracing::info!(
+                                from = ?persisted.as_ref().map(|p| p.active_public_key.as_str()),
+                                to = %selection.active_public_key,
+                                reason = %selection.reason,
+                                "relay failover: active relay switched"
+                            );
+                        } else {
+                            tracing::debug!(
+                                active = %selection.active_public_key,
+                                reason = %selection.reason,
+                                "relay selection held"
+                            );
+                        }
+                    }
+                    relay_switched = selection.switched;
+                    if !meshlet_network::apply_active_relay_to_peers(
+                        &mut local_plan.tunnel.peers,
+                        &plan.relays,
+                        &selection.active_public_key,
+                    ) {
+                        tracing::warn!("relay peer table arrangement declined; keeping plan peers");
+                    }
+                }
+                None => {
+                    tracing::warn!("plan carries an invalid relay set; keeping plan peers");
+                }
+            }
+        }
         local_plan.tunnel.name = self.dataplane.interface.clone();
         // SEL-003 hub fallback: the hub peer's keepalive never drops - any value in the plan below the constant
         // (or an old-version plan's default `None`) is forcibly raised to [meshlet_network::HUB_KEEPALIVE_SECS].
@@ -167,6 +223,16 @@ impl super::Agent {
             tracing::warn!(%error, "full-tunnel physical pin sweep failed");
         }
         let mut decision = needs_apply(&state, &snapshot, plan, &direct_keys);
+        // Active-relay switch: like the hub endpoint rotation, promoting a
+        // backup moves the shared prefixes to peers[0]; force one replay so
+        // the new anchor lands in the kernel immediately (judged before the
+        // generic readback check so the decision log names the real cause).
+        if !decision.needs_apply && relay_switched {
+            decision = Decision {
+                needs_apply: true,
+                reason: crate::reconcile::Reason::RelayFailedOver,
+            };
+        }
         if !decision.needs_apply
             && !writer_guard
                 .device_plan_matches_sync(&local_plan, &direct_keys)

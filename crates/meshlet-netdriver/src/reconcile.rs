@@ -227,6 +227,7 @@ mod device_plan_matches_tests {
             hub_address: None,
             publish: None,
             ssh_config: None,
+            relays: Vec::new(),
             desired_config_hash: "h".into(),
         }
     }

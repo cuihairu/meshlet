@@ -15,9 +15,11 @@ use tower::ServiceExt;
 
 struct Harness {
     app: Router,
+    state: Arc<AppState>,
     dir: std::path::PathBuf,
     owner_cookie: String,
     network_id: String,
+    hub_public_key: String,
 }
 
 impl Drop for Harness {
@@ -70,14 +72,26 @@ async fn boot(tag: &str) -> Harness {
     let pool = meshlet_server::store::connect(&format!("sqlite:{}", dir.join("s.db").display()))
         .await
         .unwrap();
+    let (hub_private, hub_public) = meshlet_network::keys::generate_keypair().unwrap();
+    let key_path = dir.join("hub.key");
+    std::fs::write(&key_path, hub_private).unwrap();
     let shared = meshlet_server::service::SharedState::default();
-    let state = Arc::new(AppState::new(
-        shared.clone(),
-        meshlet_server::auth::AuthStore::new(pool.clone()),
-        meshlet_server::agent::AgentTokenStore::new(pool.clone()),
-        meshlet_server::api_token::ApiTokenStore::new(pool.clone()),
-        false,
-    ));
+    let state = Arc::new(
+        AppState::new(
+            shared.clone(),
+            meshlet_server::auth::AuthStore::new(pool.clone()),
+            meshlet_server::agent::AgentTokenStore::new(pool.clone()),
+            meshlet_server::api_token::ApiTokenStore::new(pool.clone()),
+            false,
+        )
+        .with_dataplane(meshlet_config::DataPlaneConfig {
+            enabled: true,
+            interface: "wg0".into(),
+            listen_port: Some(51820),
+            private_key_file: Some(key_path.to_string_lossy().into_owned()),
+        })
+        .with_apply_backend(Arc::new(|_, _| Box::new(OkBackend))),
+    );
     let app = meshlet_server::router(state.clone());
     let resp = app
         .clone()
@@ -122,6 +136,12 @@ async fn boot(tag: &str) -> Harness {
     )
     .await
     .unwrap();
+    let nid = NetworkId(net.id.clone());
+    for rev in staged.ledger.revisions(&nid) {
+        meshlet_server::persist::insert_revision(state.auth.pool(), rev)
+            .await
+            .unwrap();
+    }
     for (idx, name) in [(2u8, "gw-a"), (3u8, "gw-b")] {
         staged
             .restore_device(Device {
@@ -144,17 +164,6 @@ async fn boot(tag: &str) -> Harness {
             })
             .unwrap();
     }
-    meshlet_server::service::create_route(
-        &mut staged,
-        &net.id,
-        meshlet_server::service::CreateRouteRequest {
-            gateway_device_id: "dev-gw-b".into(),
-            destination_cidr: "192.168.20.0/24".into(),
-            route_mode: Some("direct".into()),
-            return_path_mode: "dual_route".into(),
-        },
-    )
-    .unwrap();
     for d in ["dev-gw-a", "dev-gw-b"] {
         meshlet_server::persist::insert_device(
             state.auth.pool(),
@@ -165,17 +174,59 @@ async fn boot(tag: &str) -> Harness {
     }
     shared.commit_network(&net.id, &staged);
 
+    // Create the LAN route through the real handler so route + revision 2 persist.
+    let (st, route_view) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/networks/{}/routes", net.id),
+        Some(&cookie),
+        Some(json!({
+            "gateway_device_id": "dev-gw-b",
+            "destination_cidr": "192.168.20.0/24",
+            "route_mode": "direct",
+            "return_path_mode": "dual_route"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{route_view}");
+
+    // Mark the latest hub revision applied (stub backend) so `/agent/device/desired`
+    // serves device plans (hub Applied + deployment confirmed preconditions).
+    let (st, view) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/networks/{}/config-revisions/2/apply", net.id),
+        Some(&cookie),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{view}");
+    assert_eq!(view["apply_status"], "applied", "{view}");
+
     Harness {
         app,
+        state,
         dir,
         owner_cookie: cookie,
         network_id: net.id,
+        hub_public_key: hub_public,
     }
 }
 
 fn key(b: u8) -> String {
     use base64::Engine as _;
     base64::engine::general_purpose::STANDARD.encode([b; 32])
+}
+
+struct OkBackend;
+
+impl meshlet_domain::ConfigApplyBackend for OkBackend {
+    fn apply(&mut self, _revision: &meshlet_domain::ConfigRevision) -> Result<(), String> {
+        Ok(())
+    }
+    fn rollback(&mut self, _revision: &meshlet_domain::ConfigRevision) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[tokio::test]
@@ -443,4 +494,217 @@ async fn relay_crud_backbone_hash_and_rbac() {
     )
     .await;
     assert_eq!(st, StatusCode::CONFLICT);
+}
+
+async fn desired_plan(app: &Router, token: &str) -> (StatusCode, Value) {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/agent/device/desired")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn device_plan_multi_relay_delivery_cache_invalidation_and_reboot_restore() {
+    let h = boot("relay-plan").await;
+    let base = format!("/api/v1/networks/{}", h.network_id);
+    let (token, _) = h
+        .state
+        .agent_tokens
+        .issue(&DeviceId("dev-gw-a".into()), "2026-12-17T00:00:00Z".into())
+        .await
+        .unwrap();
+
+    // 1. No relays registered: legacy single-hub peer, relays omitted, endpoint None.
+    let (st, single) = desired_plan(&h.app, &token).await;
+    assert_eq!(st, StatusCode::OK, "{single}");
+    assert_eq!(single["tunnel"]["peers"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        single["tunnel"]["peers"][0]["public_key"],
+        json!(h.hub_public_key)
+    );
+    assert_eq!(single["tunnel"]["peers"][0]["endpoint"], Value::Null);
+    assert!(single.get("relays").is_none());
+
+    // 2. Overlay containment / hub / device-VIP conflicts are rejected.
+    for (addr, expected) in [
+        ("10.241.0.11", StatusCode::BAD_REQUEST),
+        ("10.240.0.1", StatusCode::CONFLICT),
+        ("10.240.0.2", StatusCode::CONFLICT),
+    ] {
+        let (st, body) = call(
+            &h.app,
+            "POST",
+            &format!("{base}/relays"),
+            Some(&h.owner_cookie),
+            Some(json!({
+                "name": format!("bad-{addr}"),
+                "public_key": key(7),
+                "overlay_address": addr,
+                "connectors": [{"transport": "wg_udp", "host": "203.0.113.7", "port": 51820}]
+            })),
+        )
+        .await;
+        assert_eq!(st, expected, "{addr}: {body}");
+    }
+
+    // 3. Register two active relays; relay-2 has an extra connector added later.
+    let (st, r1) = call(
+        &h.app,
+        "POST",
+        &format!("{base}/relays"),
+        Some(&h.owner_cookie),
+        Some(json!({
+            "name": "relay-1",
+            "public_key": key(1),
+            "overlay_address": "10.240.0.11",
+            "connectors": [{"transport": "wg_udp", "host": "203.0.113.11", "port": 51820}]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{r1}");
+    let r1_id = r1["id"].as_str().unwrap().to_string();
+
+    let (st, r2) = call(
+        &h.app,
+        "POST",
+        &format!("{base}/relays"),
+        Some(&h.owner_cookie),
+        Some(json!({
+            "name": "relay-2",
+            "public_key": key(2),
+            "overlay_address": "10.240.0.12",
+            "connectors": [{"transport": "wg_udp", "host": "203.0.113.12", "port": 51820}]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{r2}");
+    let r2_id = r2["id"].as_str().unwrap().to_string();
+
+    // Before assign-home: relay-1 is primary (full prefixes), relay-2 is /32-only backup.
+    let (st, multi) = desired_plan(&h.app, &token).await;
+    assert_eq!(st, StatusCode::OK, "{multi}");
+    assert_ne!(multi["desired_config_hash"], single["desired_config_hash"]);
+    assert_eq!(multi["relays"].as_array().unwrap().len(), 2);
+    let peers = multi["tunnel"]["peers"].as_array().unwrap();
+    assert_eq!(peers.len(), 2);
+    assert_eq!(peers[0]["public_key"], json!(key(1)));
+    assert_eq!(peers[0]["endpoint"], json!("203.0.113.11:51820"));
+    assert_eq!(
+        peers[0]["allowed_ips"],
+        json!(["10.240.0.0/24", "192.168.20.0/24"])
+    );
+    assert_eq!(peers[1]["public_key"], json!(key(2)));
+    assert_eq!(peers[1]["allowed_ips"], json!(["10.240.0.12/32"]));
+
+    // Steady pull hits the plan cache (0 misses).
+    let hits_before = h.state.plan_cache.stats().0;
+    let misses_before = h.state.plan_cache.stats().1;
+    let (_, again) = desired_plan(&h.app, &token).await;
+    assert_eq!(again["desired_config_hash"], multi["desired_config_hash"]);
+    assert_eq!(
+        h.state.plan_cache.stats(),
+        (hits_before + 1, misses_before),
+        "steady pull hits cache"
+    );
+
+    // 4. assign-home: dev-gw-a's plan puts its sticky home first and backup second.
+    let (st, assignments) = call(
+        &h.app,
+        "POST",
+        &format!("{base}/relays/assign-home"),
+        Some(&h.owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{assignments}");
+    let mine = assignments
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["device_id"] == json!("dev-gw-a"))
+        .unwrap();
+    let home_id = mine["home_relay_id"].as_str().unwrap();
+    let backup_id = mine["backup_relay_id"].as_str().unwrap();
+    let (home_key, home_ip, backup_key, backup_ip) = if home_id == r1_id {
+        (key(1), "10.240.0.11", key(2), "10.240.0.12")
+    } else {
+        assert_eq!(home_id, r2_id);
+        (key(2), "10.240.0.12", key(1), "10.240.0.11")
+    };
+    let (st, homed) = desired_plan(&h.app, &token).await;
+    assert_eq!(st, StatusCode::OK, "{homed}");
+    assert_eq!(homed["relays"][0]["public_key"], json!(home_key));
+    assert_eq!(homed["relays"][1]["public_key"], json!(backup_key));
+    assert_eq!(homed["tunnel"]["peers"][0]["public_key"], json!(home_key));
+    assert_eq!(
+        homed["tunnel"]["peers"][1]["allowed_ips"],
+        json!([format!("{backup_ip}/32")])
+    );
+    assert_eq!(homed["hub_address"], json!(home_ip));
+
+    // 5. Adding a wg_udp connector mutates MeshState + bumps epoch → cache miss + new endpoints.
+    let misses_before = h.state.plan_cache.stats().1;
+    let (st, _) = call(
+        &h.app,
+        "POST",
+        &format!("{base}/relays/{backup_id}/connectors"),
+        Some(&h.owner_cookie),
+        Some(json!({"transport": "wg_udp", "host": "203.0.113.99", "port": 51829})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, with_extra) = desired_plan(&h.app, &token).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        h.state.plan_cache.stats().1,
+        misses_before + 1,
+        "connector addition invalidates this network's cached plans"
+    );
+    assert!(with_extra["relays"][1]["endpoints"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("203.0.113.99:51829")));
+
+    // 6. Controller restart: load() rebuilds relays + home assignments from SQLite,
+    // producing the exact same plan hash.
+    let booted = meshlet_server::persist::load(
+        h.state.auth.pool(),
+        meshlet_domain::PresenceThresholds::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(booted.mesh.relays(&h.network_id).len(), 2);
+    assert!(booted
+        .mesh
+        .home_relay_for(&h.network_id, "dev-gw-a")
+        .is_some());
+    let rebuilt = meshlet_server::device_plan::build_device_plan(
+        &booted.mesh,
+        &h.network_id,
+        &DeviceId("dev-gw-a".into()),
+        &h.state.dataplane,
+        None,
+        &h.hub_public_key,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        rebuilt.desired_config_hash,
+        with_extra["desired_config_hash"].as_str().unwrap()
+    );
+    assert_eq!(backup_id, mine["backup_relay_id"].as_str().unwrap());
 }

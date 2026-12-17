@@ -34,9 +34,9 @@ pub use meshlet_netdriver::netcheck::{
 };
 
 pub use meshlet_netdriver::plan::{
-    derive_tunnel_mtu, ApplyResult, ConfigRevisionRef, DevicePlan, NetworkSnapshot, PeerConfig,
-    PeerObserved, RouteConfig, SshConfigPlan, SshHostConfig, TunnelConfig, DEFAULT_TUNNEL_MTU,
-    HUB_KEEPALIVE_SECS, WG_TUNNEL_OVERHEAD_BYTES,
+    apply_active_relay_to_peers, derive_tunnel_mtu, ApplyResult, ConfigRevisionRef, DevicePlan,
+    NetworkSnapshot, PeerConfig, PeerObserved, RouteConfig, SshConfigPlan, SshHostConfig,
+    TunnelConfig, DEFAULT_TUNNEL_MTU, HUB_KEEPALIVE_SECS, WG_TUNNEL_OVERHEAD_BYTES,
 };
 #[cfg(target_os = "windows")]
 pub(crate) use meshlet_netdriver::reconcile::device_plan_matches;

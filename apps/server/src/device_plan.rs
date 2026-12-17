@@ -24,7 +24,10 @@
 
 use meshlet_config::DataPlaneConfig;
 use meshlet_domain::{
-    peer_routes::client_hub_peer_allowed_ips, AliasMapping, DesiredStateStatus, DeviceId, RouteMode,
+    networking::relay::{RelayNode, RelayStatus, TransportProtocol},
+    networking::relay_set::RelayDescriptor,
+    peer_routes::client_hub_peer_allowed_ips,
+    AliasMapping, DesiredStateStatus, DeviceId, Ipv4Cidr, RouteMode,
 };
 use meshlet_network::nat::alias_nat_rules;
 use meshlet_network::{DevicePlan, PeerConfig, RouteConfig, SystemBackend, TunnelConfig};
@@ -276,6 +279,19 @@ pub fn build_device_plan(
             .then(a.owner.cmp(&b.owner))
     });
 
+    // NET-STAB-02 / ADR-018: when the network has active WireGuard relays,
+    // deliver every dialable relay (sticky home first, sticky backup second)
+    // and anchor `peers[0]` on the home relay. Networks without registered
+    // relays keep the legacy single-hub peer byte-for-byte.
+    let (peers, relays, diagnostic_target) = relay_plan_peers(
+        mesh,
+        network_id,
+        device_id,
+        allowed_ips,
+        hub,
+        hub_public_key,
+    );
+
     let mut plan = DevicePlan {
         desired_revision: mesh
             .ledger
@@ -288,30 +304,22 @@ pub fn build_device_plan(
             address: device.virtual_ipv4,
             address_prefix: overlay.prefix_len(),
             listen_port: None,
-            peers: vec![PeerConfig {
-                public_key: hub_public_key.to_string(),
-                allowed_ips,
-                // The hub entry address comes from the agent's local configuration
-                // (`[dataplane] hub_endpoint`); leave it empty when the server
-                // has not configured advertise_ip, and the agent falls back on
-                // its own.
-                endpoint: None,
-                persistent_keepalive_secs: Some(25),
-            }],
+            peers,
             mtu: tunnel_mtu,
             private_key: None,
         },
         routes,
         nat_rules,
-        // The hub's overlay address only serves as a local diagnostic target for the
+        // The relay/hub overlay address only serves as a local diagnostic target for the
         // agent (MTU large-packet probing); it never enters the kernel.
-        hub_address: Some(hub),
+        hub_address: Some(diagnostic_target),
         // Service publication plan (R-06): the desired publication state of the
         // control-plane catalog filtered to this device (`None` = this device
         // has no publications); a plan-layer validation failure makes the whole
         // plan build visibly fail.
         publish: crate::publish::device_publish_plan(mesh, network_id, &device_id.to_string())?,
         ssh_config: ssh_config_plan(mesh, network_id, device_id, ssh_distribute),
+        relays,
         desired_config_hash: String::new(),
     };
     // Hash the actual device plan, including MTU, hub key and revision.
@@ -322,6 +330,138 @@ pub fn build_device_plan(
         Sha256::digest(serde_json::to_vec(&plan).map_err(|e| e.to_string())?)
     );
     Ok(plan)
+}
+
+/// Build the device plan's peer table and [`RelayDescriptor`] list from the
+/// network's registered relays (ADR-018).
+///
+/// - Only `Active` relays exposing a `wg_udp` connector are dialable by the
+///   native WireGuard backend today (WSS/TLS-443 connectors are served to the
+///   standalone relay/transport layer and are not handed to raw WG sockets).
+/// - Ordering is **sticky home first, sticky backup second**, then remaining
+///   active relays in registration order. `decide_relay` on the agent anchors
+///   bootstrap and failover onto the first verified relay in this list, so
+///   each device's home relay is its primary and its backup is the first
+///   failover candidate — spreading load across the pool instead of herding
+///   every device onto relay #1.
+/// - `peers[0]` owns all shared prefixes (overlay + visible LANs/aliases +
+///   `0.0.0.0/0` under full tunnel); every backup peer holds only its own
+///   `/32` + 25s keepalive so its handshake stays warm without claiming routes.
+/// - Returns `(peers, descriptors, diagnostic_target)`.
+fn relay_plan_peers(
+    mesh: &MeshState,
+    network_id: &str,
+    device_id: &DeviceId,
+    mut allowed_ips: Vec<Ipv4Cidr>,
+    hub: Ipv4Addr,
+    hub_public_key: &str,
+) -> (Vec<PeerConfig>, Vec<RelayDescriptor>, Ipv4Addr) {
+    struct DialableRelay {
+        id: String,
+        public_key: String,
+        overlay_address: Ipv4Addr,
+        authority: String,
+        endpoints: Vec<std::net::SocketAddr>,
+    }
+
+    let mut dialable: Vec<DialableRelay> = mesh
+        .relays(network_id)
+        .iter()
+        .filter(|r| r.status == RelayStatus::Active)
+        .filter_map(|r: &RelayNode| {
+            let mut udp: Vec<_> = r
+                .connectors
+                .iter()
+                .filter(|c| c.transport == TransportProtocol::WgUdp)
+                .collect();
+            udp.sort_by(|a, b| (a.port, &a.host).cmp(&(b.port, &b.host)));
+            let first = udp.first()?;
+            let authority = first.authority();
+            let mut endpoints: Vec<std::net::SocketAddr> = Vec::new();
+            for c in udp {
+                if let Ok(sa) = c.authority().parse::<std::net::SocketAddr>() {
+                    if !endpoints.contains(&sa) {
+                        endpoints.push(sa);
+                    }
+                } else if let Ok(addrs) =
+                    std::net::ToSocketAddrs::to_socket_addrs(&(c.host.as_str(), c.port))
+                {
+                    for sa in addrs {
+                        if !endpoints.contains(&sa) {
+                            endpoints.push(sa);
+                        }
+                    }
+                }
+            }
+            if endpoints.is_empty() {
+                return None;
+            }
+            Some(DialableRelay {
+                id: r.id.clone(),
+                public_key: r.public_key.clone(),
+                overlay_address: r.overlay_address,
+                authority,
+                endpoints,
+            })
+        })
+        .collect();
+
+    if let Some(home) = mesh.home_relay_for(network_id, &device_id.0) {
+        if let Some(pos) = dialable.iter().position(|r| r.id == home.home_relay_id) {
+            let primary = dialable.remove(pos);
+            dialable.insert(0, primary);
+        }
+        if let Some(backup_id) = home.backup_relay_id.as_deref() {
+            if let Some(pos) = dialable.iter().position(|r| r.id == backup_id) {
+                let backup = dialable.remove(pos);
+                let insert_at = usize::from(!dialable.is_empty());
+                dialable.insert(insert_at, backup);
+            }
+        }
+    }
+
+    if dialable.is_empty() {
+        // Legacy single-hub path (no registered/dialable relays): unchanged.
+        return (
+            vec![PeerConfig {
+                public_key: hub_public_key.to_string(),
+                allowed_ips,
+                // The hub entry address comes from the agent's local configuration
+                // (`[dataplane] hub_endpoint`); leave it empty when the server
+                // has not configured advertise_ip, and the agent falls back on
+                // its own.
+                endpoint: None,
+                persistent_keepalive_secs: Some(25),
+            }],
+            Vec::new(),
+            hub,
+        );
+    }
+
+    let diagnostic_target = dialable[0].overlay_address;
+    let descriptors: Vec<RelayDescriptor> = dialable
+        .iter()
+        .map(|r| RelayDescriptor {
+            public_key: r.public_key.clone(),
+            overlay_address: r.overlay_address,
+            endpoints: r.endpoints.clone(),
+        })
+        .collect();
+    let mut peers = Vec::with_capacity(dialable.len());
+    for (idx, r) in dialable.into_iter().enumerate() {
+        let peer_allowed = if idx == 0 {
+            std::mem::take(&mut allowed_ips)
+        } else {
+            vec![Ipv4Cidr::new(r.overlay_address, 32).expect("/32 is always valid")]
+        };
+        peers.push(PeerConfig {
+            public_key: r.public_key,
+            allowed_ips: peer_allowed,
+            endpoint: Some(r.authority),
+            persistent_keepalive_secs: Some(25),
+        });
+    }
+    (peers, descriptors, diagnostic_target)
 }
 
 /// Address to put in a peer's SSH alias: a same-subnet LAN address when the

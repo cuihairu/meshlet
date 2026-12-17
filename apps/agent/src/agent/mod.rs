@@ -20,6 +20,7 @@ pub(super) mod plan_adapter;
 mod publish;
 pub(crate) mod receipts;
 pub(super) mod reconcile;
+mod relay_failover;
 pub(super) mod rtt_source;
 pub(super) mod scope;
 mod slo;

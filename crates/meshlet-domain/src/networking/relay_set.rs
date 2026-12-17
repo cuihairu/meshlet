@@ -59,7 +59,7 @@ pub struct RelayDescriptor {
     #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub overlay_address: std::net::Ipv4Addr,
     /// Underlay endpoints this relay announces (at least one).
-    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    #[cfg_attr(feature = "openapi", schema(value_type = Vec<String>))]
     pub endpoints: Vec<std::net::SocketAddr>,
 }
 

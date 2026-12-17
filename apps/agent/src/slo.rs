@@ -85,6 +85,8 @@ pub struct SloCounters {
     pub last_good_restores_total: u64,
     /// Hub endpoint rotations since boot (multi-endpoint failover).
     pub hub_endpoint_rotations_total: u64,
+    /// NET-STAB-02: failure-driven active-relay switches since boot.
+    pub relay_switches_total: u64,
     /// Direct promotes applied to the kernel since boot.
     pub promote_total: u64,
     /// Direct demotes applied to the kernel since boot.
@@ -129,6 +131,11 @@ impl SloCounters {
     /// The hub failover rotated to another endpoint.
     pub fn note_hub_rotation(&mut self) {
         self.hub_endpoint_rotations_total = self.hub_endpoint_rotations_total.saturating_add(1);
+    }
+
+    /// NET-STAB-02: a failure-driven switch moved to a verified backup relay.
+    pub fn note_relay_switch(&mut self) {
+        self.relay_switches_total = self.relay_switches_total.saturating_add(1);
     }
 
     /// A direct promote reached the kernel.
@@ -271,6 +278,11 @@ impl SloRuntime {
     /// The hub failover rotated to another endpoint.
     pub fn note_hub_rotation(&mut self) {
         self.counters.note_hub_rotation();
+    }
+
+    /// NET-STAB-02: a failure-driven switch moved to a verified backup relay.
+    pub fn note_relay_switch(&mut self) {
+        self.counters.note_relay_switch();
     }
 
     /// A direct promote reached the kernel.
@@ -533,6 +545,9 @@ pub struct ConfigStats {
     pub last_good_restores_total: u64,
     /// Hub endpoint rotations since boot (multi-endpoint failover).
     pub hub_endpoint_rotations_total: u64,
+    /// NET-STAB-02: failure-driven active-relay switches since boot.
+    #[serde(default)]
+    pub relay_switches_total: u64,
 }
 
 /// Promotion/demotion gating state (who is held back, and by what).
@@ -711,6 +726,7 @@ pub fn collect_snapshot(input: &SloInput) -> SloSnapshot {
         last_apply_fail_at_ms: input.counters.last_apply_fail_ms,
         last_good_restores_total: input.counters.last_good_restores_total,
         hub_endpoint_rotations_total: input.counters.hub_endpoint_rotations_total,
+        relay_switches_total: input.counters.relay_switches_total,
     };
     let gating = GatingSnapshot {
         promote_total: input.counters.promote_total,

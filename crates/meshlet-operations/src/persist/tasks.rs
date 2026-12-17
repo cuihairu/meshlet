@@ -701,6 +701,9 @@ pub async fn load(
     // Task queue (MT-002): restore tasks + mesh_meta.task_seq (a redispatch
     // after a disconnect is neither lost nor duplicated).
     load_tasks(pool, &mut state).await?;
+    // ADR-018 / NET-STAB-02: relays, connectors and sticky home assignments
+    // (so multi-relay device plans survive a controller restart).
+    load_relays(pool, &mut state).await?;
 
     Ok(BootState {
         summary: MeshStatePersistedView {
@@ -721,6 +724,74 @@ pub async fn load(
             .collect(),
         mesh: state,
     })
+}
+
+/// ADR-018: restore `relays`, `relay_connectors` and `device_home_relays`
+/// (migration 024) into the in-memory snapshot used by `build_device_plan`.
+pub async fn load_relays(pool: &SqlitePool, state: &mut MeshState) -> Result<(), sqlx::Error> {
+    use meshlet_domain::networking::relay::{
+        Connector, HomeRelayAssignment, RelayNode, RelayStatus, TransportProtocol,
+    };
+    let rows = sqlx::query(
+        "SELECT id, network_id, name, public_key, overlay_address, status \
+         FROM relays ORDER BY created_at, id",
+    )
+    .fetch_all(pool)
+    .await?;
+    for row in rows {
+        let id: String = row.get("id");
+        let overlay: String = row.get("overlay_address");
+        let status: String = row.get("status");
+        let conn_rows = sqlx::query(
+            "SELECT id, transport, host, port FROM relay_connectors WHERE relay_id = ? ORDER BY id",
+        )
+        .bind(&id)
+        .fetch_all(pool)
+        .await?;
+        let mut connectors = Vec::with_capacity(conn_rows.len());
+        for c in conn_rows {
+            let raw_transport: String = c.get("transport");
+            let port: i64 = c.get("port");
+            connectors.push(Connector {
+                id: c.get("id"),
+                transport: TransportProtocol::parse(&raw_transport)
+                    .ok_or_else(|| corrupt("relay connector transport", raw_transport.as_str()))?,
+                host: c.get("host"),
+                port: u16::try_from(port)
+                    .map_err(|e| corrupt("relay connector port", e.to_string()))?,
+            });
+        }
+        state.restore_relay(RelayNode {
+            id,
+            network_id: row.get("network_id"),
+            name: row.get("name"),
+            public_key: row.get("public_key"),
+            overlay_address: overlay
+                .parse()
+                .map_err(|e| corrupt("relay overlay_address", e))?,
+            status: RelayStatus::parse(&status)
+                .ok_or_else(|| corrupt("relay status", status.as_str()))?,
+            connectors,
+        });
+    }
+    let home_rows = sqlx::query(
+        "SELECT network_id, device_id, home_relay_id, backup_relay_id, assigned_at \
+         FROM device_home_relays ORDER BY network_id, device_id",
+    )
+    .fetch_all(pool)
+    .await?;
+    for row in home_rows {
+        state.restore_home_relay(
+            &row.get::<String, _>("network_id"),
+            HomeRelayAssignment {
+                device_id: row.get("device_id"),
+                home_relay_id: row.get("home_relay_id"),
+                backup_relay_id: row.get("backup_relay_id"),
+                assigned_at: row.get("assigned_at"),
+            },
+        );
+    }
+    Ok(())
 }
 
 /// Lets a handler turn a DB-write error into the unified service error (500,

@@ -137,6 +137,9 @@ pub enum Reason {
     /// Hub multi-endpoint failover: the active endpoint died, rotate to the
     /// next candidate (replay the tunnel).
     HubEndpointRotated,
+    /// NET-STAB-02 / ADR-018: the active relay failed (or was removed from the
+    /// plan's relay set) and a handshake-verified backup took over `peers[0]`.
+    RelayFailedOver,
 }
 
 impl Reason {
@@ -147,6 +150,7 @@ impl Reason {
             Reason::NoLocalLedger => "no_local_ledger",
             Reason::KernelDrift => "kernel_drift",
             Reason::HubEndpointRotated => "hub_endpoint_rotated",
+            Reason::RelayFailedOver => "relay_failed_over",
         }
     }
 }
@@ -620,6 +624,7 @@ mod tests {
             hub_address: None,
             publish: None,
             ssh_config: None,
+            relays: Vec::new(),
             desired_config_hash: hash.into(),
         }
     }

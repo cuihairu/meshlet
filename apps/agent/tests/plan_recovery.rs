@@ -239,6 +239,7 @@ fn plan(
         hub_address: None,
         publish: None,
         ssh_config: None,
+        relays: Vec::new(),
         desired_config_hash: hash.into(),
     }
 }

@@ -146,6 +146,7 @@ fn good_plan() -> DevicePlan {
         hub_address: Some("10.240.30.1".parse().unwrap()),
         publish: None,
         ssh_config: None,
+        relays: Vec::new(),
         desired_config_hash: "ns03-good".into(),
     }
 }
