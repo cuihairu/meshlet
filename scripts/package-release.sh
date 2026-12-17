@@ -7,7 +7,7 @@ arch=$2
 [[ $arch == x86_64 || $arch == aarch64 ]] || exit 2
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
-for binary in meshlet-server meshlet-agent meshlet-cli; do
+for binary in meshlet-server meshlet-agent meshlet-relay-agent meshlet-cli; do
   install -m 0755 "target/$target/release/$binary" "$stage/$binary"
 done
 [[ -f console/dist/index.html ]]

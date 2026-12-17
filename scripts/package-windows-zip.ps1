@@ -1,9 +1,9 @@
 <#
-Package the Windows agent, CLI and tray app binaries into the nightly zip asset.
-The Windows build only produces the agent, CLI and tray app (the server stays
-Linux-only); the zip contains meshlet-agent.exe, meshlet-cli.exe,
-meshlet-tray.exe, wireguard.dll, LICENSE, wireguard-nt-LICENSE.txt and
-BUILD_INFO.
+Package the Windows agent, standalone relay-agent, CLI and tray app binaries
+into the nightly zip asset. The Windows build only produces the agent,
+relay-agent, CLI and tray app (the server stays Linux-only); the zip contains
+meshlet-agent.exe, meshlet-relay-agent.exe, meshlet-cli.exe, meshlet-tray.exe,
+wireguard.dll, LICENSE, wireguard-nt-LICENSE.txt and BUILD_INFO.
 
 WebView2Loader.dll is included only when meshlet-tray.exe actually imports it.
 webview2-com-sys links WebView2LoaderStatic under target_env=msvc (so msvc
@@ -25,7 +25,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $binroot = Join-Path $root "target\$Target\release"
 $dist = Join-Path $root 'dist'
 
-foreach ($name in 'meshlet-agent.exe', 'meshlet-cli.exe', 'meshlet-tray.exe') {
+foreach ($name in 'meshlet-agent.exe', 'meshlet-relay-agent.exe', 'meshlet-cli.exe', 'meshlet-tray.exe') {
     if (-not (Test-Path (Join-Path $binroot $name))) {
         throw "missing built binary: $(Join-Path $binroot $name)"
     }
@@ -47,6 +47,7 @@ if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Path $stage | Out-Null
 
 Copy-Item (Join-Path $binroot 'meshlet-agent.exe') $stage
+Copy-Item (Join-Path $binroot 'meshlet-relay-agent.exe') $stage
 Copy-Item (Join-Path $binroot 'meshlet-cli.exe') $stage
 Copy-Item (Join-Path $binroot 'meshlet-tray.exe') $stage
 Copy-Item (Join-Path $root 'LICENSE') $stage

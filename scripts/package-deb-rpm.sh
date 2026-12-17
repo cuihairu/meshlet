@@ -9,6 +9,9 @@
 #   meshlet-server  control-plane hub: server binary, systemd unit, dataplane
 #                   drop-in, the web console static site, example config.
 #   meshlet-agent   device agent: agent binary, systemd unit, example config.
+#   meshlet-relay-agent
+#                   standalone relay data plane (ADR-018): relay-agent binary,
+#                   systemd unit, example config.
 #   meshlet-cli     command-line client: cli binary only (standalone, so a
 #                   server or agent install does not ship a binary it never
 #                   runs; per-binary installability is the distro convention).
@@ -54,11 +57,11 @@ mkdir -p "$dist"
 command -v dpkg-deb >/dev/null || fail 'dpkg-deb is required'
 command -v rpmbuild >/dev/null || fail 'rpmbuild is required (install the rpm package)'
 
-for bin in meshlet-server meshlet-agent meshlet-cli; do
+for bin in meshlet-server meshlet-agent meshlet-relay-agent meshlet-cli; do
   [[ -x $binroot/$bin ]] || fail "missing built binary: $binroot/$bin"
 done
 [[ -f $console/index.html ]] || fail 'missing console build: console/dist (build the console first)'
-[[ -f $units/meshlet-server.service && -f $units/meshlet-agent.service ]] || fail 'missing systemd units under deploy/systemd'
+[[ -f $units/meshlet-server.service && -f $units/meshlet-agent.service && -f $units/meshlet-relay-agent.service ]] || fail 'missing systemd units under deploy/systemd'
 
 # --- Render packaged units and example configs into a shared staging root ---
 work=$(mktemp -d)
@@ -74,6 +77,7 @@ render_unit() { # render_unit <name>
 mkdir -p "$rootdir/usr/lib/systemd/system/meshlet-server.service.d"
 render_unit meshlet-server > "$rootdir/usr/lib/systemd/system/meshlet-server.service"
 render_unit meshlet-agent > "$rootdir/usr/lib/systemd/system/meshlet-agent.service"
+render_unit meshlet-relay-agent > "$rootdir/usr/lib/systemd/system/meshlet-relay-agent.service"
 cp "$units/meshlet-server.service.d/dataplane.conf" \
   "$rootdir/usr/lib/systemd/system/meshlet-server.service.d/dataplane.conf"
 
@@ -113,14 +117,34 @@ private_key_file = "/etc/meshlet/agent.key"
 poll_interval_secs = 30
 hub_endpoint = "hub.example.com:51820"
 CONFIG
+cat > "$rootdir/etc/meshlet/relay-agent.toml.example" <<'CONFIG'
+# Meshlet standalone relay-agent example (from the meshlet-relay-agent package).
+# Issue an mlr_ token via POST /api/v1/networks/{id}/relays/{rid}/tokens, copy
+# to /etc/meshlet/relay-agent.toml (0600 meshlet-relay:meshlet-relay), chown the
+# WireGuard private key to meshlet-relay:meshlet-relay (0600), then:
+#   systemctl enable --now meshlet-relay-agent
+server_url = "https://hub.example.com"
+relay_token = "mlr_replace-me"
+state_dir = "/var/lib/meshlet-relay"
+interface = "wg0"
+private_key_file = "/etc/meshlet/relay.key"
+poll_interval_secs = 15
+[transport]
+enabled = false
+# listen = "0.0.0.0:443"
+# tls_cert_file = "/etc/meshlet/relay-tls.crt"
+# tls_key_file = "/etc/meshlet/relay-tls.key"
+# server_name = "relay1.example.com"
+# pinned_cert_file = "/etc/meshlet/relay-tls.crt"
+CONFIG
 
 mkdir -p "$rootdir/usr/bin" "$rootdir/usr/share/meshlet"
-cp "$binroot/meshlet-server" "$binroot/meshlet-agent" "$binroot/meshlet-cli" "$rootdir/usr/bin/"
+cp "$binroot/meshlet-server" "$binroot/meshlet-agent" "$binroot/meshlet-relay-agent" "$binroot/meshlet-cli" "$rootdir/usr/bin/"
 cp -R "$console" "$rootdir/usr/share/meshlet/console"
 
 # Normalize modes regardless of the invoking umask: executables 0755, all other
 # files 0644, directories 0755 — the modes a distro package must carry.
-chmod 0755 "$rootdir"/usr/bin/meshlet-server "$rootdir"/usr/bin/meshlet-agent "$rootdir"/usr/bin/meshlet-cli
+chmod 0755 "$rootdir"/usr/bin/meshlet-server "$rootdir"/usr/bin/meshlet-agent "$rootdir"/usr/bin/meshlet-relay-agent "$rootdir"/usr/bin/meshlet-cli
 find "$rootdir" -type d -exec chmod 0755 {} +
 find "$rootdir" -type f ! -path "$rootdir/usr/bin/*" -exec chmod 0644 {} +
 
@@ -240,9 +264,11 @@ build_rpm() { # build_rpm <pkg> <summary> <post-or-empty> <files...>
 
 user_server="$work/user-server.sh"
 user_agent="$work/user-agent.sh"
+user_relay="$work/user-relay.sh"
 reload_script="$work/reload.sh"
 scriptlet_create_user meshlet /var/lib/meshlet > "$user_server"
 scriptlet_create_user meshlet-agent /var/lib/meshlet-agent > "$user_agent"
+scriptlet_create_user meshlet-relay /var/lib/meshlet-relay > "$user_relay"
 scriptlet_daemon_reload > "$reload_script"
 
 server_paths=(
@@ -257,14 +283,21 @@ agent_paths=(
   usr/lib/systemd/system/meshlet-agent.service
   etc/meshlet/agent.toml.example
 )
+relay_paths=(
+  usr/bin/meshlet-relay-agent
+  usr/lib/systemd/system/meshlet-relay-agent.service
+  etc/meshlet/relay-agent.toml.example
+)
 cli_paths=(usr/bin/meshlet-cli)
 
 build_deb meshlet-server 'Meshlet control plane server (hub) with web console' "$user_server" "${server_paths[@]}"
 build_deb meshlet-agent 'Meshlet device agent with systemd unit' "$user_agent" "${agent_paths[@]}"
+build_deb meshlet-relay-agent 'Meshlet standalone relay data-plane agent (ADR-018)' "$user_relay" "${relay_paths[@]}"
 build_deb meshlet-cli 'Meshlet command-line client' '' "${cli_paths[@]}"
 
 build_rpm meshlet-server 'Meshlet control plane server (hub) with web console' "$user_server" "${server_paths[@]}"
 build_rpm meshlet-agent 'Meshlet device agent with systemd unit' "$user_agent" "${agent_paths[@]}"
+build_rpm meshlet-relay-agent 'Meshlet standalone relay data-plane agent (ADR-018)' "$user_relay" "${relay_paths[@]}"
 build_rpm meshlet-cli 'Meshlet command-line client' '' "${cli_paths[@]}"
 
 printf 'Built %s packages (%s/%s):\n' "$version" "$debarch" "$rpmarch"

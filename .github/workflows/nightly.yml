@@ -75,7 +75,7 @@ jobs:
           if command -v pwsh >/dev/null; then
             # shellcheck disable=SC2016  # $f/$_ are PowerShell variables, not shell
             pwsh -NoProfile -Command '
-              foreach ($f in "scripts/install.ps1", "scripts/package-windows-zip.ps1") {
+              foreach ($f in "scripts/install.ps1", "scripts/package-windows-zip.ps1", "scripts/install-relay-agent-service.ps1") {
                 $errors = $null
                 [void][System.Management.Automation.Language.Parser]::ParseFile(
                   (Resolve-Path $f), [ref]$null, [ref]$errors)
@@ -153,7 +153,7 @@ jobs:
           pnpm run build
       - name: Build Windows agent, cli and tray app
         timeout-minutes: 40
-        run: cargo build --locked --release --target x86_64-pc-windows-msvc --features tauri/custom-protocol --bin meshlet-agent --bin meshlet-cli --bin meshlet-tray
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc --features tauri/custom-protocol --bin meshlet-agent --bin meshlet-relay-agent --bin meshlet-cli --bin meshlet-tray
       - name: Package Windows zip
         shell: pwsh
         run: scripts/package-windows-zip.ps1 -Target x86_64-pc-windows-msvc
@@ -242,7 +242,7 @@ jobs:
           CC_aarch64_unknown_linux_musl: musl-gcc
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
-        run: cargo build --locked --release --target '${{ matrix.target }}' --bin meshlet-server --bin meshlet-agent --bin meshlet-cli
+        run: cargo build --locked --release --target '${{ matrix.target }}' --bin meshlet-server --bin meshlet-agent --bin meshlet-relay-agent --bin meshlet-cli
       - name: Package binaries, console and systemd units
         run: scripts/package-release.sh '${{ matrix.target }}' '${{ matrix.arch }}'
       # Component-split .deb/.rpm (meshlet-server / meshlet-agent / meshlet-cli)
@@ -302,8 +302,8 @@ jobs:
           cat > notes.md <<NOTES
           Automated prerelease from commit ${GITHUB_SHA}.
           Linux x86_64 and ARM64 static binaries, web console, systemd units, and per-component deb/rpm packages
-          (meshlet-server / meshlet-agent / meshlet-cli) are included, plus OpenWrt .ipk packages
-          (meshlet-nightly-openwrt-<arch>.ipk with luci-app and iStore metadata companions), a Windows agent+CLI zip,
+          (meshlet-server / meshlet-agent / meshlet-relay-agent / meshlet-cli) are included, plus OpenWrt .ipk packages
+          (meshlet-nightly-openwrt-<arch>.ipk with luci-app and iStore metadata companions), a Windows agent+relay-agent+CLI zip,
           a Windows MSI installer (meshlet-nightly-windows-x86_64.msi) and install.ps1 / install.sh one-command installers.
           SHA256SUMS verifies the downloaded assets; when the offline release key is configured, SHA256SUMS.sig carries its detached Ed25519 signature. BUILD_INFO inside each archive records the source commit.
           This build passed the workspace checks and required Linux kernel dataplane tests.

@@ -136,9 +136,10 @@ async fn udp_roundtrip_over_authenticated_tls() {
         &[b"WG-REPLY:".as_slice(), payload.as_slice()].concat()
     );
 
+    // Cancel the pump first and observe its exit before tearing down the
+    // ingress/echo sockets; otherwise a remote EOF can win the select! race
+    // against the local cancellation branch under heavy load.
     pump_cancel.cancel();
-    ingress_cancel.cancel();
-    echo_cancel.cancel();
     assert!(matches!(
         tokio::time::timeout(Duration::from_secs(2), pump)
             .await
@@ -146,6 +147,8 @@ async fn udp_roundtrip_over_authenticated_tls() {
             .unwrap(),
         Err(TransportError::Cancelled)
     ));
+    ingress_cancel.cancel();
+    echo_cancel.cancel();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
