@@ -41,16 +41,23 @@ pub(crate) async fn publish_health_handler(
             req.reports.len()
         )));
     }
-    let _persist = state.persist.lock().await;
-    let staged_reports = {
-        let mut guard = state.mesh.lock().unwrap();
-        let network_id = match guard.registry.find_by_id(&device_id) {
+    let network_id = {
+        let mesh = state.mesh.snapshot();
+        match mesh.registry.find_by_id(&device_id) {
             Some(device) => device.network_id.to_string(),
             None => return Err(AgentApiError::NotFound(device_id.to_string())),
-        };
+        }
+    };
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
+    let (staged_reports, staged) = {
+        let mut staged = state.mesh.stage_cow();
         for report in &req.reports {
             if let Err(e) = crate::publish::crud::record_probe_health(
-                &mut guard,
+                &mut staged,
                 &network_id,
                 &device_id.to_string(),
                 &report.probe_id,
@@ -63,7 +70,7 @@ pub(crate) async fn publish_health_handler(
                 });
             }
         }
-        req.reports.clone()
+        (req.reports.clone(), staged)
     };
     super::persist::upsert_probe_reports(
         state.auth.pool(),
@@ -72,6 +79,10 @@ pub(crate) async fn publish_health_handler(
     )
     .await
     .map_err(|e| AgentApiError::Internal(e.to_string()))?;
+    // Probe health never enters any device plan: keep cached plans hot.
+    state
+        .mesh
+        .commit_network_preserving_epoch(&network_id, &staged);
     Ok(Json(PublishHealthResponse {
         accepted: staged_reports.len(),
     }))

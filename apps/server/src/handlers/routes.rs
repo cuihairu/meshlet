@@ -107,8 +107,8 @@ pub(crate) async fn list_routes_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
-    let guard = state.mesh.lock().unwrap();
-    Ok(Json(list_routes(&guard, &network_id)?))
+    let mesh = state.mesh.snapshot();
+    Ok(Json(list_routes(&mesh, &network_id)?))
 }
 #[utoipa::path(
     get,
@@ -130,8 +130,8 @@ pub(crate) async fn get_route_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
-    let guard = state.mesh.lock().unwrap();
-    Ok(Json(get_route(&guard, &network_id, &route_id)?))
+    let mesh = state.mesh.snapshot();
+    Ok(Json(get_route(&mesh, &network_id, &route_id)?))
 }
 
 pub(crate) async fn delete_route_handler(

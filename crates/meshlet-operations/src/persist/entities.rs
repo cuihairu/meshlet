@@ -897,8 +897,14 @@ pub async fn update_revision_status(
 }
 
 /// Persist/write back an invite (creation, redemption incrementing
-/// `used_count`, revocation).
-pub async fn save_invite(pool: &SqlitePool, i: &Invite) -> Result<(), sqlx::Error> {
+/// `used_count`, revocation). `invite_seq` is `Some` on creation so the `inv-N`
+/// high-water mark commits in the same transaction as the invite row.
+pub async fn save_invite(
+    pool: &SqlitePool,
+    i: &Invite,
+    invite_seq: Option<u64>,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
     sqlx::query(
         "INSERT INTO invitations
            (id, network_id, token_hash, expires_at, max_uses, used_count, created_at, revoked_at)
@@ -915,7 +921,11 @@ pub async fn save_invite(pool: &SqlitePool, i: &Invite) -> Result<(), sqlx::Erro
     .bind(i.used_count)
     .bind(&i.created_at)
     .bind(&i.revoked_at)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    if let Some(seq) = invite_seq {
+        save_seq_tx(&mut tx, "invite_seq", seq).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }

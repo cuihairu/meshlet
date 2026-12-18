@@ -101,10 +101,11 @@ pub struct AppState {
     /// Runtime metrics (§17.2): in-process counters + gauges computed at scrape
     /// time; `GET /api/v1/system/metrics`.
     pub metrics: crate::metrics::Metrics,
-    /// Mesh persistence mutex (§17.3): the mutation plus the DB write finish inside
-    /// one mutex section, so no concurrent interleaving can let a stale row
-    /// snapshot overwrite a newer row (write-order guarantee for the request-path
-    /// DB mirror).
+    /// Legacy global mesh persistence mutex (§17.3), superseded by
+    /// [`service::SharedState::network_write_lock`] / `global_write_lock` (P1
+    /// sharded writes). Retained for API compatibility; production request and
+    /// background paths no longer acquire it (regression tests hold it to prove
+    /// handlers proceed independently).
     pub persist: Arc<tokio::sync::Mutex<()>>,
     /// Backup directory (§17.4): `None` = backup not configured
     /// (`POST /system/backup` returns 503).

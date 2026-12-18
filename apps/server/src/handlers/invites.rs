@@ -28,19 +28,26 @@ pub(crate) async fn create_invite_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Admin)
         .await?;
-    let _persist = state.persist.lock().await;
-    let (resp, invite) = {
-        let mut guard = state.mesh.lock().unwrap();
-        let resp = create_invite(&mut guard, &network_id, req)?;
-        let invite = guard
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
+    let (resp, invite, invite_seq, staged) = {
+        let mut staged = state.mesh.stage_cow();
+        let resp = create_invite(&mut staged, &network_id, req)?;
+        let invite = staged
             .invite_by_hash(&meshlet_domain::token_hash(&resp.token))
             .expect("just created")
             .clone();
-        (resp, invite)
+        (resp, invite, staged.invite_seq(), staged)
     };
-    crate::persist::save_invite(state.auth.pool(), &invite)
+    crate::persist::save_invite(state.auth.pool(), &invite, Some(invite_seq))
         .await
         .map_err(crate::persist::internal)?;
+    state
+        .mesh
+        .commit_network_preserving_epoch(&network_id, &staged);
     // Record only metadata (expiry / use limit); the raw invite Token is not audited (§16.5).
     crate::audit::record_or_fail(
         &state,
@@ -87,21 +94,28 @@ pub(crate) async fn revoke_invite_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Admin)
         .await?;
-    let _persist = state.persist.lock().await;
-    let invite = {
-        let mut guard = state.mesh.lock().unwrap();
-        revoke_invite(&mut guard, &network_id, &invite_id)?;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
+    let (invite, staged) = {
+        let mut staged = state.mesh.stage_cow();
+        revoke_invite(&mut staged, &network_id, &invite_id)?;
         // Once the revocation lands in memory, fetch the whole invite (by summary index) and write the revocation time back.
-        let invite = guard
+        let invite = staged
             .invites()
             .find(|i| i.id.to_string() == invite_id)
             .expect("just revoked")
             .clone();
-        invite
+        (invite, staged)
     };
-    crate::persist::save_invite(state.auth.pool(), &invite)
+    crate::persist::save_invite(state.auth.pool(), &invite, None)
         .await
         .map_err(crate::persist::internal)?;
+    state
+        .mesh
+        .commit_network_preserving_epoch(&network_id, &staged);
     crate::audit::record_or_fail(
         &state,
         Some(&user_id.0),

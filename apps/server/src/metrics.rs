@@ -255,8 +255,8 @@ pub(crate) async fn metrics_handler(
     AuthenticatedUser(_user): AuthenticatedUser,
 ) -> Response {
     let gauges = {
-        let guard = state.mesh.lock().unwrap();
-        service::gauge_snapshot(&guard)
+        let mesh = state.mesh.snapshot();
+        service::gauge_snapshot(&mesh)
     };
     let body = state.metrics.render(&gauges);
     (

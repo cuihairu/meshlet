@@ -19,10 +19,23 @@ pub(crate) async fn enroll_handler(
     State(state): State<SharedAppState>,
     Json(req): Json<service::EnrollRequest>,
 ) -> Result<(StatusCode, Json<service::EnrollResponse>), service::ServiceError> {
-    // Complete the enrollment first (in-memory change + persist inside one critical section), then issue the agent credential — the lock
-    // never spans an await held across the mesh lock (the future must be Send).
-    let _persist = state.persist.lock().await;
+    // Resolve the invite's network from a lock-free snapshot to select the
+    // per-network write gate; `enroll` re-validates and redeems the invite
+    // atomically under that gate (closing the concurrent-redeem race without
+    // serializing enrollments of unrelated networks).
     let invite_token = req.invite_token.clone();
+    let token_hash = meshlet_domain::token_hash(&invite_token);
+    let network_id = {
+        let mesh = state.mesh.snapshot();
+        mesh.invite_by_hash(&token_hash)
+            .map(|i| i.network_id.0.clone())
+            .ok_or(service::ServiceError::InvalidInviteToken)?
+    };
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let (mut resp, device, revision, invite, staged) = {
         let mut staged = state.mesh.stage_cow();
         let resp = enroll(&mut staged, req)?;

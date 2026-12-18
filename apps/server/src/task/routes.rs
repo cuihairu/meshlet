@@ -60,12 +60,16 @@ pub(crate) async fn assign_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Admin)
         .await?;
-    let _persist = state.persist.lock().await;
-    let (view, record, new_seq, created) = {
-        let mut guard = state.mesh.lock().unwrap();
-        let (record, new_seq, created) = assign(&mut guard, &network_id, &req)?;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
+    let (view, record, new_seq, created, staged) = {
+        let mut staged = state.mesh.stage_cow();
+        let (record, new_seq, created) = assign(&mut staged, &network_id, &req)?;
         let view = TaskView::from(&record);
-        (view, record, new_seq, created)
+        (view, record, new_seq, created, staged)
     };
     let audit = crate::persist::AuditDraft {
         actor_id: Some(&user_id.0),
@@ -80,6 +84,9 @@ pub(crate) async fn assign_handler(
     crate::persist::commit_task(state.auth.pool(), &record, new_seq, Some(&audit))
         .await
         .map_err(crate::persist::internal)?;
+    state
+        .mesh
+        .commit_network_preserving_epoch(&network_id, &staged);
     let status = if created {
         StatusCode::CREATED
     } else {
@@ -108,8 +115,8 @@ pub(crate) async fn list_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
-    let guard = state.mesh.lock().unwrap();
-    Ok(Json(list_network(&guard, &network_id)))
+    let mesh = state.mesh.snapshot();
+    Ok(Json(list_network(&mesh, &network_id)))
 }
 
 /// Console confirmation of completion (`POST /api/v1/networks/{network_id}/tasks/{task_id}/confirm`).
@@ -136,11 +143,16 @@ pub(crate) async fn confirm_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Admin)
         .await?;
-    let _persist = state.persist.lock().await;
-    let (record, newly) = {
-        let mut guard = state.mesh.lock().unwrap();
-        // The task must belong to that network.
-        let rec = guard
+    let network_id = task_network_for(&state, &task_id, Some(&network_id))?;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
+    let (record, newly, staged) = {
+        let mut staged = state.mesh.stage_cow();
+        // The task must belong to that network (re-checked under the network lock).
+        let rec = staged
             .tasks
             .get(&task_id)
             .cloned()
@@ -148,13 +160,13 @@ pub(crate) async fn confirm_handler(
         if rec.network_id.to_string() != network_id {
             return Err(ServiceError::TaskNotFound(format!("task {task_id}")));
         }
-        let newly = confirm(&mut guard, &task_id).ok_or_else(|| {
+        let newly = confirm(&mut staged, &task_id).ok_or_else(|| {
             ServiceError::Conflict(format!(
                 "task {task_id} is {} and cannot be confirmed",
                 rec.task.state.as_str()
             ))
         })?;
-        (guard.tasks.get(&task_id).cloned(), newly)
+        (staged.tasks.get(&task_id).cloned(), newly, staged)
     };
     if newly {
         let audit = crate::persist::AuditDraft {
@@ -172,6 +184,9 @@ pub(crate) async fn confirm_handler(
         )
         .await
         .map_err(crate::persist::internal)?;
+        state
+            .mesh
+            .commit_network_preserving_epoch(&network_id, &staged);
     }
     Ok((
         StatusCode::OK,
@@ -203,13 +218,18 @@ pub(crate) async fn retry_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Admin)
         .await?;
-    let _persist = state.persist.lock().await;
-    let (record, new_seq, orig) = {
-        let mut guard = state.mesh.lock().unwrap();
-        let (record, new_seq) = retry(&mut guard, &network_id, &task_id)?;
+    let network_id = task_network_for(&state, &task_id, Some(&network_id))?;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
+    let (record, new_seq, orig, staged) = {
+        let mut staged = state.mesh.stage_cow();
+        let (record, new_seq) = retry(&mut staged, &network_id, &task_id)?;
         // The rejected original task has just been stamped with rejected_at; fetch it back for persistence.
-        let orig = guard.tasks.get(&task_id).cloned();
-        (record, new_seq, orig)
+        let orig = staged.tasks.get(&task_id).cloned();
+        (record, new_seq, orig, staged)
     };
     // The original task's rejected_at is a fresh write; if it is not persisted, the "was
     // rejected" fact is lost after a restart (review MAJOR: persisting only the new
@@ -242,7 +262,30 @@ pub(crate) async fn retry_handler(
     crate::persist::commit_task(state.auth.pool(), &record, Some(new_seq), Some(&audit))
         .await
         .map_err(crate::persist::internal)?;
+    state
+        .mesh
+        .commit_network_preserving_epoch(&network_id, &staged);
     Ok((StatusCode::CREATED, Json(TaskView::from(&record))))
+}
+
+/// Resolve a task's `network_id` from a lock-free snapshot (optionally
+/// asserting it matches the console path's `network_id`) so the caller can
+/// acquire the per-network write gate before staging its COW mutation.
+fn task_network_for(
+    state: &SharedAppState,
+    task_id: &str,
+    expected_network: Option<&str>,
+) -> Result<String, ServiceError> {
+    let mesh = state.mesh.snapshot();
+    let rec = mesh
+        .tasks
+        .get(task_id)
+        .ok_or_else(|| ServiceError::TaskNotFound(format!("task {task_id}")))?;
+    let network_id = rec.network_id.to_string();
+    if expected_network.is_some_and(|expected| expected != network_id) {
+        return Err(ServiceError::TaskNotFound(format!("task {task_id}")));
+    }
+    Ok(network_id)
 }
 
 /// Agent pulls its pending work (`GET /api/v1/agent/tasks/pending`).
@@ -258,8 +301,8 @@ pub(crate) async fn pending_handler(
     State(state): State<SharedAppState>,
     AuthorizedAgent(device_id): AuthorizedAgent,
 ) -> Result<Json<Vec<Task>>, AgentApiError> {
-    let guard = state.mesh.lock().unwrap();
-    Ok(Json(pending_for(&guard, &device_id)))
+    let mesh = state.mesh.snapshot();
+    Ok(Json(pending_for(&mesh, &device_id)))
 }
 
 /// Agent acknowledges receipt (`POST /api/v1/agent/tasks/{id}/ack`).
@@ -279,11 +322,16 @@ pub(crate) async fn ack_handler(
     AuthorizedAgent(device_id): AuthorizedAgent,
     Path(id): Path<String>,
 ) -> Result<StatusCode, AgentApiError> {
-    let _persist = state.persist.lock().await;
-    let (record, changed) = {
-        let mut guard = state.mesh.lock().unwrap();
-        // It can only acknowledge tasks addressed to itself.
-        let rec = guard
+    let network_id = agent_task_network_for(&state, &id, &device_id)?;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
+    let (record, changed, staged) = {
+        let mut staged = state.mesh.stage_cow();
+        // It can only acknowledge tasks addressed to itself (re-checked under the network lock).
+        let rec = staged
             .tasks
             .get(&id)
             .cloned()
@@ -291,8 +339,8 @@ pub(crate) async fn ack_handler(
         if rec.task.target_node != device_id {
             return Err(AgentApiError::NotFound(format!("task {id}")));
         }
-        let changed = ack(&mut guard, &id).is_some();
-        (guard.tasks.get(&id).cloned(), changed)
+        let changed = ack(&mut staged, &id).is_some();
+        (staged.tasks.get(&id).cloned(), changed, staged)
     };
     // Idempotent: once acked / running / terminal, acking no longer transitions and does not re-persist or re-audit.
     if let (Some(record), true) = (record, changed) {
@@ -306,6 +354,9 @@ pub(crate) async fn ack_handler(
         crate::persist::commit_task(state.auth.pool(), &record, None, Some(&audit))
             .await
             .map_err(|e| AgentApiError::Internal(format!("persist: {e}")))?;
+        state
+            .mesh
+            .commit_network_preserving_epoch(&network_id, &staged);
     }
     Ok(StatusCode::OK)
 }
@@ -328,10 +379,15 @@ pub(crate) async fn result_handler(
     Path(id): Path<String>,
     Json(report): Json<TaskResultReport>,
 ) -> Result<Json<TaskView>, AgentApiError> {
-    let _persist = state.persist.lock().await;
-    let record = {
-        let mut guard = state.mesh.lock().unwrap();
-        let rec = guard
+    let network_id = agent_task_network_for(&state, &id, &device_id)?;
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
+    let (record, staged) = {
+        let mut staged = state.mesh.stage_cow();
+        let rec = staged
             .tasks
             .get(&id)
             .cloned()
@@ -339,8 +395,8 @@ pub(crate) async fn result_handler(
         if rec.task.target_node != device_id {
             return Err(AgentApiError::NotFound(format!("task {id}")));
         }
-        record_result(&mut guard, &id, report.exit_code, &report.log_tail);
-        guard.tasks.get(&id).cloned().expect("task exists")
+        record_result(&mut staged, &id, report.exit_code, &report.log_tail);
+        (staged.tasks.get(&id).cloned().expect("task exists"), staged)
     };
     let audit = crate::persist::AuditDraft {
         actor_id: Some(&device_id.0),
@@ -352,7 +408,24 @@ pub(crate) async fn result_handler(
     crate::persist::commit_task(state.auth.pool(), &record, None, Some(&audit))
         .await
         .map_err(|e| AgentApiError::Internal(format!("persist: {e}")))?;
+    state
+        .mesh
+        .commit_network_preserving_epoch(&network_id, &staged);
     Ok(Json(TaskView::from(&record)))
+}
+
+fn agent_task_network_for(
+    state: &SharedAppState,
+    task_id: &str,
+    device_id: &meshlet_domain::DeviceId,
+) -> Result<String, AgentApiError> {
+    let mesh = state.mesh.snapshot();
+    let rec = mesh
+        .tasks
+        .get(task_id)
+        .filter(|rec| &rec.task.target_node == device_id)
+        .ok_or_else(|| AgentApiError::NotFound(format!("task {task_id}")))?;
+    Ok(rec.network_id.to_string())
 }
 
 /// For diagnostics / console listing of all tasks (MT-003 will add a per-column panel; here only a stable order is provided).

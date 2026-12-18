@@ -142,8 +142,8 @@ pub(crate) async fn list_aliases_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
-    let guard = state.mesh.lock().unwrap();
-    Ok(Json(crate::service::list_aliases(&guard, &network_id)?))
+    let mesh = state.mesh.snapshot();
+    Ok(Json(crate::service::list_aliases(&mesh, &network_id)?))
 }
 
 #[utoipa::path(
@@ -166,9 +166,9 @@ pub(crate) async fn get_alias_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
-    let guard = state.mesh.lock().unwrap();
+    let mesh = state.mesh.snapshot();
     Ok(Json(crate::service::get_alias(
-        &guard,
+        &mesh,
         &network_id,
         &alias_id,
     )?))

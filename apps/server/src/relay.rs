@@ -680,7 +680,7 @@ pub(crate) async fn get_backbone_plan_handler(
             .into_iter()
             .map(|r| (r.get("device_id"), r.get("home_relay_id")))
             .collect();
-        let mesh = state.mesh.lock().unwrap();
+        let mesh = state.mesh.snapshot();
         let vip_to_relay: BTreeMap<Ipv4Addr, String> = nodes
             .iter()
             .map(|r| (r.overlay_address, r.id.clone()))

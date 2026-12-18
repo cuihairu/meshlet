@@ -33,10 +33,9 @@ pub(crate) async fn list_revisions_handler(
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
     let mut views = {
-        let guard = state.mesh.lock().unwrap();
-        service::require_network(&guard, &network_id)?;
-        guard
-            .ledger
+        let mesh = state.mesh.snapshot();
+        service::require_network(&mesh, &network_id)?;
+        mesh.ledger
             .revisions(&network_id_of(&network_id))
             .iter()
             .map(to_revision_view)
@@ -77,16 +76,15 @@ pub(crate) async fn get_revision_handler(
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
     let (mut view, current) = {
-        let guard = state.mesh.lock().unwrap();
-        service::require_network(&guard, &network_id)?;
-        let r = guard
+        let mesh = state.mesh.snapshot();
+        service::require_network(&mesh, &network_id)?;
+        let r = mesh
             .ledger
             .get(&network_id_of(&network_id), revision)
             .ok_or_else(|| ServiceError::RevisionNotFound(revision.to_string()))?;
         (
             to_revision_view(r),
-            guard
-                .ledger
+            mesh.ledger
                 .current(&network_id_of(&network_id))
                 .is_some_and(|r| r.revision == revision),
         )
@@ -138,12 +136,16 @@ async fn apply_revision_impl(
     let (revision_permit, should_apply) = {
         let revision_lock = state.revision_lock(&network_id);
         let revision_permit = revision_lock.clone().lock_owned().await;
-        let _persist = state.persist.lock().await;
+        let _persist = state
+            .mesh
+            .network_write_lock(&network_id)
+            .lock_owned()
+            .await;
         let should_apply;
         {
-            let guard = state.mesh.lock().unwrap();
-            service::require_network(&guard, &network_id)?;
-            should_apply = guard
+            let mesh = state.mesh.snapshot();
+            service::require_network(&mesh, &network_id)?;
+            should_apply = mesh
                 .ledger
                 .get(&network_id_of(&network_id), revision)
                 .is_some_and(|r| r.apply_status == meshlet_domain::ApplyStatus::Pending);
@@ -173,7 +175,10 @@ async fn apply_revision_impl(
     let task_network_id = network_id.clone();
     let task_result = tokio::task::spawn_blocking(move || {
         let _revision_permit = revision_permit;
-        let mut staged = mesh.lock().unwrap().clone();
+        // Clone the Arc under a nanosecond read lock and deep-copy outside
+        // any lock (the old `mesh.lock().unwrap().clone()` took the global
+        // write lock while deep-copying every network's state).
+        let mut staged = (*mesh.snapshot()).clone();
         let mut backend = backend_factory(&staged, &task_network_id);
         let result = staged
             .ledger
@@ -186,7 +191,11 @@ async fn apply_revision_impl(
     let applied = apply_result.map_err(ServiceError::from_ledger)?;
     let _revision_permit = revision_permit;
     let (settle, candidate, applied) = {
-        let _persist = state.persist.lock().await;
+        let _persist = state
+            .mesh
+            .network_write_lock(&network_id)
+            .lock_owned()
+            .await;
         let mut guard = state.mesh.lock().unwrap();
         service::require_network(&guard, &network_id)?;
         if guard.ledger.current(&target_network).map(|r| r.revision) != Some(revision) {
@@ -347,19 +356,23 @@ async fn rollback_revision_impl(
     let revision_permit = {
         let revision_lock = state.revision_lock(&network_id);
         let revision_permit = revision_lock.clone().lock_owned().await;
-        let _persist = state.persist.lock().await;
+        let _persist = state
+            .mesh
+            .network_write_lock(&network_id)
+            .lock_owned()
+            .await;
         let should_rollback;
         {
-            let guard = state.mesh.lock().unwrap();
-            service::require_network(&guard, &network_id)?;
-            let target = guard
+            let mesh = state.mesh.snapshot();
+            service::require_network(&mesh, &network_id)?;
+            let target = mesh
                 .ledger
                 .get(&network_id_of(&network_id), revision)
                 .ok_or_else(|| ServiceError::RevisionNotFound(revision.to_string()))?;
             if target.apply_status == meshlet_domain::ApplyStatus::RolledBack {
                 return Ok(Json(to_revision_view(target)));
             }
-            should_rollback = guard
+            should_rollback = mesh
                 .ledger
                 .current(&network_id_of(&network_id))
                 .is_some_and(|r| r.revision == revision)
@@ -393,7 +406,10 @@ async fn rollback_revision_impl(
     let task_network_id = network_id.clone();
     let task_result = tokio::task::spawn_blocking(move || {
         let _revision_permit = revision_permit;
-        let mut staged = mesh.lock().unwrap().clone();
+        // Clone the Arc under a nanosecond read lock and deep-copy outside
+        // any lock (the old `mesh.lock().unwrap().clone()` took the global
+        // write lock while deep-copying every network's state).
+        let mut staged = (*mesh.snapshot()).clone();
         let mut backend = backend_factory(&staged, &task_network_id);
         let result = staged
             .ledger
@@ -406,7 +422,11 @@ async fn rollback_revision_impl(
     let rolled = rollback_result.map_err(ServiceError::from_ledger)?;
     let _revision_permit = revision_permit;
     let (settle, saved) = {
-        let _persist = state.persist.lock().await;
+        let _persist = state
+            .mesh
+            .network_write_lock(&network_id)
+            .lock_owned()
+            .await;
         let mut guard = state.mesh.lock().unwrap();
         service::require_network(&guard, &network_id)?;
         if guard.ledger.current(&target_network).map(|r| r.revision) != Some(revision) {

@@ -37,7 +37,7 @@ struct SharedInner {
     /// network, cross-network prefix checks + global sequence allocation).
     global_write: Arc<tokio::sync::Mutex<()>>,
     /// High-water marks for globally-unique id sequences (`rt-N`, `al-N`,
-    /// `seg-*-N`, `sg-N`, `pf/hr/pb/dn-N`, `bt-N`, `dev-reg-N`, `task-N`).
+    /// `seg-*-N`, `sg-N`, `pf/hr/pb/dn-N`, `bt-N`, `dev-reg-N`, `task-N`, `inv-N`).
     /// Under sharded writes two networks stage COW copies concurrently; each
     /// [`SharedState::stage_cow`] tracks the in-flight base so two networks
     /// never mint the same primary key. Aborted stages (validation error /
@@ -46,24 +46,56 @@ struct SharedInner {
     sequences: Mutex<GlobalSequences>,
 }
 
+const SEQUENCE_SLOTS: usize = 6;
+
 #[derive(Default)]
 struct GlobalSequences {
-    committed: [u64; 5],
-    /// In-flight COW bases (refcounted; each base spans up to `MAX_ALLOC` ids).
-    in_flight: HashMap<u64, usize>,
+    committed: [u64; SEQUENCE_SLOTS],
+    /// In-flight COW bases **per counter slot** (refcounted; each base spans
+    /// up to `ROUTE_MAX_ALLOC` ids for slot 0, 1 id for slots 1..=5). The six counters own disjoint id prefixes
+    /// (`rt/al/seg/sg`, `pf/hr/pb/dn`, `bt`, `dev-reg`, `task`, `inv`), so
+    /// reserving a route id must never inflate `publish_seq` / `invite_seq` etc.
+    in_flight: [HashMap<u64, usize>; SEQUENCE_SLOTS],
 }
 
-/// Max ids one COW mutation can allocate (`create_host_forward` allocates 2:
-/// `rt-{seq+1}` + `al-{seq+2}`; all other mutations allocate ≤ 1).
-const MAX_ALLOC: u64 = 2;
+/// Per-slot high-water marks of `state` (never collapse distinct counters to a
+/// single global `max`, which would inflate lower counters on startup/reload).
+fn sequence_slots(state: &MeshState) -> [u64; SEQUENCE_SLOTS] {
+    [
+        state.route_seq(),
+        state.publish_seq(),
+        state.bootstrap_seq(),
+        state.registration_seq(),
+        state.task_seq(),
+        state.invite_seq(),
+    ]
+}
+
+/// Max ids one COW mutation can allocate in `route_seq` (`create_host_forward`
+/// allocates 2: `rt-{seq+1}` + `al-{seq+2}`). Every other counter allocates at
+/// most 1 id per mutation, so concurrent writers of those counters stay
+/// contiguous (`inv-1..inv-N`) instead of skipping odd numbers.
+const ROUTE_MAX_ALLOC: u64 = 2;
 
 impl GlobalSequences {
-    fn next_base(&self) -> u64 {
-        let mut base = *self.committed.iter().max().unwrap_or(&0);
-        for &start in self.in_flight.keys() {
-            base = base.max(start.saturating_add(MAX_ALLOC));
+    fn next_base(&self, slot: usize) -> u64 {
+        let span = if slot == 0 { ROUTE_MAX_ALLOC } else { 1 };
+        let mut base = self.committed[slot];
+        for &start in self.in_flight[slot].keys() {
+            base = base.max(start.saturating_add(span));
         }
         base
+    }
+
+    fn release(&mut self, bases: &[u64; SEQUENCE_SLOTS]) {
+        for (slot, &base) in bases.iter().enumerate() {
+            if let Some(count) = self.in_flight[slot].get_mut(&base) {
+                *count -= 1;
+                if *count == 0 {
+                    self.in_flight[slot].remove(&base);
+                }
+            }
+        }
     }
 }
 
@@ -89,24 +121,15 @@ impl Default for SharedState {
 
 impl SharedState {
     pub fn new(initial: MeshState) -> Self {
-        let base = [
-            initial.route_seq(),
-            initial.publish_seq(),
-            initial.bootstrap_seq(),
-            initial.registration_seq(),
-            initial.task_seq(),
-        ]
-        .into_iter()
-        .max()
-        .unwrap_or(0);
+        let committed = sequence_slots(&initial);
         Self {
             inner: Arc::new(SharedInner {
                 state: RwLock::new(Arc::new(initial)),
                 network_locks: Mutex::new(HashMap::new()),
                 global_write: Arc::new(tokio::sync::Mutex::new(())),
                 sequences: Mutex::new(GlobalSequences {
-                    committed: [base; 5],
-                    in_flight: HashMap::new(),
+                    committed,
+                    in_flight: Default::default(),
                 }),
             }),
         }
@@ -118,25 +141,29 @@ impl SharedState {
     /// reservation (e.g. validation failure → zero id gap).
     pub fn stage_cow(&self) -> CowStage {
         let mut staged = (*self.snapshot()).clone();
-        let base = {
+        let bases = {
             let mut seqs = self
                 .inner
                 .sequences
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let base = seqs.next_base();
-            *seqs.in_flight.entry(base).or_default() += 1;
-            base
+            let mut bases = [0u64; SEQUENCE_SLOTS];
+            for (slot, base) in bases.iter_mut().enumerate() {
+                *base = seqs.next_base(slot);
+                *seqs.in_flight[slot].entry(*base).or_default() += 1;
+            }
+            bases
         };
-        staged.set_route_seq(base);
-        staged.set_publish_seq(base);
-        staged.set_bootstrap_seq(base);
-        staged.set_registration_seq(base);
-        staged.set_task_seq(base);
+        staged.set_route_seq(bases[0]);
+        staged.set_publish_seq(bases[1]);
+        staged.set_bootstrap_seq(bases[2]);
+        staged.set_registration_seq(bases[3]);
+        staged.set_task_seq(bases[4]);
+        staged.set_invite_seq(bases[5]);
         CowStage {
             mesh: staged,
             shared: self.clone(),
-            base,
+            bases,
             committed: std::cell::Cell::new(false),
         }
     }
@@ -173,31 +200,48 @@ impl SharedState {
     /// slice from `staged` into the live state and advances its plan epoch.
     /// Concurrent commits to other networks are preserved.
     pub fn commit_network(&self, network_id: &str, staged: &CowStage) {
+        self.commit_network_inner(network_id, staged, true);
+    }
+
+    /// Commit a COW-staged mutation that cannot alter any device plan (tasks,
+    /// invites, bootstrap tokens, publish probe health, routine heartbeats):
+    /// merges the network slice and any `ssh_inputs_epochs` advance without
+    /// bumping `network_epoch`, keeping hot `DevicePlanCache` entries valid.
+    pub fn commit_network_preserving_epoch(&self, network_id: &str, staged: &CowStage) {
+        self.commit_network_inner(network_id, staged, false);
+    }
+
+    fn commit_network_inner(&self, network_id: &str, staged: &CowStage, bump_plan_epoch: bool) {
         {
             let mut guard = self.inner.state.write().unwrap_or_else(|e| e.into_inner());
-            Arc::make_mut(&mut guard).merge_network_from(network_id, &staged.mesh);
+            let live = Arc::make_mut(&mut guard);
+            if bump_plan_epoch {
+                live.merge_network_from(network_id, &staged.mesh);
+            } else {
+                live.merge_network_slice(network_id, &staged.mesh);
+            }
         }
         let mut seqs = self
             .inner
             .sequences
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let allocated = [
-            staged.mesh.route_seq(),
-            staged.mesh.publish_seq(),
-            staged.mesh.bootstrap_seq(),
-            staged.mesh.registration_seq(),
-            staged.mesh.task_seq(),
-        ];
-        for (slot, used) in seqs.committed.iter_mut().zip(allocated) {
-            *slot = (*slot).max(used);
-        }
-        if let Some(count) = seqs.in_flight.get_mut(&staged.base) {
-            *count -= 1;
-            if *count == 0 {
-                seqs.in_flight.remove(&staged.base);
+        let after = sequence_slots(&staged.mesh);
+        for (slot, (used, base)) in seqs
+            .committed
+            .iter_mut()
+            .zip(after.into_iter().zip(staged.bases))
+        {
+            // Only advance the high-water mark when THIS mutation actually
+            // consumed an id in `slot` (`used > base`). `stage_cow` pre-sets
+            // every slot to its reserved base; committing an unrelated write
+            // (e.g. a task staged while invites are in flight) must not commit
+            // another writer's uncommitted reservation and punch id gaps.
+            if used > base {
+                *slot = (*slot).max(used);
             }
         }
+        seqs.release(&staged.bases);
         staged.committed.set(true);
     }
 
@@ -228,16 +272,7 @@ impl MeshWriteGuard<'_> {
     /// Replace the whole state (e.g. hub-restart reload from SQLite) and
     /// resynchronize global sequence high-water marks from the reloaded state.
     pub fn replace_all(&mut self, staged: MeshState) {
-        let base = [
-            staged.route_seq(),
-            staged.publish_seq(),
-            staged.bootstrap_seq(),
-            staged.registration_seq(),
-            staged.task_seq(),
-        ]
-        .into_iter()
-        .max()
-        .unwrap_or(0);
+        let committed = sequence_slots(&staged);
         *Arc::make_mut(&mut self.guard) = staged;
         let mut seqs = self
             .shared
@@ -245,8 +280,10 @@ impl MeshWriteGuard<'_> {
             .sequences
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        seqs.committed = [base; 5];
-        seqs.in_flight.clear();
+        seqs.committed = committed;
+        for inflight in &mut seqs.in_flight {
+            inflight.clear();
+        }
     }
 }
 
@@ -257,7 +294,7 @@ impl MeshWriteGuard<'_> {
 pub struct CowStage {
     mesh: MeshState,
     shared: SharedState,
-    base: u64,
+    bases: [u64; SEQUENCE_SLOTS],
     committed: std::cell::Cell<bool>,
 }
 
@@ -284,12 +321,7 @@ impl Drop for CowStage {
                 .sequences
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if let Some(count) = seqs.in_flight.get_mut(&self.base) {
-                *count -= 1;
-                if *count == 0 {
-                    seqs.in_flight.remove(&self.base);
-                }
-            }
+            seqs.release(&self.bases);
         }
     }
 }
@@ -397,6 +429,208 @@ mod tests {
             Some("2026-12-17T01:00:00Z"),
             "concurrent revocation never rolled back"
         );
+    }
+
+    #[test]
+    fn commit_network_preserving_epoch_keeps_plan_epoch_but_merges_ssh_epoch() {
+        let shared = SharedState::default();
+        {
+            let mut mesh = shared.lock().unwrap();
+            crate::operations::create_network(
+                &mut mesh,
+                crate::views::CreateNetworkRequest {
+                    name: "a".into(),
+                    overlay_cidr: "10.10.0.0/24".into(),
+                    full_tunnel: false,
+                },
+            )
+            .unwrap();
+            mesh.restore_device(meshlet_domain::Device {
+                id: meshlet_domain::DeviceId("dev-1".into()),
+                network_id: meshlet_domain::NetworkId("net-1".into()),
+                segment_id: meshlet_domain::default_segment_id(&meshlet_domain::NetworkId(
+                    "net-1".into(),
+                )),
+                name: "spoke".into(),
+                virtual_ipv4: "10.10.0.2".parse().unwrap(),
+                public_key: "pub".into(),
+                platform: meshlet_domain::Platform::Linux,
+                status: meshlet_domain::DeviceStatus::Active,
+                last_seen_at: None,
+                last_handshake_at: None,
+                last_report_at: None,
+                dataplane_evidence: None,
+                created_at: "2026-12-17T00:00:00Z".into(),
+                approved_at: None,
+                revoked_at: None,
+                labels: Default::default(),
+            })
+            .unwrap();
+        }
+        let epoch0 = shared.snapshot().network_epoch("net-1");
+        let ssh0 = shared.snapshot().ssh_inputs_epoch("net-1");
+
+        let mut staged = shared.stage_cow();
+        crate::operations::record_device_hostname(
+            &mut staged,
+            &meshlet_domain::DeviceId("dev-1".into()),
+            Some("spoke-lan".into()),
+        );
+        crate::operations::record_diagnostics(
+            &mut staged,
+            &meshlet_domain::DeviceId("dev-1".into()),
+            None,
+        );
+        assert_eq!(staged.ssh_inputs_epoch("net-1"), ssh0 + 1);
+        shared.commit_network_preserving_epoch("net-1", &staged);
+
+        let snap = shared.snapshot();
+        assert_eq!(
+            snap.network_epoch("net-1"),
+            epoch0,
+            "non-plan mutation must not evict cached device plans"
+        );
+        assert_eq!(snap.ssh_inputs_epoch("net-1"), ssh0 + 1);
+        assert_eq!(
+            snap.device_hostnames
+                .get(&meshlet_domain::DeviceId("dev-1".into())),
+            Some(&"spoke-lan".to_string())
+        );
+    }
+
+    #[test]
+    fn cow_sequence_slots_are_independent_and_aborted_stages_leave_no_gaps() {
+        let shared = SharedState::default();
+        {
+            let mut mesh = shared.lock().unwrap();
+            mesh.restore_network(meshlet_domain::Network::new(
+                meshlet_domain::NetworkId("net-a".into()),
+                "a",
+                "10.10.0.0/24".parse().unwrap(),
+                "2026-12-17T00:00:00Z".into(),
+            ))
+            .unwrap();
+        }
+        // Advance only route_seq to 3 through the staged commit path (e.g. routes/segments).
+        let mut bump = shared.stage_cow();
+        bump.set_route_seq(3);
+        shared.commit_network_preserving_epoch("net-a", &bump);
+        // An aborted stage reserves bases and releases them on drop.
+        drop(shared.stage_cow());
+
+        let staged = shared.stage_cow();
+        assert_eq!(staged.route_seq(), 3, "route slot resumes from 3");
+        assert_eq!(
+            staged.publish_seq(),
+            0,
+            "route writes never inflate publish_seq"
+        );
+        assert_eq!(staged.bootstrap_seq(), 0);
+        assert_eq!(staged.registration_seq(), 0);
+        assert_eq!(staged.task_seq(), 0);
+        assert_eq!(staged.invite_seq(), 0);
+        // Mutating only publish_seq commits publish_seq=1 without touching route_seq.
+        let mut staged = staged;
+        staged.set_publish_seq(1);
+        staged.set_invite_seq(7);
+        shared.commit_network_preserving_epoch("net-a", &staged);
+        let snap = shared.snapshot();
+        assert_eq!(snap.publish_seq(), 1);
+        assert_eq!(snap.route_seq(), 3);
+        assert_eq!(snap.invite_seq(), 7);
+        assert_eq!(snap.bootstrap_seq(), 0);
+        assert_eq!(snap.registration_seq(), 0);
+        assert_eq!(snap.task_seq(), 0);
+    }
+
+    #[test]
+    fn unrelated_commit_does_not_consume_in_flight_invite_reservation() {
+        let shared = SharedState::default();
+        {
+            let mut mesh = shared.lock().unwrap();
+            crate::operations::create_network(
+                &mut mesh,
+                crate::views::CreateNetworkRequest {
+                    name: "a".into(),
+                    overlay_cidr: "10.10.0.0/24".into(),
+                    full_tunnel: false,
+                },
+            )
+            .unwrap();
+        }
+        // Two invites stage concurrently: inv-1 (base 0) and inv-2 (base 1).
+        let mut inv1 = shared.stage_cow();
+        crate::operations::create_invite(
+            &mut inv1,
+            "net-1",
+            crate::views::CreateInviteRequest {
+                max_uses: Some(1),
+                expires_at: None,
+            },
+        )
+        .unwrap();
+        let mut inv2 = shared.stage_cow();
+        let resp2 = crate::operations::create_invite(
+            &mut inv2,
+            "net-1",
+            crate::views::CreateInviteRequest {
+                max_uses: Some(1),
+                expires_at: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(resp2.invite_id, "inv-2");
+        // inv-2 commits first; inv-1 is still in flight.
+        shared.commit_network_preserving_epoch("net-1", &inv2);
+        // An unrelated task write staged while inv-1 was in flight carries a
+        // reserved invite base of 2 but allocates no invite: committing it
+        // must NOT push committed invite_seq to 2 (which would skip inv-3).
+        let mut task = shared.stage_cow();
+        let next_task_seq = task.task_seq() + 1;
+        task.set_task_seq(next_task_seq);
+        shared.commit_network_preserving_epoch("net-1", &task);
+        shared.commit_network_preserving_epoch("net-1", &inv1);
+
+        let mut next = shared.stage_cow();
+        let resp3 = crate::operations::create_invite(
+            &mut next,
+            "net-1",
+            crate::views::CreateInviteRequest {
+                max_uses: Some(1),
+                expires_at: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(resp3.invite_id, "inv-3", "no gap from unrelated commit");
+    }
+
+    #[test]
+    fn new_and_replace_all_preserve_independent_slot_high_water_marks() {
+        let mut initial = MeshState::default();
+        initial.set_route_seq(9);
+        initial.set_invite_seq(2);
+        let shared = SharedState::new(initial);
+        let staged = shared.stage_cow();
+        assert_eq!(staged.route_seq(), 9);
+        assert_eq!(staged.invite_seq(), 2);
+        assert_eq!(staged.publish_seq(), 0);
+        assert_eq!(staged.bootstrap_seq(), 0);
+        assert_eq!(staged.registration_seq(), 0);
+        assert_eq!(staged.task_seq(), 0);
+        drop(staged);
+
+        let mut reloaded = MeshState::default();
+        reloaded.set_task_seq(4);
+        reloaded.set_bootstrap_seq(11);
+        {
+            let mut guard = shared.lock().unwrap();
+            guard.replace_all(reloaded);
+        }
+        let staged = shared.stage_cow();
+        assert_eq!(staged.task_seq(), 4);
+        assert_eq!(staged.bootstrap_seq(), 11);
+        assert_eq!(staged.route_seq(), 0);
+        assert_eq!(staged.invite_seq(), 0);
     }
 
     #[tokio::test]

@@ -635,6 +635,27 @@ pub async fn load(
         state.restore_invite(invite);
     }
     let invites = state.invite_count();
+    // Invite sequence (`inv-N`): restored from `mesh_meta.invite_seq`, and
+    // backfilled from the highest existing `inv-N` suffix so databases written
+    // before `invite_seq` existed never reissue an already-used invite id.
+    let meta_invite_seq: Option<String> =
+        sqlx::query_scalar("SELECT value FROM mesh_meta WHERE key = 'invite_seq'")
+            .fetch_optional(pool)
+            .await?;
+    let mut invite_seq = match meta_invite_seq {
+        Some(v) => v
+            .parse::<u64>()
+            .map_err(|e| corrupt("mesh_meta invite_seq", e))?,
+        None => 0,
+    };
+    for invite in state.invites() {
+        if let Some(suffix) = invite.id.to_string().strip_prefix("inv-") {
+            if let Ok(n) = suffix.parse::<u64>() {
+                invite_seq = invite_seq.max(n);
+            }
+        }
+    }
+    state.set_invite_seq(invite_seq);
 
     // Revision bookkeeping: replayed verbatim (hashes / statuses / timestamps
     // as-is), followed by §10.3 interrupted convergence.

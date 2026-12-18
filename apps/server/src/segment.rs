@@ -110,8 +110,8 @@ pub(crate) async fn list_segments_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
-    let guard = state.mesh.lock().unwrap();
-    Ok(Json(crate::service::list_segments(&guard, &network_id)?))
+    let mesh = state.mesh.snapshot();
+    Ok(Json(crate::service::list_segments(&mesh, &network_id)?))
 }
 
 #[utoipa::path(
@@ -197,9 +197,9 @@ pub(crate) async fn list_segment_grants_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
-    let guard = state.mesh.lock().unwrap();
+    let mesh = state.mesh.snapshot();
     Ok(Json(crate::service::list_segment_grants(
-        &guard,
+        &mesh,
         &network_id,
     )?))
 }

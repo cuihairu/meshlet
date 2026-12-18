@@ -27,8 +27,8 @@ pub(crate) async fn list_devices_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
-    let guard = state.mesh.lock().unwrap();
-    Ok(Json(list_devices(&guard, &network_id)?))
+    let mesh = state.mesh.snapshot();
+    Ok(Json(list_devices(&mesh, &network_id)?))
 }
 #[utoipa::path(
     post,
@@ -153,7 +153,7 @@ pub(crate) async fn set_device_labels_handler(
         .await
         .map_err(crate::persist::internal)?;
     state.mesh.commit_network(&network_id, &staged);
-    let view = service::device_view(&state.mesh.lock().unwrap(), &network_id, &device_id)?;
+    let view = service::device_view(&state.mesh.snapshot(), &network_id, &device_id)?;
     crate::op_log!(
         info,
         "device",
@@ -242,7 +242,7 @@ pub(crate) async fn set_device_virtual_ip_handler(
         .await
         .map_err(crate::persist::internal)?;
     state.mesh.commit_network(&network_id, &staged);
-    let view = service::device_view(&state.mesh.lock().unwrap(), &network_id, &device_id)?;
+    let view = service::device_view(&state.mesh.snapshot(), &network_id, &device_id)?;
     crate::op_log!(
         info,
         "device",

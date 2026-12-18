@@ -908,17 +908,18 @@ pub async fn run_diagnostics_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Admin)
         .await?;
-    let _persist = state.persist.lock().await;
     let now = service::now();
     // alias rows (the input to item 10 of §12.7) come from the DB (produced by
-    // the §12.6 service write path).
+    // the §12.6 service write path). The check itself only reads a lock-free
+    // mesh snapshot and appends one `diagnostics_runs` row — it never needed
+    // the global `persist` mutex or the mesh write lock.
     let aliases = crate::persist::alias_rows(state.auth.pool(), &network_id)
         .await
         .map_err(crate::persist::internal)?;
     let report = {
-        let guard = state.mesh.lock().unwrap();
-        service::require_network(&guard, &network_id)?;
-        run_checks(&guard, &network_id, &aliases, state.tunnel_mtu, &now)
+        let mesh = state.mesh.snapshot();
+        service::require_network(&mesh, &network_id)?;
+        run_checks(&mesh, &network_id, &aliases, state.tunnel_mtu, &now)
     };
     let json = serde_json::to_string(&report)
         .map_err(|e| ServiceError::Internal(format!("serialize diagnostics report: {e}")))?;
@@ -973,8 +974,8 @@ pub async fn get_diagnostics_handler(
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
     {
-        let guard = state.mesh.lock().unwrap();
-        service::require_network(&guard, &network_id)?;
+        let mesh = state.mesh.snapshot();
+        service::require_network(&mesh, &network_id)?;
     }
     match crate::persist::latest_diagnostics_run(state.auth.pool(), &network_id)
         .await
@@ -1021,8 +1022,8 @@ pub async fn get_netcheck_aggregate_handler(
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
     {
-        let guard = state.mesh.lock().unwrap();
-        service::require_network(&guard, &network_id)?;
+        let mesh = state.mesh.snapshot();
+        service::require_network(&mesh, &network_id)?;
     }
     let aggregate = crate::persist::aggregate_netcheck(
         state.auth.pool(),

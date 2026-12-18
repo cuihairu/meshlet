@@ -199,10 +199,13 @@ pub fn create_invite(
             "max_uses must be at least 1".into(),
         ));
     }
+    // Invite sequence (`invite_seq`, persisted in mesh_meta): globally unique
+    // across concurrent per-network COW stages and never renumbered on restart.
+    let seq = state.invite_seq() + 1;
     let ts = now();
     let raw = generate_token();
     let invite = Invite::new(
-        meshlet_domain::InviteId(format!("inv-{}", state.invites.len() + 1)),
+        meshlet_domain::InviteId(format!("inv-{seq}")),
         meshlet_domain::NetworkId(network_id.to_string()),
         &raw,
         req.expires_at.clone(),
@@ -216,6 +219,7 @@ pub fn create_invite(
     };
     // Store only the summary (§11.3): the index key is token_hash; the raw Token is never persisted.
     state.invites.insert(invite.token_hash.clone(), invite);
+    state.invite_seq = seq;
     Ok(view)
 }
 
@@ -228,7 +232,7 @@ pub fn revoke_invite(
     let target = state
         .invites
         .values_mut()
-        .find(|i| i.id.to_string() == invite_id)
+        .find(|i| i.network_id.0 == network_id && i.id.to_string() == invite_id)
         .ok_or_else(|| ServiceError::InviteNotFound(invite_id.to_string()))?;
     target
         .revoke(now())

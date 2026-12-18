@@ -404,7 +404,27 @@ pub(crate) async fn heartbeat_handler(
     // fabricated as online (§12.4). Heartbeats from Pending registration
     // applications go through the `device_registrations` evidence channel
     // (there is no devices row before approval, §7.5 evidence is not lost).
-    let _persist = state.persist.lock().await;
+    // P1 server scaling: resolve the owning network from a lock-free snapshot,
+    // then serialize this network's heartbeat + SQLite presence write on its
+    // per-network gate instead of the global `persist` mutex. The in-memory
+    // update below is a short, zero-`.await` map update (no full-state clone
+    // on the hottest agent path); `record_direct_state` /
+    // `record_device_hostname` bump `ssh_inputs_epochs` only on real change.
+    let network_id = {
+        let mesh = state.mesh.snapshot();
+        if let Some(device) = mesh.registry.find_by_id(&device_id) {
+            device.network_id.0.clone()
+        } else if let Some(reg) = mesh.registry.find_registration(&device_id) {
+            reg.network_id.0.clone()
+        } else {
+            return Err(AgentApiError::NotFound(device_id.0.clone()));
+        }
+    };
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
     let (presence, network_id, device, peers) = {
         let mut guard = state.mesh.lock().unwrap();
         match service::record_agent_report(

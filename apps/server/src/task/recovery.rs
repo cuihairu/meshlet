@@ -98,8 +98,29 @@ fn age_secs(updated_at: &str, now_unix: i64) -> Option<u64> {
 /// Reclaim one round of stuck tasks (the MT-005 core; a pure state change that
 /// never touches the DB — persistence is the caller's job). Returns this
 /// round's reclamation list (including the redispatched new generation id).
+#[cfg(test)]
 pub(crate) fn recover_stuck_tasks(
     state: &mut MeshState,
+    now_unix: i64,
+    policy: &TaskRecoveryPolicy,
+) -> Vec<TaskRecovery> {
+    recover_stuck_tasks_filtered(state, None, now_unix, policy)
+}
+
+/// Reclaim stuck tasks of ONE network while the caller holds that network's
+/// write gate — never touches (or stages phantom writes for) other networks.
+pub(crate) fn recover_stuck_tasks_in_network(
+    state: &mut MeshState,
+    network_id: &str,
+    now_unix: i64,
+    policy: &TaskRecoveryPolicy,
+) -> Vec<TaskRecovery> {
+    recover_stuck_tasks_filtered(state, Some(network_id), now_unix, policy)
+}
+
+fn recover_stuck_tasks_filtered(
+    state: &mut MeshState,
+    network_id: Option<&str>,
     now_unix: i64,
     policy: &TaskRecoveryPolicy,
 ) -> Vec<TaskRecovery> {
@@ -108,6 +129,9 @@ pub(crate) fn recover_stuck_tasks(
         .tasks
         .iter()
         .filter_map(|(id, rec)| {
+            if network_id.is_some_and(|nid| rec.network_id.0 != nid) {
+                return None;
+            }
             let age = age_secs(&rec.updated_at, now_unix)?;
             is_stuck(rec, age, policy).then(|| id.clone())
         })
@@ -245,51 +269,80 @@ pub fn complete_task_for_test(state: &mut MeshState, id: &str, success: bool) {
     }
 }
 
-/// One reclamation round: hold the persist lock to serialize every task write
-/// path (assign/ack/result/confirm/retry all take the persist lock first);
-/// mutate state and collect the affected records inside the lock, and persist
-/// outside it.
+/// One reclamation round: scan a lock-free snapshot for networks with
+/// non-terminal tasks, then reclaim **one network at a time** under that
+/// network's write gate (the same gate as assign/ack/result/confirm/retry).
+/// A slow SQLite write on one network never blocks reclamation of others, and
+/// task reclamation never evicts device plan caches.
 async fn task_recovery_once(state: SharedAppState) -> Result<(), String> {
-    let _persist = state.persist.lock().await;
     let now = service::now_unix();
     let policy = TaskRecoveryPolicy::default();
-    // Reclaim inside the lock and collect the affected records (the reclaimed task + the redispatched new generation).
-    let to_persist: Vec<TaskRecord> = {
-        let mut mesh = state.mesh.lock().unwrap();
-        let events = recover_stuck_tasks(&mut mesh, now, &policy);
-        let mut records = Vec::new();
-        for ev in &events {
-            let reclaimed = mesh
-                .tasks
-                .get(&ev.reclaimed)
-                .cloned()
-                .expect("reclaimed task exists");
-            records.push(reclaimed);
-            if let Some(new_id) = &ev.redispatch {
-                records.push(mesh.tasks.get(new_id).cloned().expect("redispatch exists"));
-            }
-        }
-        records
+    let candidate_networks: Vec<String> = {
+        let mesh = state.mesh.snapshot();
+        let mut ids: Vec<String> = mesh
+            .tasks
+            .values()
+            .filter(|rec| matches!(rec.task.state, TaskState::Assigned | TaskState::Acked))
+            .map(|rec| rec.network_id.0.clone())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
     };
-    // Persist outside the mesh lock (persist is still held: no concurrent writes
-    // to the same task). The reclaimed task is recorded as a `task.reclaimed`
-    // audit event, the redispatched new generation as `task.retried`.
-    for record in to_persist {
-        let is_reclaim = record.result.is_some();
-        let audit = crate::persist::AuditDraft {
-            actor_id: None,
-            action: if is_reclaim {
-                "task.reclaimed"
-            } else {
-                "task.retried"
-            },
-            target_type: "task",
-            target_id: &record.task.id.0,
-            detail: Some(serde_json::json!({ "network_id": record.network_id.to_string() })),
+    for network_id in candidate_networks {
+        let _persist = state
+            .mesh
+            .network_write_lock(&network_id)
+            .lock_owned()
+            .await;
+        let (to_persist, staged) = {
+            let mut staged = state.mesh.stage_cow();
+            let events = recover_stuck_tasks_in_network(&mut staged, &network_id, now, &policy);
+            let mut records = Vec::new();
+            for ev in &events {
+                let reclaimed = staged
+                    .tasks
+                    .get(&ev.reclaimed)
+                    .cloned()
+                    .expect("reclaimed task exists");
+                records.push(reclaimed);
+                if let Some(new_id) = &ev.redispatch {
+                    records.push(
+                        staged
+                            .tasks
+                            .get(new_id)
+                            .cloned()
+                            .expect("redispatch exists"),
+                    );
+                }
+            }
+            (records, staged)
         };
-        crate::persist::commit_task(state.auth.pool(), &record, None, Some(&audit))
-            .await
-            .map_err(|e| format!("persist task recovery: {e}"))?;
+        if to_persist.is_empty() {
+            continue;
+        }
+        // Persist before publishing the staged slice; the reclaimed task is
+        // recorded as `task.reclaimed`, the redispatched generation as `task.retried`.
+        for record in to_persist {
+            let is_reclaim = record.result.is_some();
+            let audit = crate::persist::AuditDraft {
+                actor_id: None,
+                action: if is_reclaim {
+                    "task.reclaimed"
+                } else {
+                    "task.retried"
+                },
+                target_type: "task",
+                target_id: &record.task.id.0,
+                detail: Some(serde_json::json!({ "network_id": record.network_id.to_string() })),
+            };
+            crate::persist::commit_task(state.auth.pool(), &record, None, Some(&audit))
+                .await
+                .map_err(|e| format!("persist task recovery: {e}"))?;
+        }
+        state
+            .mesh
+            .commit_network_preserving_epoch(&network_id, &staged);
     }
     Ok(())
 }

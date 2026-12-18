@@ -30,21 +30,28 @@ pub(crate) async fn create_bootstrap_token_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Admin)
         .await?;
-    let _persist = state.persist.lock().await;
-    let (resp, token, seq) = {
-        let mut guard = state.mesh.lock().unwrap();
-        let resp = create_bootstrap_token(&mut guard, &network_id, req)?;
-        let token = guard
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
+    let (resp, token, seq, staged) = {
+        let mut staged = state.mesh.stage_cow();
+        let resp = create_bootstrap_token(&mut staged, &network_id, req)?;
+        let token = staged
             .bootstrap_tokens
             .get(&meshlet_domain::token_hash(&resp.token))
             .expect("just created")
             .clone();
-        (resp, token, guard.bootstrap_seq())
+        (resp, token, staged.bootstrap_seq(), staged)
     };
     // Persist the summary + sequence (§17.3: bootstrap codes keep working after a restart, `bt-N` does not renumber).
     crate::persist::save_bootstrap_token(state.auth.pool(), &token, seq)
         .await
         .map_err(crate::persist::internal)?;
+    state
+        .mesh
+        .commit_network_preserving_epoch(&network_id, &staged);
     // The raw bootstrap code is not audited (§16.5, the same discipline as the invite Token).
     crate::audit::record_or_fail(
         &state,
@@ -79,8 +86,8 @@ pub(crate) async fn list_bootstrap_tokens_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
-    let guard = state.mesh.lock().unwrap();
-    Ok(Json(list_bootstrap_tokens(&guard, &network_id)?))
+    let mesh = state.mesh.snapshot();
+    Ok(Json(list_bootstrap_tokens(&mesh, &network_id)?))
 }
 #[utoipa::path(
     delete,
@@ -103,10 +110,15 @@ pub(crate) async fn revoke_bootstrap_token_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Admin)
         .await?;
-    let _persist = state.persist.lock().await;
-    let revoked_at = {
-        let mut guard = state.mesh.lock().unwrap();
-        revoke_bootstrap_token(&mut guard, &network_id, &token_id)?
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
+    let (revoked_at, staged) = {
+        let mut staged = state.mesh.stage_cow();
+        let revoked_at = revoke_bootstrap_token(&mut staged, &network_id, &token_id)?;
+        (revoked_at, staged)
     };
     crate::persist::revoke_bootstrap_token_db(
         state.auth.pool(),
@@ -115,6 +127,9 @@ pub(crate) async fn revoke_bootstrap_token_handler(
     )
     .await
     .map_err(crate::persist::internal)?;
+    state
+        .mesh
+        .commit_network_preserving_epoch(&network_id, &staged);
     crate::audit::record_or_fail(
         &state,
         Some(&user_id.0),

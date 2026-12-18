@@ -16,6 +16,10 @@ pub struct MeshState {
     pub(crate) networks: HashMap<String, Network>,
     /// Invites are indexed by token digest (§11.3: redemption locates by digest, never exposing the raw token).
     pub(crate) invites: HashMap<String, Invite>,
+    /// Invite id sequence (`inv-{seq}`, persisted to `mesh_meta.invite_seq`;
+    /// deleted ids are never reused). Under sharded COW writes two networks
+    /// stage concurrently, so `invites.len() + 1` would mint colliding ids.
+    pub(crate) invite_seq: u64,
     pub(crate) ipams: HashMap<String, Ipam>,
     /// Device registry (`pub(crate)`: the agent heartbeat needs to read a device's network membership).
     pub registry: DeviceRegistry,
@@ -123,6 +127,7 @@ impl MeshState {
             deployments: HashMap::new(),
             networks: HashMap::new(),
             invites: HashMap::new(),
+            invite_seq: 0,
             ipams: HashMap::new(),
             registry: DeviceRegistry::new(),
             lan_routes: HashMap::new(),
@@ -190,6 +195,17 @@ impl MeshState {
     /// parallel), and global monotonic sequences only advance (`max`).
     /// Advances `network_id`'s plan epoch on every merge.
     pub fn merge_network_from(&mut self, network_id: &str, staged: &MeshState) {
+        self.merge_network_slice(network_id, staged);
+        self.bump_network_epoch(network_id);
+    }
+
+    /// Merge `network_id`'s slice **without** advancing `network_epoch` — used
+    /// by COW mutations that cannot change any device dataplane/SSH plan
+    /// (tasks, invites, bootstrap tokens, publish probe health, routine
+    /// heartbeats), so they never evict hot `DevicePlanCache` entries.
+    /// `ssh_inputs_epochs` still advances monotonically (`max`) so a heartbeat
+    /// that changed LAN/underlay/hostname inputs still invalidates SSH plans.
+    pub fn merge_network_slice(&mut self, network_id: &str, staged: &MeshState) {
         let nid = meshlet_domain::NetworkId(network_id.to_string());
         if let Some(row) = staged.networks.get(network_id) {
             self.networks.insert(network_id.to_string(), row.clone());
@@ -397,7 +413,14 @@ impl MeshState {
         self.bootstrap_seq = self.bootstrap_seq.max(staged.bootstrap_seq);
         self.registration_seq = self.registration_seq.max(staged.registration_seq);
         self.task_seq = self.task_seq.max(staged.task_seq);
-        self.bump_network_epoch(network_id);
+        self.invite_seq = self.invite_seq.max(staged.invite_seq);
+        if let Some(&staged_ssh_epoch) = staged.ssh_inputs_epochs.get(network_id) {
+            let slot = self
+                .ssh_inputs_epochs
+                .entry(network_id.to_string())
+                .or_default();
+            *slot = (*slot).max(staged_ssh_epoch);
+        }
     }
 
     pub fn network(&self, id: &str) -> Result<&Network, ServiceError> {
@@ -430,6 +453,16 @@ impl MeshState {
     /// All invites (startup rebuild).
     pub fn invites(&self) -> impl Iterator<Item = &Invite> {
         self.invites.values()
+    }
+
+    /// Current invite id sequence (persisted to `mesh_meta.invite_seq`; never
+    /// resets to zero and never reissues numbers across restarts).
+    pub fn invite_seq(&self) -> u64 {
+        self.invite_seq
+    }
+
+    pub(crate) fn set_invite_seq(&mut self, seq: u64) {
+        self.invite_seq = seq;
     }
 
     /// Current route id sequence (persisted to `mesh_meta`; never resets to zero and never reissues numbers across restarts).

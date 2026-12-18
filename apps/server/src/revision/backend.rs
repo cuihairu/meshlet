@@ -449,7 +449,7 @@ pub(crate) fn recover_deployment(
     _saved: Deployment,
 ) -> Result<(), String> {
     let mut backend = {
-        let mesh = state.mesh.lock().unwrap();
+        let mesh = state.mesh.snapshot();
         (state.apply_backend)(&mesh, network)
     };
     backend.reconcile()

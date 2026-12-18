@@ -177,6 +177,6 @@ pub(crate) async fn list_host_forwards_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
-    let guard = state.mesh.lock().unwrap();
-    Ok(Json(list_host_forwards(&guard, &network_id)?))
+    let mesh = state.mesh.snapshot();
+    Ok(Json(list_host_forwards(&mesh, &network_id)?))
 }

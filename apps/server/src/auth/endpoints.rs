@@ -101,7 +101,7 @@ pub(crate) async fn bootstrap_handler(
     State(state): State<SharedAppState>,
     Json(req): Json<CredentialsRequest>,
 ) -> Result<Response, AuthApiError> {
-    let _bootstrap = state.persist.lock().await;
+    let _bootstrap = state.mesh.global_write_lock().lock_owned().await;
     let count = state
         .auth
         .user_count()

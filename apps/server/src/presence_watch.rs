@@ -110,10 +110,10 @@ pub fn start(state: SharedAppState) {
         let mut seen: HashMap<String, PresenceState> = HashMap::new();
         loop {
             ticker.tick().await;
-            // Hold the mesh lock only for recomputation and snapshotting; logging
-            // happens outside the lock.
+            // Read a lock-free snapshot for recomputation; logging happens
+            // outside any lock.
             let snapshot: Vec<DevicePresence> = {
-                let mesh = state.mesh.lock().unwrap();
+                let mesh = state.mesh.snapshot();
                 let now = crate::service::now();
                 mesh.registry
                     .devices()

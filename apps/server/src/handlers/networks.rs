@@ -108,8 +108,8 @@ pub(crate) async fn list_networks_handler(
         .await
         .map_err(|e| service::ServiceError::Forbidden(e.to_string()))?;
     let all = {
-        let guard = state.mesh.lock().unwrap();
-        list_networks(&guard)
+        let mesh = state.mesh.snapshot();
+        list_networks(&mesh)
     };
     if actor.instance_role == InstanceRole::Owner {
         return Ok(Json(all));
@@ -191,7 +191,7 @@ pub(crate) async fn set_network_full_tunnel_handler(
         .await
         .map_err(crate::persist::internal)?;
     state.mesh.commit_network(&network_id, &staged);
-    let view = service::network_view(&state.mesh.lock().unwrap(), &network_id)?;
+    let view = service::network_view(&state.mesh.snapshot(), &network_id)?;
     crate::op_log!(
         info,
         "network",

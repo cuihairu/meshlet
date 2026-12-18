@@ -27,14 +27,27 @@ pub(crate) async fn register_device_handler(
     State(state): State<SharedAppState>,
     Json(req): Json<service::RegisterDeviceRequest>,
 ) -> Result<(StatusCode, Json<service::RegisterDeviceResponse>), service::ServiceError> {
-    let _persist = state.persist.lock().await;
     // Hash the token up front: req is consumed by the service, but we still need
     // to locate the just-incremented bootstrap token to persist it.
     let token_hash = meshlet_domain::token_hash(&req.bootstrap_token);
-    let (mut resp, registration, seq, token, bootstrap_seq) = {
-        let mut guard = state.mesh.lock().unwrap();
-        let resp = register_device(&mut guard, req)?;
-        let registration = guard
+    // Resolve the target network from a lock-free snapshot to pick the network
+    // write gate; `register_device` re-validates token usability under that lock.
+    let network_id = {
+        let mesh = state.mesh.snapshot();
+        mesh.bootstrap_tokens
+            .get(&token_hash)
+            .map(|t| t.network_id.0.clone())
+            .ok_or(service::ServiceError::InvalidBootstrapToken)?
+    };
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
+    let (mut resp, registration, seq, token, bootstrap_seq, staged) = {
+        let mut staged = state.mesh.stage_cow();
+        let resp = register_device(&mut staged, req)?;
+        let registration = staged
             .registry
             .find_registration(&meshlet_domain::DeviceId(resp.device_id.clone()))
             .expect("just registered")
@@ -42,7 +55,7 @@ pub(crate) async fn register_device_handler(
         // The use count increments on registration and is persisted in the same step
         // — otherwise the count would roll back after a restart and the max_uses
         // limit could be bypassed by restarting.
-        let token = guard
+        let token = staged
             .bootstrap_tokens
             .get(&token_hash)
             .expect("token validated by service")
@@ -50,9 +63,10 @@ pub(crate) async fn register_device_handler(
         (
             resp,
             registration,
-            guard.registration_seq(),
+            staged.registration_seq(),
             token,
-            guard.bootstrap_seq(),
+            staged.bootstrap_seq(),
+            staged,
         )
     };
     crate::persist::insert_registration(state.auth.pool(), &registration, seq)
@@ -61,6 +75,10 @@ pub(crate) async fn register_device_handler(
     crate::persist::save_bootstrap_token(state.auth.pool(), &token, bootstrap_seq)
         .await
         .map_err(crate::persist::internal)?;
+    // A Pending registration is not yet an Active device: no device plan changes.
+    state
+        .mesh
+        .commit_network_preserving_epoch(&network_id, &staged);
     let device_id = meshlet_domain::DeviceId(resp.device_id.clone());
     let (raw, _hash) = state
         .agent_tokens
@@ -113,8 +131,8 @@ pub(crate) async fn list_registrations_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
-    let guard = state.mesh.lock().unwrap();
-    Ok(Json(list_registrations(&guard, &network_id)?))
+    let mesh = state.mesh.snapshot();
+    Ok(Json(list_registrations(&mesh, &network_id)?))
 }
 
 /// Approve a registration: the Pending request is promoted to a device (this is
@@ -235,16 +253,24 @@ pub(crate) async fn deny_registration_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Admin)
         .await?;
-    let _persist = state.persist.lock().await;
-    let registration = {
-        let mut guard = state.mesh.lock().unwrap();
-        deny_registration(&mut guard, &network_id, &device_id)?
+    let _persist = state
+        .mesh
+        .network_write_lock(&network_id)
+        .lock_owned()
+        .await;
+    let (registration, staged) = {
+        let mut staged = state.mesh.stage_cow();
+        let registration = deny_registration(&mut staged, &network_id, &device_id)?;
+        (registration, staged)
     };
     // The request row and the Pending credential are cleaned up in the same
     // transaction (persist::delete_registration_db).
     crate::persist::delete_registration_db(state.auth.pool(), &registration.id)
         .await
         .map_err(crate::persist::internal)?;
+    state
+        .mesh
+        .commit_network_preserving_epoch(&network_id, &staged);
     crate::audit::record_or_fail(
         &state,
         Some(&user_id.0),

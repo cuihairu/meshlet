@@ -195,21 +195,33 @@ pub(crate) async fn receipt_handler(
     let convergence = status(&state, &network)
         .await
         .map_err(|e| AgentApiError::Internal(e.to_string()))?;
-    let settle = {
-        let mut mesh = state.mesh.lock().unwrap();
-        service::settle_desired_with_status(
-            &mut mesh,
+    // Stage the route/alias status settle on a COW copy and swap it in only
+    // AFTER the DB commit succeeds ("no persistence, no pass-through"). A
+    // no-op receipt keeps the plan epoch (and cached plans) untouched.
+    let (settle, changed, staged) = {
+        let mut staged = state.mesh.stage_cow();
+        let settle = service::settle_desired_with_status(
+            &mut staged,
             &network,
             if convergence.device_apply_status == "applied" {
                 DesiredStateStatus::Applied
             } else {
                 DesiredStateStatus::Pending
             },
-        )
+        );
+        let changed = !settle.routes.is_empty() || !settle.aliases.is_empty();
+        (settle, changed, staged)
     };
     crate::persist::update_desired_status(state.auth.pool(), &settle)
         .await
         .map_err(|e| AgentApiError::Internal(e.to_string()))?;
+    if changed {
+        state.mesh.commit_network(&network, &staged);
+    } else {
+        state
+            .mesh
+            .commit_network_preserving_epoch(&network, &staged);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -239,24 +251,42 @@ pub fn start_recovery(state: SharedAppState) {
 
 fn recover_hubs(state: &SharedAppState) {
     let rt = tokio::runtime::Handle::current();
-    let _persist = state.persist.blocking_lock();
     // Older databases have Applied revisions but no recovery journal. Confirm
     // their current public plan in the kernel before treating it as last-good.
+    // P1 server scaling: no global persist mutex and no mesh lock across
+    // blocking kernel I/O — each network recovers under its own write gate.
     let legacy = {
-        let mesh = state.mesh.lock().unwrap();
+        let mesh = state.mesh.snapshot();
         service::list_networks(&mesh)
             .into_iter()
             .filter_map(|n| {
                 let revision = mesh.ledger.current(&NetworkId(n.id.clone()))?;
                 (revision.apply_status == ApplyStatus::Applied
                     && !mesh.deployments.contains_key(&n.id))
-                .then(|| (n.id, revision.clone()))
+                .then_some((n.id, revision.revision))
             })
             .collect::<Vec<_>>()
     };
-    for (id, mut revision) in legacy {
+    for (id, revision_no) in legacy {
+        let net_lock = state.mesh.network_write_lock(&id);
+        let _net_guard = net_lock.blocking_lock_owned();
+        // Re-check under this network's gate: a concurrent apply or receipt may
+        // already have journaled a deployment while we waited.
+        let mut revision = {
+            let mesh = state.mesh.snapshot();
+            let Some(current) = mesh.ledger.current(&NetworkId(id.clone())) else {
+                continue;
+            };
+            if current.revision != revision_no
+                || current.apply_status != ApplyStatus::Applied
+                || mesh.deployments.contains_key(&id)
+            {
+                continue;
+            }
+            current.clone()
+        };
         let result = {
-            let mesh = state.mesh.lock().unwrap();
+            let mesh = state.mesh.snapshot();
             crate::revision::deployment(
                 &mesh,
                 &id,
@@ -269,13 +299,13 @@ fn recover_hubs(state: &SharedAppState) {
                 backend.apply(&revision).map(|()| plan)
             })
         };
-        let settle = {
-            let mut mesh = state.mesh.lock().unwrap();
-            service::settle_desired_with_status(&mut mesh, &id, DesiredStateStatus::Pending)
-        };
+        let mut staged = state.mesh.stage_cow();
+        let settle =
+            service::settle_desired_with_status(&mut staged, &id, DesiredStateStatus::Pending);
         match result {
             Ok(plan) => {
                 revision.error_summary = None;
+                staged.deployments.insert(id.clone(), plan.clone());
                 match rt.block_on(crate::persist::commit_application(
                     state.auth.pool(),
                     &revision,
@@ -283,12 +313,7 @@ fn recover_hubs(state: &SharedAppState) {
                     Some(&plan),
                 )) {
                     Ok(()) => {
-                        state
-                            .mesh
-                            .lock()
-                            .unwrap()
-                            .deployments
-                            .insert(id.clone(), plan);
+                        state.mesh.commit_network(&id, &staged);
                     }
                     Err(error) => {
                         tracing::error!(network_id=%id, %error, "persist legacy hub recovery failed")
@@ -305,19 +330,31 @@ fn recover_hubs(state: &SharedAppState) {
                     None,
                 )) {
                     tracing::error!(network_id=%id, %error, "persist legacy recovery failure failed");
+                } else {
+                    state.mesh.commit_network(&id, &staged);
                 }
             }
         }
     }
     let saved: Vec<_> = state
         .mesh
-        .lock()
-        .unwrap()
+        .snapshot()
         .deployments
         .iter()
-        .map(|(id, plan)| (id.clone(), plan.clone()))
+        .map(|(id, plan)| (id.clone(), plan.revision, plan.clone()))
         .collect();
-    for (id, saved) in saved {
+    for (id, revision_no, saved) in saved {
+        let net_lock = state.mesh.network_write_lock(&id);
+        let _net_guard = net_lock.blocking_lock_owned();
+        if !state
+            .mesh
+            .snapshot()
+            .deployments
+            .get(&id)
+            .is_some_and(|d| d.revision == revision_no)
+        {
+            continue;
+        }
         let outcome = crate::revision::recover_deployment(state, &id, saved);
         let error = outcome.err();
         if let Some(error) = &error {

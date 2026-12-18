@@ -108,8 +108,8 @@ pub(super) async fn list_forwards_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
-    let guard = state.mesh.lock().unwrap();
-    Ok(Json(list_forwards(&guard, &network_id)?))
+    let mesh = state.mesh.snapshot();
+    Ok(Json(list_forwards(&mesh, &network_id)?))
 }
 
 #[utoipa::path(
@@ -132,8 +132,8 @@ pub(crate) async fn get_forward_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
-    let guard = state.mesh.lock().unwrap();
-    Ok(Json(get_forward(&guard, &network_id, &forward_id)?))
+    let mesh = state.mesh.snapshot();
+    Ok(Json(get_forward(&mesh, &network_id, &forward_id)?))
 }
 
 pub(super) async fn delete_forward_handler(
@@ -283,8 +283,8 @@ pub(super) async fn list_http_routes_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
-    let guard = state.mesh.lock().unwrap();
-    Ok(Json(list_http_routes(&guard, &network_id)?))
+    let mesh = state.mesh.snapshot();
+    Ok(Json(list_http_routes(&mesh, &network_id)?))
 }
 
 #[utoipa::path(
@@ -307,8 +307,8 @@ pub(crate) async fn get_http_route_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
-    let guard = state.mesh.lock().unwrap();
-    Ok(Json(get_http_route(&guard, &network_id, &route_id)?))
+    let mesh = state.mesh.snapshot();
+    Ok(Json(get_http_route(&mesh, &network_id, &route_id)?))
 }
 
 pub(super) async fn delete_http_route_handler(
@@ -458,8 +458,8 @@ pub(super) async fn list_probes_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
-    let guard = state.mesh.lock().unwrap();
-    Ok(Json(list_probes(&guard, &network_id)?))
+    let mesh = state.mesh.snapshot();
+    Ok(Json(list_probes(&mesh, &network_id)?))
 }
 
 #[utoipa::path(
@@ -482,8 +482,8 @@ pub(crate) async fn get_probe_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
-    let guard = state.mesh.lock().unwrap();
-    Ok(Json(get_probe(&guard, &network_id, &probe_id)?))
+    let mesh = state.mesh.snapshot();
+    Ok(Json(get_probe(&mesh, &network_id, &probe_id)?))
 }
 
 pub(super) async fn delete_probe_handler(
@@ -633,8 +633,8 @@ pub(super) async fn list_dns_records_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
-    let guard = state.mesh.lock().unwrap();
-    Ok(Json(list_dns_records(&guard, &network_id)?))
+    let mesh = state.mesh.snapshot();
+    Ok(Json(list_dns_records(&mesh, &network_id)?))
 }
 
 #[utoipa::path(
@@ -657,8 +657,8 @@ pub(crate) async fn get_dns_record_handler(
     state
         .require_network_role(&user_id, &network_id, NetworkRole::Viewer)
         .await?;
-    let guard = state.mesh.lock().unwrap();
-    Ok(Json(get_dns_record(&guard, &network_id, &record_id)?))
+    let mesh = state.mesh.snapshot();
+    Ok(Json(get_dns_record(&mesh, &network_id, &record_id)?))
 }
 
 pub(super) async fn delete_dns_record_handler(
