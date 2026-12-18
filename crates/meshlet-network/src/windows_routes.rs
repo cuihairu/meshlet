@@ -704,11 +704,15 @@ pub mod exec {
     /// its JSON).
     pub fn ipv4_default_routes() -> Result<Vec<(String, String, u32)>, NetworkError> {
         let rows = ipv4_route_rows()?;
+        let aliases = aliases_by_index();
         Ok(rows
             .into_iter()
             .filter(|row| row.destination == Ipv4Addr::UNSPECIFIED && row.prefix_len == 0)
             .map(|row| {
-                let interface = alias_of_index(row.interface_index).unwrap_or_default();
+                let interface = aliases
+                    .get(&row.interface_index)
+                    .cloned()
+                    .unwrap_or_default();
                 (
                     row.gateway
                         .map(|gateway| gateway.to_string())
@@ -732,6 +736,8 @@ pub mod exec {
                 crate::windows_routes::win32_error_text(code)
             )));
         }
+        // One interface-table pass for every row's alias (see `aliases_by_index`).
+        let aliases = aliases_by_index();
         let mut entries = Vec::new();
         for i in 0..unsafe { (*table).NumEntries } {
             // SAFETY: `table` is a valid GetUnicastIpAddressTable allocation
@@ -743,7 +749,7 @@ pub mod exec {
                 continue;
             }
             let interface_index = unsafe { (*row).InterfaceIndex };
-            let alias = alias_of_index(interface_index).unwrap_or_default();
+            let alias = aliases.get(&interface_index).cloned().unwrap_or_default();
             entries.push((alias, address, unsafe { (*row).OnLinkPrefixLength }));
         }
         unsafe { FreeMibTable(table.cast::<c_void>()) };
@@ -773,7 +779,10 @@ pub mod exec {
             let row: *const MIB_IF_ROW2 = unsafe { (*table).Table.as_ptr().add(i as usize) };
             let luid = unsafe { (*row).InterfaceLuid.Value };
             let index = unsafe { (*row).InterfaceIndex };
-            let alias = alias_of_luid(luid);
+            // The row already carries its alias: re-resolving it through
+            // `alias_of_luid` re-reads the whole table per row (O(n²) kernel
+            // calls — ~200 ms each on some machines, see `aliases_by_index`).
+            let alias = from_utf16_z(unsafe { &(*row).Alias });
             if alias.is_empty() {
                 continue;
             }
@@ -812,7 +821,9 @@ pub mod exec {
             // SAFETY: `table` is a valid GetIfTable2 allocation with
             // NumEntries rows; i < NumEntries by the range.
             let row: *const MIB_IF_ROW2 = unsafe { (*table).Table.as_ptr().add(i as usize) };
-            let alias = alias_of_luid(unsafe { (*row).InterfaceLuid.Value });
+            // Same row-local alias as `ipv4_interface_metrics`: no second
+            // table read per row.
+            let alias = from_utf16_z(unsafe { &(*row).Alias });
             if alias.is_empty() {
                 continue;
             }
@@ -1052,11 +1063,33 @@ pub mod exec {
         found
     }
 
-    /// The alias of an interface by index.
-    fn alias_of_index(index: u32) -> Option<String> {
-        let luid = luid_of_index(index).ok()?;
-        let alias = alias_of_luid(luid);
-        (!alias.is_empty()).then_some(alias)
+    /// One `GetIfTable2` pass: every interface index mapped to its alias.
+    ///
+    /// [`ipv4_unicast_addresses`] / [`ipv4_default_routes`] used to resolve
+    /// each row through an index→LUID→alias pair of lookups, each re-reading
+    /// the whole interface table twice per row. On a machine where
+    /// `GetIfTable2` costs ~200 ms that turned a 9-row address read into
+    /// ~4 s **on the reconcile thread** (the heartbeat's `direct_report`
+    /// runs there by design, since the endpoint ledger is not `Sync`),
+    /// stretching every tick far past its latency budget. One table read +
+    /// an in-memory map keeps the row loop O(n) against a single kernel
+    /// call; a row whose index is missing or whose alias is empty yields
+    /// `""` exactly like the old `unwrap_or_default()`.
+    fn aliases_by_index() -> std::collections::HashMap<u32, String> {
+        let mut map = std::collections::HashMap::new();
+        let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        if unsafe { GetIfTable2(&mut table) } != ERROR_SUCCESS {
+            return map;
+        }
+        for i in 0..unsafe { (*table).NumEntries } {
+            // SAFETY: `table` is a valid GetIfTable2 allocation with
+            // NumEntries rows; i < NumEntries by the range.
+            let row: *const MIB_IF_ROW2 = unsafe { (*table).Table.as_ptr().add(i as usize) };
+            let index = unsafe { (*row).InterfaceIndex };
+            map.insert(index, from_utf16_z(unsafe { &(*row).Alias }));
+        }
+        unsafe { FreeMibTable(table.cast::<c_void>()) };
+        map
     }
 
     /// An IPv4 address as the `IN_ADDR` union the SOCKADDR_INET rows carry

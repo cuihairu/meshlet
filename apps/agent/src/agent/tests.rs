@@ -717,6 +717,13 @@ mod tests {
         let mut agent = Agent::with_backend(cfg, None, SystemBackend::new());
         agent.enqueue_receipt(probe_plan(None, None, "10.240.0.9"), None);
 
+        // Untimed warm-up: the first tick pays one-time load costs (backend
+        // registry init + the first plan fetch over HTTP). The stalled-endpoint
+        // contract under test is per-tick latency, so pay it before measuring —
+        // otherwise a slow debug build on a loaded machine flags round 0 with
+        // the load cost rather than with the stalled endpoints.
+        agent.tick().expect("warm-up tick succeeds");
+
         for round in 0..3 {
             let start = Instant::now();
             agent.tick().expect("pending-approval tick succeeds");
@@ -725,6 +732,16 @@ mod tests {
                 elapsed < Duration::from_millis(2000),
                 "round {round}: stalled receipt/heartbeat endpoints stretched tick to {elapsed:?}"
             );
+        }
+        // Heartbeat delivery runs on the control-plane blocking pool (kernel
+        // evidence + netcheck journal precede the HTTP POST), so fast ticks can
+        // finish before the first async heartbeat reaches the mock server.
+        // Wait briefly for delivery without relaxing the per-tick latency cap.
+        let hb_wait = Instant::now();
+        while heartbeat_hits.load(Ordering::SeqCst) == 0
+            && hb_wait.elapsed() < Duration::from_secs(30)
+        {
+            std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(receipt_hits.load(Ordering::SeqCst), 1);
         assert!(heartbeat_hits.load(Ordering::SeqCst) >= 1);
