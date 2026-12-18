@@ -87,6 +87,8 @@ pub struct SloCounters {
     pub hub_endpoint_rotations_total: u64,
     /// NET-STAB-02: failure-driven active-relay switches since boot.
     pub relay_switches_total: u64,
+    /// ADR-018 §6.2: device WG-UDP ↔ WSS/TLS-443 carrier switches since boot.
+    pub transport_switches_total: u64,
     /// Direct promotes applied to the kernel since boot.
     pub promote_total: u64,
     /// Direct demotes applied to the kernel since boot.
@@ -136,6 +138,12 @@ impl SloCounters {
     /// NET-STAB-02: a failure-driven switch moved to a verified backup relay.
     pub fn note_relay_switch(&mut self) {
         self.relay_switches_total = self.relay_switches_total.saturating_add(1);
+    }
+
+    /// ADR-018 §6.2: the device carrier switched (UDP→TCP fallback or TCP→UDP
+    /// recovery) and forced a kernel endpoint replay.
+    pub fn note_transport_switch(&mut self) {
+        self.transport_switches_total = self.transport_switches_total.saturating_add(1);
     }
 
     /// A direct promote reached the kernel.
@@ -283,6 +291,12 @@ impl SloRuntime {
     /// NET-STAB-02: a failure-driven switch moved to a verified backup relay.
     pub fn note_relay_switch(&mut self) {
         self.counters.note_relay_switch();
+    }
+
+    /// ADR-018 §6.2: the device carrier switched (UDP→TCP fallback or TCP→UDP
+    /// recovery) and forced a kernel endpoint replay.
+    pub fn note_transport_switch(&mut self) {
+        self.counters.note_transport_switch();
     }
 
     /// A direct promote reached the kernel.
@@ -548,6 +562,9 @@ pub struct ConfigStats {
     /// NET-STAB-02: failure-driven active-relay switches since boot.
     #[serde(default)]
     pub relay_switches_total: u64,
+    /// ADR-018 §6.2: device WG-UDP ↔ WSS/TLS-443 carrier switches since boot.
+    #[serde(default)]
+    pub transport_switches_total: u64,
 }
 
 /// Promotion/demotion gating state (who is held back, and by what).
@@ -727,6 +744,7 @@ pub fn collect_snapshot(input: &SloInput) -> SloSnapshot {
         last_good_restores_total: input.counters.last_good_restores_total,
         hub_endpoint_rotations_total: input.counters.hub_endpoint_rotations_total,
         relay_switches_total: input.counters.relay_switches_total,
+        transport_switches_total: input.counters.transport_switches_total,
     };
     let gating = GatingSnapshot {
         promote_total: input.counters.promote_total,

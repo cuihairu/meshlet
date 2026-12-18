@@ -126,6 +126,12 @@ impl ControlPlane {
         self.cancel.clone()
     }
 
+    /// Runtime handle for spawning long-lived device transport pumps (they
+    /// share this runtime's lifecycle and the same cancellation token).
+    pub(crate) fn runtime_handle(&self) -> tokio::runtime::Handle {
+        self.handle().clone()
+    }
+
     /// Cancel all in-flight and queued control-plane work.
     pub fn cancel(&self) {
         self.cancel.cancel();

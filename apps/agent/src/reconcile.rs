@@ -140,6 +140,9 @@ pub enum Reason {
     /// NET-STAB-02 / ADR-018: the active relay failed (or was removed from the
     /// plan's relay set) and a handshake-verified backup took over `peers[0]`.
     RelayFailedOver,
+    /// ADR-018 §6.2: device carrier switched between WG-UDP and WSS/TLS-443
+    /// (loopback pump endpoint rewrite or teardown).
+    TransportSwitched,
 }
 
 impl Reason {
@@ -151,6 +154,7 @@ impl Reason {
             Reason::KernelDrift => "kernel_drift",
             Reason::HubEndpointRotated => "hub_endpoint_rotated",
             Reason::RelayFailedOver => "relay_failed_over",
+            Reason::TransportSwitched => "transport_switched",
         }
     }
 }

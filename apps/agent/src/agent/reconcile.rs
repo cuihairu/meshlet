@@ -50,6 +50,7 @@ impl super::Agent {
         // is promoted to peers[0] owning all shared prefixes. Single-hub plans
         // (`plan.relays` empty) skip this entirely.
         let mut relay_switched = false;
+        let mut active_relay_key: Option<String> = None;
         if !plan.relays.is_empty() {
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -87,6 +88,7 @@ impl super::Agent {
                         }
                     }
                     relay_switched = selection.switched;
+                    active_relay_key = Some(selection.active_public_key.clone());
                     if !meshlet_network::apply_active_relay_to_peers(
                         &mut local_plan.tunnel.peers,
                         &plan.relays,
@@ -104,6 +106,55 @@ impl super::Agent {
         // SEL-003 hub fallback: the hub peer's keepalive never drops - any value in the plan below the constant
         // (or an old-version plan's default `None`) is forcibly raised to [meshlet_network::HUB_KEEPALIVE_SECS].
         enforce_hub_keepalive(&mut local_plan);
+        // ADR-018 §6.2: device WG-UDP → WSS/TLS-443 → WG-UDP carrier fallback.
+        // Native UDP steady state spawns zero tasks; only after 3 confirmed UDP
+        // failure rounds on the active relay (with `[dataplane.transport]`
+        // enabled and TCP-capable relays in the plan) do loopback pumps start
+        // and rewrite the relay peer endpoints. Like hub rotation, the local
+        // override is excluded from the desired hash, so an actual endpoint
+        // change (or teardown on UDP recovery) forces one replay.
+        let mut transport_switched = false;
+        if !plan.relay_tcp_paths.is_empty() {
+            let active_key = active_relay_key.or_else(|| {
+                local_plan
+                    .tunnel
+                    .peers
+                    .first()
+                    .map(|p| p.public_key.clone())
+            });
+            if let Some(active_key) = active_key {
+                let now_unix = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                let ages = self.writer.reader().handshake_ages_sync();
+                let cp_handle = self.cp.runtime_handle();
+                let cp_cancel = self.cp.cancellation_token();
+                match self.device_transport.prepare_and_observe(
+                    super::device_transport::TransportRuntime {
+                        handle: &cp_handle,
+                        cancel: &cp_cancel,
+                    },
+                    plan,
+                    &active_key,
+                    &ages,
+                    now_unix,
+                    std::time::Instant::now(),
+                ) {
+                    Ok(true) => {
+                        self.slo.note_transport_switch();
+                        transport_switched = true;
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, "device TCP transport preparation failed");
+                    }
+                }
+                if self.device_transport.rewrite_endpoints(&mut local_plan) {
+                    transport_switched = true;
+                }
+            }
+        }
         // §12: with direct connect on, pin the wg interface to the "effective listen port" - the conf rendering, the
         // firewall allow (ensure_direct_udp_firewall_sync inside apply_device_plan_sync), and the direct_report
         // report must all use the same port (the WIN-PORT-1 B2 hard invariant). The effective port is resolved
@@ -231,6 +282,12 @@ impl super::Agent {
             decision = Decision {
                 needs_apply: true,
                 reason: crate::reconcile::Reason::RelayFailedOver,
+            };
+        }
+        if !decision.needs_apply && transport_switched {
+            decision = Decision {
+                needs_apply: true,
+                reason: crate::reconcile::Reason::TransportSwitched,
             };
         }
         if !decision.needs_apply

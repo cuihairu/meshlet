@@ -7,6 +7,7 @@
 //! Unsupported placeholders): this module only decides **when** to call it
 //! and **what config to feed it** (plans come from the server, never locally
 //! assembled shell commands, §16.4).
+mod device_transport;
 mod direct;
 mod direct_port;
 mod direct_report;
@@ -161,6 +162,9 @@ pub struct Agent {
     server_url: String,
     token: String,
     dataplane: DataplaneConfig,
+    /// ADR-018 §6.2: device-side WG-UDP → WSS/TLS-443 → WG-UDP carrier runtime
+    /// (`[dataplane.transport]`, off by default; zero tasks in native UDP).
+    device_transport: device_transport::DeviceTransport,
     /// Single data-plane writer (architecture review 2026-12-15 §7.2): all
     /// kernel mutations (plan apply/rollback, direct peer writes, egress
     /// route re-weighting) serialize through its write gate. Read-only
@@ -388,6 +392,9 @@ impl Agent {
                 "tunnel_backend=nt is a Windows-only setting; using this platform's data plane"
             );
         }
+        // Fail closed at startup when `[dataplane.transport]` pins an
+        // unreadable TLS certificate (never silently run without the pin).
+        device_transport::DeviceTransport::new(&config.dataplane.transport)?;
         Ok(Self::with_backend(config, private_key, backend))
     }
 
@@ -409,6 +416,11 @@ impl Agent {
         // config before that.
         let probe = crate::probe::ProbeRuntime::start(&config.dataplane.probe);
         let recovery_required = config.dataplane.probe.recovery_required;
+        let device_transport = device_transport::DeviceTransport::new(&config.dataplane.transport)
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "device TCP transport disabled: invalid pinned certificate");
+                device_transport::DeviceTransport::disabled()
+            });
         // Take out the FLIP-002 backoff parameters early (config is moved
         // field by field right after this).
         let backoff = crate::backoff::DemoteBackoff::new(
@@ -600,6 +612,7 @@ impl Agent {
             desktop_config: config.tray,
             last_desktop_state: std::cell::RefCell::new(None),
             device_name: config.device_name.clone(),
+            device_transport,
             dataplane: config.dataplane,
             private_key,
             writer,
