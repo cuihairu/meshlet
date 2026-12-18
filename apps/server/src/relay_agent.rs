@@ -280,28 +280,32 @@ pub struct RelayDesiredQuery {
     pub transport: Option<String>,
 }
 
-/// Build the current [`RelayPlan`] for `auth` from a lock-free mesh snapshot.
+/// Build the **secret-free** [`RelayPlan`] for `(network_id, relay_id)` from a
+/// lock-free mesh snapshot — the exact inputs covered by
+/// `desired_config_hash` (backbone + device peers + revision + topology).
 ///
-/// `include_agent_secrets` is `true` only on `GET /agent/relay/desired` (the
-/// owning relay's authenticated pull): it attaches the relay's own TLS-443
-/// ingress HMAC key and freshly minted path tickets for `tls_443` peers.
-/// Neither field participates in `desired_config_hash`, so `false` (used by
-/// receipt validation) yields the exact same hash without touching secrets.
-fn build_relay_plan(
+/// This is the unit cached by [`crate::plan_cache::RelayPlanCache`] (key =
+/// `(network_id, relay_id, transport_override)`, validity = `network_epoch`).
+/// Agent secrets are never part of it: `attach_relay_secrets` grafts
+/// `transport_ingress` / `path_tickets` / `udp_probe_targets` /
+/// `peer_transports` on **after** the cache lookup, so a hit can never serve
+/// an expired path ticket and the hash is byte-identical with or without them
+/// (those four fields are excluded from `meshlet-relay-plan-v1`).
+pub(crate) fn build_secret_free_relay_plan(
     mesh: &meshlet_operations::MeshState,
     tunnel_mtu: Option<u32>,
-    auth: &AuthorizedRelay,
+    network_id: &str,
+    relay_id: &str,
     transport_override: Option<TransportProtocol>,
-    include_agent_secrets: bool,
 ) -> Result<RelayPlan, AgentApiError> {
     let network = mesh
-        .network_row(&auth.network_id)
-        .ok_or_else(|| AgentApiError::NotFound(format!("network {} not found", auth.network_id)))?;
-    let relays = mesh.relays(&auth.network_id);
+        .network_row(network_id)
+        .ok_or_else(|| AgentApiError::NotFound(format!("network {network_id} not found")))?;
+    let relays = mesh.relays(network_id);
     let self_relay = relays
         .iter()
-        .find(|r| r.id == auth.relay_id)
-        .ok_or_else(|| AgentApiError::NotFound(format!("relay {} not found", auth.relay_id)))?;
+        .find(|r| r.id == relay_id)
+        .ok_or_else(|| AgentApiError::NotFound(format!("relay {relay_id} not found")))?;
     let listen_port = self_relay
         .select_connector(Some(TransportProtocol::WgUdp))
         .map(|c| c.port)
@@ -316,18 +320,18 @@ fn build_relay_plan(
         })
         .map(|r| r.id.as_str());
 
-    let aliases = mesh.aliases.get(&auth.network_id);
+    let aliases = mesh.aliases.get(network_id);
     let mut devices = Vec::new();
     for dev in mesh
         .registry
         .devices()
         .iter()
-        .filter(|d| d.network_id.0 == auth.network_id)
+        .filter(|d| d.network_id.0 == network_id)
     {
         let mut published = Vec::new();
         for route in mesh
             .lan_routes
-            .get(&auth.network_id)
+            .get(network_id)
             .into_iter()
             .flatten()
             .filter(|r| r.gateway_device_id == dev.id)
@@ -358,78 +362,20 @@ fn build_relay_plan(
     devices.sort_by(|a, b| a.device_id.cmp(&b.device_id));
     let home_assignments: Vec<meshlet_domain::networking::relay::HomeRelayAssignment> = mesh
         .home_relays
-        .get(&auth.network_id)
+        .get(network_id)
         .map(|m| m.values().cloned().collect())
         .unwrap_or_default();
     let revision = mesh
         .ledger
-        .current(&NetworkId(auth.network_id.clone()))
+        .current(&NetworkId(network_id.to_string()))
         .map(|r| r.revision)
         .unwrap_or(0);
-
-    let (transport_ingress, path_tickets, udp_probe_targets, peer_transports) =
-        if include_agent_secrets {
-            let ingress = mesh
-                .relay_ingress_key(&auth.relay_id)
-                .map(|k| RelayTransportIngress {
-                    hmac_key_hex: k.to_string(),
-                });
-            let mut tickets = BTreeMap::new();
-            let mut probes = BTreeMap::new();
-            let mut carriers = BTreeMap::new();
-            let now_unix = chrono::Utc::now().timestamp();
-            let expires = now_unix.saturating_add(meshlet_transport::MAX_TICKET_TTL_SECS);
-            for peer in relays.iter().filter(|r| r.id != auth.relay_id) {
-                if let Some(udp) = peer.select_connector(Some(TransportProtocol::WgUdp)) {
-                    probes.insert(
-                        peer.public_key.clone(),
-                        RelayUdpProbeTarget {
-                            relay_id: peer.id.clone(),
-                            endpoint: udp.authority(),
-                        },
-                    );
-                }
-                // Preference order matches `decide_transport_fallback`: WSS
-                // first (works behind HTTP-aware middleboxes), then raw TLS-443.
-                let mut tcp = Vec::new();
-                if peer
-                    .select_connector(Some(TransportProtocol::Wss))
-                    .is_some()
-                {
-                    tcp.push(TransportProtocol::Wss);
-                }
-                if peer
-                    .select_connector(Some(TransportProtocol::Tls443))
-                    .is_some()
-                {
-                    tcp.push(TransportProtocol::Tls443);
-                }
-                if tcp.is_empty() {
-                    continue;
-                }
-                let Some(key_hex) = mesh.relay_ingress_key(&peer.id) else {
-                    continue;
-                };
-                let key = meshlet_transport::decode_hmac_key(key_hex)
-                    .map_err(|e| AgentApiError::Internal(format!("relay ingress key: {e}")))?;
-                let ticket =
-                    meshlet_transport::mint_ticket(&key, &peer.id, &self_relay.public_key, expires)
-                        .map_err(|e| {
-                            AgentApiError::Internal(format!("mint relay path ticket: {e}"))
-                        })?;
-                tickets.insert(peer.public_key.clone(), ticket);
-                carriers.insert(peer.public_key.clone(), tcp);
-            }
-            (ingress, tickets, probes, carriers)
-        } else {
-            (None, BTreeMap::new(), BTreeMap::new(), BTreeMap::new())
-        };
 
     compute_relay_plan(
         self_relay,
         relays,
         RelayPlanInputs {
-            network_id: &auth.network_id,
+            network_id,
             revision,
             overlay_cidr: network.overlay_cidr,
             full_tunnel: network.full_tunnel,
@@ -439,13 +385,86 @@ fn build_relay_plan(
             devices: &devices,
             home_assignments: &home_assignments,
             transport_override,
-            transport_ingress,
-            path_tickets,
-            udp_probe_targets,
-            peer_transports,
+            transport_ingress: None,
+            path_tickets: BTreeMap::new(),
+            udp_probe_targets: BTreeMap::new(),
+            peer_transports: BTreeMap::new(),
         },
     )
     .map_err(|e| AgentApiError::Internal(format!("build relay plan: {e}")))
+}
+
+/// Attach the owning relay's agent secrets to a (possibly cached)
+/// secret-free [`RelayPlan`]: its TLS-443 ingress HMAC key, freshly minted
+/// path tickets for TCP-capable peers, `wg_udp` recovery-probe targets and
+/// per-peer TCP carrier capabilities.
+///
+/// Runs **after** [`crate::plan_cache::RelayPlanCache`] lookup on
+/// `GET /agent/relay/desired` so tickets are minted fresh on every pull (a
+/// cached plan never hands out an expired ticket) and the cached
+/// `desired_config_hash` never rotates with ticket TTL.
+fn attach_relay_secrets(
+    mesh: &meshlet_operations::MeshState,
+    auth: &AuthorizedRelay,
+    plan: &mut RelayPlan,
+) -> Result<(), AgentApiError> {
+    let relays = mesh.relays(&auth.network_id);
+    let Some(self_relay) = relays.iter().find(|r| r.id == auth.relay_id) else {
+        return Err(AgentApiError::NotFound(format!(
+            "relay {} not found",
+            auth.relay_id
+        )));
+    };
+    plan.transport_ingress =
+        mesh.relay_ingress_key(&auth.relay_id)
+            .map(|k| RelayTransportIngress {
+                hmac_key_hex: k.to_string(),
+            });
+    plan.path_tickets.clear();
+    plan.udp_probe_targets.clear();
+    plan.peer_transports.clear();
+    let now_unix = chrono::Utc::now().timestamp();
+    let expires = now_unix.saturating_add(meshlet_transport::MAX_TICKET_TTL_SECS);
+    for peer in relays.iter().filter(|r| r.id != auth.relay_id) {
+        if let Some(udp) = peer.select_connector(Some(TransportProtocol::WgUdp)) {
+            plan.udp_probe_targets.insert(
+                peer.public_key.clone(),
+                RelayUdpProbeTarget {
+                    relay_id: peer.id.clone(),
+                    endpoint: udp.authority(),
+                },
+            );
+        }
+        // Preference order matches `decide_transport_fallback`: WSS first
+        // (works behind HTTP-aware middleboxes), then raw TLS-443.
+        let mut tcp = Vec::new();
+        if peer
+            .select_connector(Some(TransportProtocol::Wss))
+            .is_some()
+        {
+            tcp.push(TransportProtocol::Wss);
+        }
+        if peer
+            .select_connector(Some(TransportProtocol::Tls443))
+            .is_some()
+        {
+            tcp.push(TransportProtocol::Tls443);
+        }
+        if tcp.is_empty() {
+            continue;
+        }
+        let Some(key_hex) = mesh.relay_ingress_key(&peer.id) else {
+            continue;
+        };
+        let key = meshlet_transport::decode_hmac_key(key_hex)
+            .map_err(|e| AgentApiError::Internal(format!("relay ingress key: {e}")))?;
+        let ticket =
+            meshlet_transport::mint_ticket(&key, &peer.id, &self_relay.public_key, expires)
+                .map_err(|e| AgentApiError::Internal(format!("mint relay path ticket: {e}")))?;
+        plan.path_tickets.insert(peer.public_key.clone(), ticket);
+        plan.peer_transports.insert(peer.public_key.clone(), tcp);
+    }
+    Ok(())
 }
 
 /// `GET /api/v1/agent/relay/desired`: standalone relay-agent plan pull.
@@ -469,7 +488,18 @@ pub(crate) async fn relay_desired_handler(
         None => None,
     };
     let mesh = state.mesh.snapshot();
-    let plan = build_relay_plan(&mesh, state.tunnel_mtu, &auth, transport_override, true)?;
+    // Version-keyed cache lookup first; agent secrets (ingress key + freshly
+    // minted path tickets + probe targets + peer carriers) are attached after
+    // the hit so tickets never go stale and the cached hash never rotates.
+    let mut plan = (*state.relay_plan_cache.get_or_build(
+        &mesh,
+        &auth.network_id,
+        &auth.relay_id,
+        transport_override,
+        state.tunnel_mtu,
+    )?)
+    .clone();
+    attach_relay_secrets(&mesh, &auth, &mut plan)?;
     Ok(Json(plan))
 }
 
@@ -497,7 +527,16 @@ pub(crate) async fn relay_applied_handler(
         ));
     }
     let mesh = state.mesh.snapshot();
-    let current = build_relay_plan(&mesh, state.tunnel_mtu, &auth, receipt.transport, false)?;
+    // Receipt validation compares against the same cached secret-free plan the
+    // agent pulled: the four secret fields are excluded from
+    // `desired_config_hash`, so validating without them is exact.
+    let current = state.relay_plan_cache.get_or_build(
+        &mesh,
+        &auth.network_id,
+        &auth.relay_id,
+        receipt.transport,
+        state.tunnel_mtu,
+    )?;
     if current.revision != receipt.revision || current.desired_config_hash != receipt.plan_hash {
         return Err(AgentApiError::InvalidInput(
             "stale relay receipt: plan revision/hash does not match current desired plan".into(),

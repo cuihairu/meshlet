@@ -146,6 +146,11 @@ pub struct AppState {
     /// P1 server scaling: version-keyed device-plan cache (invalidated by
     /// per-network plan epochs + the SSH-inputs epoch; never serves a stale plan).
     pub plan_cache: Arc<crate::plan_cache::DevicePlanCache>,
+    /// ADR-018: version-keyed secret-free relay-plan cache for
+    /// `GET /agent/relay/desired` + `POST /agent/relay/applied` (key =
+    /// `(network, relay, transport_override)`, validity = `network_epoch`;
+    /// agent secrets/tickets are attached after every lookup).
+    pub relay_plan_cache: Arc<crate::plan_cache::RelayPlanCache>,
     /// ADR-017: single-use, TTL-bounded in-flight OIDC PKCE flows.
     pub oidc_flows: Arc<OidcFlowStore>,
 }
@@ -184,6 +189,7 @@ impl AppState {
             trusted_proxies: meshlet_config::TrustedProxyConfig::default(),
             release_index: Vec::new(),
             plan_cache: Arc::new(crate::plan_cache::DevicePlanCache::new()),
+            relay_plan_cache: Arc::new(crate::plan_cache::RelayPlanCache::new()),
             oidc_flows: Arc::new(OidcFlowStore::default()),
         }
     }

@@ -5482,7 +5482,7 @@
         "type": "object"
       },
       "TransportProtocol": {
-        "description": "Carrier protocol underneath WireGuard (ADR-018 fallback order).",
+        "description": "Carrier protocol underneath WireGuard (ADR-018 fallback order).\n`Hash` supports the server-side relay-plan cache key\n`(network_id, relay_id, transport_override)`.",
         "enum": [
           "wg_udp",
           "quic",

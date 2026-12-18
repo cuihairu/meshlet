@@ -32,7 +32,9 @@ use crate::p2p::DIRECT_HEALTH_WINDOW_SECS;
 // ---------------------------------------------------------------------------
 
 /// Carrier protocol underneath WireGuard (ADR-018 fallback order).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+/// `Hash` supports the server-side relay-plan cache key
+/// `(network_id, relay_id, transport_override)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum TransportProtocol {

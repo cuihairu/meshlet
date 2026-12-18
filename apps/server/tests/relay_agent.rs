@@ -659,3 +659,209 @@ async fn tls443_path_tickets_transport_override_and_pre026_key_backfill() {
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 }
+
+/// Version-keyed relay-plan cache: the first pull builds, later pulls hit the
+/// cache while agent secrets (ingress key + path tickets + probe targets +
+/// peer carriers) are attached **after** the lookup so tickets stay fresh and
+/// `desired_config_hash` never rotates; relay/device mutations bump
+/// `network_epoch` and force a miss.
+#[tokio::test]
+async fn relay_plan_cache_hit_fresh_tickets_and_mutation_invalidation() {
+    let h = boot().await;
+    let base = format!("/api/v1/networks/{}", h.network_id);
+    let r1 = create_relay(&h, "relay-1", 1, 11).await;
+    let r2 = create_relay(&h, "relay-2", 2, 12).await;
+    // r2 advertises TLS-443 so r1's desired plan carries a path ticket.
+    let (st, _) = call(
+        &h.app,
+        "POST",
+        &format!("{base}/relays/{r2}/connectors"),
+        Some(&h.owner_cookie),
+        Some(json!({"transport": "tls_443", "host": "203.0.113.12", "port": 443})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, _) = call(
+        &h.app,
+        "POST",
+        &format!("{base}/relays/assign-home"),
+        Some(&h.owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, issued) = call(
+        &h.app,
+        "POST",
+        &format!("{base}/relays/{r1}/tokens"),
+        Some(&h.owner_cookie),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{issued}");
+    let raw = issued["token"].as_str().unwrap().to_string();
+
+    // 1. Cold cache: the first pull is a miss and secrets ride along.
+    let (st, p1) = call(
+        &h.app,
+        "GET",
+        "/api/v1/agent/relay/desired",
+        Some(&raw),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{p1}");
+    assert_eq!(h.state.relay_plan_cache.stats(), (0, 1));
+    assert_eq!(h.state.relay_plan_cache.len(), 1);
+    let hash1 = p1["desired_config_hash"].as_str().unwrap().to_string();
+    let revision1 = p1["revision"].as_u64().unwrap();
+    let r1_key_hex = h
+        .state
+        .mesh
+        .snapshot()
+        .relay_ingress_key(&r1)
+        .unwrap()
+        .to_string();
+    let r2_key_hex = h
+        .state
+        .mesh
+        .snapshot()
+        .relay_ingress_key(&r2)
+        .unwrap()
+        .to_string();
+
+    // 2. The cache stores the secret-free plan only — a direct lookup proves
+    //    it (and counts as a hit), then a second HTTP pull hits the cache and
+    //    still re-attaches verifiable, fresh secrets.
+    let mesh = h.state.mesh.snapshot();
+    let cached = h
+        .state
+        .relay_plan_cache
+        .get_or_build(&mesh, &h.network_id, &r1, None, h.state.tunnel_mtu)
+        .unwrap();
+    assert!(
+        cached.transport_ingress.is_none(),
+        "cached plan must never carry the ingress key"
+    );
+    assert!(
+        cached.path_tickets.is_empty(),
+        "cached plan must never carry tickets"
+    );
+    assert!(cached.udp_probe_targets.is_empty());
+    assert!(cached.peer_transports.is_empty());
+    assert_eq!(h.state.relay_plan_cache.stats(), (1, 1));
+
+    let (st, p2) = call(
+        &h.app,
+        "GET",
+        "/api/v1/agent/relay/desired",
+        Some(&raw),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{p2}");
+    assert_eq!(
+        h.state.relay_plan_cache.stats(),
+        (2, 1),
+        "second pull must be a cache hit"
+    );
+    assert_eq!(
+        p2["desired_config_hash"],
+        json!(hash1),
+        "hash unchanged across hits"
+    );
+    assert_eq!(
+        p2["transport_ingress"]["hmac_key_hex"],
+        json!(r1_key_hex),
+        "own ingress key re-attached after the hit"
+    );
+    let ticket2 = p2["path_tickets"][key(2)].as_str().unwrap().to_string();
+    let r2_key = meshlet_transport::decode_hmac_key(&r2_key_hex).unwrap();
+    let now = chrono::Utc::now().timestamp();
+    meshlet_transport::verify_ticket(&r2_key, &r2, &key(1), &ticket2, now)
+        .expect("post-cache ticket is fresh and verifiable");
+    assert_eq!(p2["udp_probe_targets"][key(2)]["relay_id"], json!(r2));
+    assert_eq!(p2["peer_transports"][key(2)], json!(["tls_443"]));
+
+    // 3. Receipt validation shares the same cache (secret-free plan, same hash).
+    let (st, _) = call(
+        &h.app,
+        "POST",
+        "/api/v1/agent/relay/applied",
+        Some(&raw),
+        Some(json!({
+            "revision": revision1,
+            "plan_hash": hash1,
+            "error": null,
+            "peer_handshakes": {}
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert_eq!(
+        h.state.relay_plan_cache.stats(),
+        (3, 1),
+        "receipt validated via a cache hit"
+    );
+
+    // 4. A relay mutation bumps network_epoch → the next pull misses and the
+    //    backbone reflects the new relay.
+    create_relay(&h, "relay-3", 3, 13).await;
+    let (st, p3) = call(
+        &h.app,
+        "GET",
+        "/api/v1/agent/relay/desired",
+        Some(&raw),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{p3}");
+    assert_eq!(h.state.relay_plan_cache.stats(), (3, 2));
+    assert_eq!(p3["backbone_peers"].as_array().unwrap().len(), 2);
+    assert_ne!(p3["desired_config_hash"], json!(hash1));
+
+    // 5. A device mutation bumps the epoch again → miss, the revoked device
+    //    leaves the peer table, and the pre-revocation receipt hash is stale.
+    let (st, _) = call(
+        &h.app,
+        "POST",
+        &format!("{base}/devices/dev-a/revoke"),
+        Some(&h.owner_cookie),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    let (st, p4) = call(
+        &h.app,
+        "GET",
+        "/api/v1/agent/relay/desired",
+        Some(&raw),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{p4}");
+    assert_eq!(h.state.relay_plan_cache.stats(), (3, 3));
+    let peers = p4["device_peers"].as_array().unwrap();
+    assert!(
+        !peers.iter().any(|p| p["device_id"] == json!("dev-a")),
+        "revoked device must leave the relay peer table: {p4}"
+    );
+    let (st, _) = call(
+        &h.app,
+        "POST",
+        "/api/v1/agent/relay/applied",
+        Some(&raw),
+        Some(json!({
+            "revision": revision1,
+            "plan_hash": hash1,
+            "error": null
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "stale receipt rejected after cache invalidation"
+    );
+}
