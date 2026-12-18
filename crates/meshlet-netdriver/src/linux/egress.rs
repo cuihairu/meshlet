@@ -68,6 +68,7 @@ pub struct EgressRoute {
 /// an empty order, duplicate entries, an order naming an uplink that has no
 /// kernel default route (we never invent one), and planned metrics colliding
 /// (only reachable with ≥10 ordered uplinks running into the 1000 floor).
+#[cfg(test)]
 pub(crate) fn plan_active_backup(
     outlets: &[EgressRoute],
     order: &[String],
