@@ -155,6 +155,7 @@ mod tests {
             publish: None,
             ssh_config: None,
             relays: Vec::new(),
+            relay_tcp_paths: Default::default(),
             desired_config_hash: "hash".into(),
         }
     }
@@ -462,6 +463,7 @@ mod tests {
             publish: None,
             ssh_config: None,
             relays: Vec::new(),
+            relay_tcp_paths: Default::default(),
             desired_config_hash: "hash".into(),
         };
         for index in 0..17 {
@@ -626,6 +628,7 @@ mod tests {
             publish: None,
             ssh_config: None,
             relays: Vec::new(),
+            relay_tcp_paths: Default::default(),
             desired_config_hash: "h".into(),
         };
         // Old-version plan defaulting to None -> raised to the floor.
@@ -690,7 +693,7 @@ mod tests {
                             ("200 OK", "[]", false)
                         };
                     if stall {
-                        std::thread::sleep(Duration::from_millis(5000));
+                        std::thread::sleep(Duration::from_millis(3000));
                     }
                     let resp = format!(
                         "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -719,7 +722,7 @@ mod tests {
             agent.tick().expect("pending-approval tick succeeds");
             let elapsed = start.elapsed();
             assert!(
-                elapsed < Duration::from_millis(4000),
+                elapsed < Duration::from_millis(2000),
                 "round {round}: stalled receipt/heartbeat endpoints stretched tick to {elapsed:?}"
             );
         }

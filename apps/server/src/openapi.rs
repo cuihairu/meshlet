@@ -243,6 +243,7 @@ use utoipa::OpenApi;
         meshlet_domain::networking::relay::RelayPlan,
         meshlet_domain::networking::relay::RelayTransportIngress,
         meshlet_domain::networking::relay::RelayUdpProbeTarget,
+        meshlet_domain::networking::relay::RelayTcpPathDescriptor,
         crate::relay_agent::RelayTokenIssued,
         crate::relay_agent::RelayDeploymentView,
         meshlet_domain::networking::relay::RelayApplyReceipt,

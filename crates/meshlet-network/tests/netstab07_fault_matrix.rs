@@ -405,6 +405,7 @@ fn plan(address: Ipv4Addr, prefix: u8, mtu: u32, peer_key: &str) -> DevicePlan {
         publish: None,
         ssh_config: None,
         relays: Vec::new(),
+        relay_tcp_paths: Default::default(),
         desired_config_hash: "netstab07".into(),
     }
 }

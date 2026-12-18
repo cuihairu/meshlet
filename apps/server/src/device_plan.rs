@@ -320,6 +320,7 @@ pub fn build_device_plan(
         publish: crate::publish::device_publish_plan(mesh, network_id, &device_id.to_string())?,
         ssh_config: ssh_config_plan(mesh, network_id, device_id, ssh_distribute),
         relays,
+        relay_tcp_paths: Default::default(),
         desired_config_hash: String::new(),
     };
     // Hash the actual device plan, including MTU, hub key and revision.
@@ -330,6 +331,83 @@ pub fn build_device_plan(
         Sha256::digest(serde_json::to_vec(&plan).map_err(|e| e.to_string())?)
     );
     Ok(plan)
+}
+
+/// Attach per-relay TCP fallback descriptors + freshly minted per-device HMAC
+/// path tickets to an already-built (and possibly cached) [`DevicePlan`].
+///
+/// Called by `GET /agent/device/desired` **after** `DevicePlanCache::get_or_build`
+/// on a per-request clone, so cached plans never serve expired tickets and
+/// `desired_config_hash` (computed before this attachment) never changes when
+/// tickets rotate. Only relays already present in `plan.relays` (Active with a
+/// dialable `wg_udp` endpoint) that also advertise `wss` or `tls_443` receive
+/// an entry.
+pub(crate) fn attach_relay_tcp_paths(
+    mesh: &MeshState,
+    network_id: &str,
+    device_public_key: &str,
+    plan: &mut DevicePlan,
+) -> Result<(), String> {
+    plan.relay_tcp_paths.clear();
+    if plan.relays.is_empty() {
+        return Ok(());
+    }
+    let relays = mesh.relays(network_id);
+    let expires_at_unix = chrono::Utc::now()
+        .timestamp()
+        .saturating_add(meshlet_transport::MAX_TICKET_TTL_SECS);
+    for desc in &plan.relays {
+        let Some(relay) = relays
+            .iter()
+            .find(|r| r.public_key == desc.public_key && r.status == RelayStatus::Active)
+        else {
+            continue;
+        };
+        let udp_endpoint = relay
+            .select_connector(Some(TransportProtocol::WgUdp))
+            .map(|c| c.authority())
+            .or_else(|| desc.endpoints.first().map(|sa| sa.to_string()));
+        let Some(udp_endpoint) = udp_endpoint else {
+            continue;
+        };
+        let wss_endpoint = relay
+            .select_connector(Some(TransportProtocol::Wss))
+            .map(|c| c.authority());
+        let tls_endpoint = relay
+            .select_connector(Some(TransportProtocol::Tls443))
+            .map(|c| c.authority());
+        let mut transports = Vec::new();
+        if wss_endpoint.is_some() {
+            transports.push(TransportProtocol::Wss);
+        }
+        if tls_endpoint.is_some() {
+            transports.push(TransportProtocol::Tls443);
+        }
+        if transports.is_empty() {
+            continue;
+        }
+        let Some(key_hex) = mesh.relay_ingress_key(&relay.id) else {
+            continue;
+        };
+        let key = meshlet_transport::decode_hmac_key(key_hex).map_err(|e| e.to_string())?;
+        let ticket =
+            meshlet_transport::mint_ticket(&key, &relay.id, device_public_key, expires_at_unix)
+                .map_err(|e| e.to_string())?;
+        plan.relay_tcp_paths.insert(
+            relay.public_key.clone(),
+            meshlet_domain::networking::relay::RelayTcpPathDescriptor {
+                relay_id: relay.id.clone(),
+                device_public_key: device_public_key.to_string(),
+                transports,
+                wss_endpoint,
+                tls_endpoint,
+                udp_endpoint,
+                ticket,
+                expires_at_unix,
+            },
+        );
+    }
+    Ok(())
 }
 
 /// Build the device plan's peer table and [`RelayDescriptor`] list from the

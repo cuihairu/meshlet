@@ -123,6 +123,7 @@ pub fn relay_plan_to_device_plan(
         publish: None,
         ssh_config: None,
         relays: Vec::new(),
+        relay_tcp_paths: Default::default(),
         desired_config_hash: plan.desired_config_hash.clone(),
     }
 }

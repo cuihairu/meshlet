@@ -22,6 +22,79 @@ struct RawDataplaneConfig {
     coexistence: Option<RawCoexistenceConfig>,
     probe: Option<RawProbeConfig>,
     backoff: Option<RawBackoffConfig>,
+    transport: Option<RawDeviceTransportConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawDeviceTransportConfig {
+    enabled: Option<bool>,
+    server_name: Option<String>,
+    pinned_cert_file: Option<String>,
+    ws_path: Option<String>,
+}
+
+/// ADR-018 §6.2 device-side TCP fallback carrier settings
+/// (`[dataplane.transport]`). Off by default (`enabled = false`): the device
+/// only dials native `wg_udp`. When enabled and the Controller delivers
+/// `DevicePlan.relay_tcp_paths`, the agent may fall back to WSS / TLS-443 via
+/// a local loopback UDP↔TCP pump after confirmed UDP failures, and switch back
+/// after confirmed cryptographic UDP recovery. Certificate verification is
+/// never disabled (`webpki-roots` + optional pinned PEM).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceTransportConfig {
+    pub enabled: bool,
+    pub server_name: Option<String>,
+    pub pinned_cert_file: Option<String>,
+    pub ws_path: String,
+}
+
+impl Default for DeviceTransportConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            server_name: None,
+            pinned_cert_file: None,
+            ws_path: "/meshlet-transport".into(),
+        }
+    }
+}
+
+impl DeviceTransportConfig {
+    fn from_raw(raw: Option<RawDeviceTransportConfig>) -> Result<Self, ConfigError> {
+        let Some(raw) = raw else {
+            return Ok(Self::default());
+        };
+        let default = Self::default();
+        let raw_path = raw
+            .ws_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&default.ws_path);
+        let ws_path = if raw_path.starts_with('/') {
+            raw_path.to_string()
+        } else {
+            format!("/{raw_path}")
+        };
+        if ws_path.len() > 256 || ws_path.chars().any(|c| c.is_control() || c == ' ') {
+            return Err(ConfigError::InvalidDataPlane(format!(
+                "dataplane.transport.ws_path {raw_path:?} must be a valid HTTP path (<= 256 chars, no whitespace/control chars)"
+            )));
+        }
+        Ok(Self {
+            enabled: raw.enabled.unwrap_or(false),
+            server_name: raw
+                .server_name
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            pinned_cert_file: raw
+                .pinned_cert_file
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            ws_path,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -400,6 +473,8 @@ pub struct DataplaneConfig {
     /// bypass prefixes and proxy upstream endpoints. Default = `yield` with no
     /// extra bypasses (identical behaviour when no proxy TUN is present).
     pub coexistence: meshlet_domain::CoexistencePolicy,
+    /// ADR-018 §6.2 device TCP fallback carrier (`[dataplane.transport]`).
+    pub transport: DeviceTransportConfig,
 }
 
 /// NET-STAB-09 multi-egress active-backup configuration. Empty (the default)
@@ -610,6 +685,7 @@ impl Default for DataplaneConfig {
             coexistence: meshlet_domain::CoexistencePolicy::default(),
             probe: ProbeConfig::default(),
             backoff: BackoffConfig::default(),
+            transport: DeviceTransportConfig::default(),
         }
     }
 }
@@ -867,6 +943,7 @@ impl AgentConfig {
         coexistence
             .validate()
             .map_err(ConfigError::InvalidDataPlane)?;
+        let transport = DeviceTransportConfig::from_raw(dataplane.transport)?;
         let raw_egress = dataplane.egress.unwrap_or_default();
         let egress = EgressConfig {
             active_backup: raw_egress.active_backup.clone().unwrap_or_default(),
@@ -1049,6 +1126,7 @@ impl AgentConfig {
                 coexistence,
                 probe,
                 backoff,
+                transport,
             },
             ssh_config_sync: match raw.ssh_config_sync {
                 Some(raw_sync) => SshConfigSyncConfig {

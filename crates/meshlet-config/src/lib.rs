@@ -15,8 +15,8 @@ mod relay_agent;
 mod server;
 
 pub use agent::{
-    AgentConfig, DataplaneConfig, DirectConnectConfig, McpConfig, ProbeConfig, SshConfigSyncConfig,
-    TrayConfig, TunnelBackend, UpgradeConfig,
+    AgentConfig, DataplaneConfig, DeviceTransportConfig, DirectConnectConfig, McpConfig,
+    ProbeConfig, SshConfigSyncConfig, TrayConfig, TunnelBackend, UpgradeConfig,
 };
 pub use relay_agent::{RelayAgentConfig, RelayTransportConfig};
 pub use server::{

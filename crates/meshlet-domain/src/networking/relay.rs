@@ -342,6 +342,32 @@ pub struct RelayUdpProbeTarget {
     pub endpoint: String,
 }
 
+/// TCP fallback carrier facts for one relay delivered to a **device agent**
+/// (ADR-018 §6.2 device-side WG-UDP → WSS/TLS-443 → WG-UDP loop).
+///
+/// Minted per `GET /agent/device/desired` **after** the device-plan cache
+/// lookup so cached plans never serve expired tickets, and excluded from
+/// `DevicePlan.desired_config_hash` (attached after hashing) so hourly ticket
+/// refresh never rebuilds the device's WireGuard tunnel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RelayTcpPathDescriptor {
+    pub relay_id: String,
+    /// This device's WireGuard public key (`PathAuth.peer_public_key`).
+    pub device_public_key: String,
+    /// TCP carriers this relay actually advertises (`wss` then `tls_443`).
+    pub transports: Vec<TransportProtocol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wss_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_endpoint: Option<String>,
+    /// Native `wg_udp` endpoint mirrored for cryptographic UDP recovery probes.
+    pub udp_endpoint: String,
+    /// `meshlet-transport-ticket-v1` bound to `(relay_id, device_public_key, expires_at_unix)`.
+    pub ticket: String,
+    pub expires_at_unix: i64,
+}
+
 /// Full desired dataplane plan for a **standalone relay-agent** (ADR-018):
 /// the relay↔relay backbone peers plus every device homed (or backed up) to
 /// this relay. Never carries any WireGuard private key.

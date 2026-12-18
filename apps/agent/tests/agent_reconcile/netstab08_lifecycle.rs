@@ -162,6 +162,7 @@ fn good_plan() -> DevicePlan {
         publish: None,
         ssh_config: None,
         relays: Vec::new(),
+        relay_tcp_paths: Default::default(),
         desired_config_hash: "ns08-good".into(),
     }
 }

@@ -625,6 +625,7 @@ mod tests {
             publish: None,
             ssh_config: None,
             relays: Vec::new(),
+            relay_tcp_paths: Default::default(),
             desired_config_hash: hash.into(),
         }
     }

@@ -784,3 +784,31 @@ fn agent_backoff_rejects_zero_base_and_cap_below_base() {
             .unwrap_err();
     assert!(matches!(err, ConfigError::InvalidDataPlane(_)));
 }
+
+#[test]
+fn dataplane_transport_defaults_off_and_validates_ws_path() {
+    let default_cfg = AgentConfig::from_toml("server_url = \"https://cp.example.com\"").unwrap();
+    assert!(!default_cfg.dataplane.transport.enabled);
+    assert_eq!(
+        default_cfg.dataplane.transport.ws_path,
+        "/meshlet-transport"
+    );
+
+    let cfg = AgentConfig::from_toml(
+        "server_url = \"https://cp.example.com\"\n\
+         [dataplane.transport]\nenabled = true\nserver_name = \"relay.example.com\"\n\
+         pinned_cert_file = \"/etc/meshlet/relay.crt\"\nws_path = \"custom/ws\"",
+    )
+    .unwrap();
+    assert!(cfg.dataplane.transport.enabled);
+    assert_eq!(
+        cfg.dataplane.transport.server_name.as_deref(),
+        Some("relay.example.com")
+    );
+    assert_eq!(cfg.dataplane.transport.ws_path, "/custom/ws");
+
+    assert!(AgentConfig::from_toml(
+        "[dataplane.transport]\nenabled = true\nws_path = \"/bad path\""
+    )
+    .is_err());
+}

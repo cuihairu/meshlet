@@ -135,6 +135,14 @@ pub struct DevicePlan {
     /// plan hashes stay byte-identical and the agent keeps single-hub behavior.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relays: Vec<meshlet_domain::networking::relay_set::RelayDescriptor>,
+    /// ADR-018 §6.2: per-relay TCP fallback carriers + short-lived HMAC path
+    /// tickets bound to this device's public key. Attached by the server after
+    /// the plan-cache lookup and never hashed into `desired_config_hash`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub relay_tcp_paths: std::collections::BTreeMap<
+        String,
+        meshlet_domain::networking::relay::RelayTcpPathDescriptor,
+    >,
     pub desired_config_hash: String,
 }
 
@@ -460,6 +468,7 @@ mod tests {
             publish: None,
             ssh_config: None,
             relays: Vec::new(),
+            relay_tcp_paths: Default::default(),
             desired_config_hash: "meshlet-desired-v3:ab".into(),
         };
         let value = serde_json::to_value(&plan).unwrap();
@@ -630,6 +639,7 @@ mod tests {
             publish: None,
             ssh_config: None,
             relays: Vec::new(),
+            relay_tcp_paths: Default::default(),
             desired_config_hash: "h".into(),
         };
         let mut value = serde_json::to_value(&plan).unwrap();

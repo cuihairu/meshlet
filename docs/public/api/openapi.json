@@ -1403,6 +1403,16 @@
               }
             ]
           },
+          "relay_tcp_paths": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RelayTcpPathDescriptor"
+            },
+            "description": "ADR-018 §6.2: per-relay TCP fallback carriers + short-lived HMAC path\ntickets bound to this device's public key. Attached by the server after\nthe plan-cache lookup and never hashed into `desired_config_hash`.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
           "relays": {
             "description": "NET-STAB-02 / ADR-018: this network's active relays in priority order\n(each with its own WireGuard identity). Empty (old servers / networks\nwithout registered relays) is omitted from serialization so existing\nplan hashes stay byte-identical and the agent keeps single-hub behavior.",
             "items": {
@@ -4585,6 +4595,58 @@
           "down"
         ],
         "type": "string"
+      },
+      "RelayTcpPathDescriptor": {
+        "description": "TCP fallback carrier facts for one relay delivered to a **device agent**\n(ADR-018 §6.2 device-side WG-UDP → WSS/TLS-443 → WG-UDP loop).\n\nMinted per `GET /agent/device/desired` **after** the device-plan cache\nlookup so cached plans never serve expired tickets, and excluded from\n`DevicePlan.desired_config_hash` (attached after hashing) so hourly ticket\nrefresh never rebuilds the device's WireGuard tunnel.",
+        "properties": {
+          "device_public_key": {
+            "description": "This device's WireGuard public key (`PathAuth.peer_public_key`).",
+            "type": "string"
+          },
+          "expires_at_unix": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "relay_id": {
+            "type": "string"
+          },
+          "ticket": {
+            "description": "`meshlet-transport-ticket-v1` bound to `(relay_id, device_public_key, expires_at_unix)`.",
+            "type": "string"
+          },
+          "tls_endpoint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "transports": {
+            "description": "TCP carriers this relay actually advertises (`wss` then `tls_443`).",
+            "items": {
+              "$ref": "#/components/schemas/TransportProtocol"
+            },
+            "type": "array"
+          },
+          "udp_endpoint": {
+            "description": "Native `wg_udp` endpoint mirrored for cryptographic UDP recovery probes.",
+            "type": "string"
+          },
+          "wss_endpoint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "relay_id",
+          "device_public_key",
+          "transports",
+          "udp_endpoint",
+          "ticket",
+          "expires_at_unix"
+        ],
+        "type": "object"
       },
       "RelayTokenIssued": {
         "properties": {

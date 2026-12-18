@@ -620,6 +620,65 @@ async fn device_plan_multi_relay_delivery_cache_invalidation_and_reboot_restore(
         (hits_before + 1, misses_before),
         "steady pull hits cache"
     );
+    assert!(multi.get("relay_tcp_paths").is_none());
+
+    // 3b. Adding TCP fallback connectors to r2 attaches post-cache per-device
+    // path tickets WITHOUT changing the WireGuard plan hash (even on a cache hit).
+    for transport in ["wss", "tls_443"] {
+        let (st, _) = call(
+            &h.app,
+            "POST",
+            &format!("{base}/relays/{r2_id}/connectors"),
+            Some(&h.owner_cookie),
+            Some(json!({"transport": transport, "host": "203.0.113.12", "port": 443})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+    }
+    let (st, tcp_plan) = desired_plan(&h.app, &token).await;
+    assert_eq!(st, StatusCode::OK, "{tcp_plan}");
+    assert_eq!(
+        tcp_plan["desired_config_hash"],
+        multi["desired_config_hash"]
+    );
+    assert!(tcp_plan["relay_tcp_paths"].get(key(1)).is_none());
+    let tcp_r2 = &tcp_plan["relay_tcp_paths"][key(2)];
+    assert_eq!(tcp_r2["relay_id"], json!(r2_id));
+    assert_eq!(tcp_r2["device_public_key"], json!("pub-gw-a"));
+    assert_eq!(tcp_r2["transports"], json!(["wss", "tls_443"]));
+    assert_eq!(tcp_r2["wss_endpoint"], json!("203.0.113.12:443"));
+    assert_eq!(tcp_r2["tls_endpoint"], json!("203.0.113.12:443"));
+    assert_eq!(tcp_r2["udp_endpoint"], json!("203.0.113.12:51820"));
+    let r2_ingress = h
+        .state
+        .mesh
+        .snapshot()
+        .relay_ingress_key(&r2_id)
+        .unwrap()
+        .to_string();
+    let r2_key = meshlet_transport::decode_hmac_key(&r2_ingress).unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let ticket = tcp_r2["ticket"].as_str().unwrap();
+    meshlet_transport::verify_ticket(&r2_key, &r2_id, "pub-gw-a", ticket, now)
+        .expect("ticket verifies for this device on r2");
+    assert!(meshlet_transport::verify_ticket(&r2_key, &r2_id, "pub-gw-b", ticket, now).is_err());
+
+    let hits_tcp = h.state.plan_cache.stats().0;
+    let misses_tcp = h.state.plan_cache.stats().1;
+    let (_, tcp_again) = desired_plan(&h.app, &token).await;
+    assert_eq!(
+        tcp_again["desired_config_hash"],
+        tcp_plan["desired_config_hash"]
+    );
+    assert_eq!(
+        tcp_again["relay_tcp_paths"][key(2)]["ticket"],
+        json!(ticket)
+    );
+    assert_eq!(
+        h.state.plan_cache.stats(),
+        (hits_tcp + 1, misses_tcp),
+        "TCP path attachment still serves from the plan cache"
+    );
 
     // 4. assign-home: dev-gw-a's plan puts its sticky home first and backup second.
     let (st, assignments) = call(

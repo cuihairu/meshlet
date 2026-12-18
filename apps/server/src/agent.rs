@@ -654,7 +654,7 @@ pub(crate) async fn desired_device_plan_handler(
     // P1 server scaling: read-only endpoint — no global persist lock, no mesh
     // write lock. Work from an Arc snapshot and reuse the epoch-validated plan
     // cache (steady-state polls are O(1) lookups).
-    let (plan, network_id) = {
+    let (cached_plan, network_id, device_public_key, guard) = {
         let guard = state.mesh.snapshot();
         let Some(device) = guard.registry.find_by_id(&device_id) else {
             // A pending-approval registration (ZeroTier-style bootstrap flow):
@@ -713,8 +713,14 @@ pub(crate) async fn desired_device_plan_handler(
                 },
             )
             .map_err(AgentApiError::Internal)?;
-        (plan, network_id)
+        (plan, network_id, device.public_key.clone(), guard)
     };
+    // ADR-018 §6.2: mint per-device TCP fallback tickets *after* the plan
+    // cache lookup so cached plans never hand out expired tickets, and the
+    // cached `desired_config_hash` stays stable across hourly ticket rotation.
+    let mut plan = (*cached_plan).clone();
+    crate::device_plan::attach_relay_tcp_paths(&guard, &network_id, &device_public_key, &mut plan)
+        .map_err(AgentApiError::Internal)?;
     crate::op_log!(
         info,
         "agent",
@@ -725,7 +731,7 @@ pub(crate) async fn desired_device_plan_handler(
         crate::telemetry::ErrorCategory::None.as_str(),
         crate::telemetry::RESULT_OK
     );
-    Ok(Json((*plan).clone()))
+    Ok(Json(plan))
 }
 
 /// `GET /api/v1/networks/{network_id}/peers/endpoints`: the list of peer
