@@ -42,8 +42,9 @@ use crate::server::{self, PlanFetchError};
 /// after this budget so process/service shutdown is never held hostage.
 const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(100);
 
-/// A heartbeat submission (local evidence already collected on the agent
-/// thread; only the HTTP round-trip + receipt handling run in the background).
+/// A heartbeat submission (direct-candidate scan done on the agent thread;
+/// slow read-only kernel probes, diagnostics/journal I/O and the HTTP POST
+/// run on the control-plane blocking pool).
 pub(crate) struct HeartbeatJob {
     pub prepared: PreparedHeartbeat,
     pub server_url: String,
@@ -334,6 +335,30 @@ impl ControlPlane {
             }
         });
         wait_oneshot(rx).unwrap_or_else(|| Err("peer endpoints fetch cancelled (shutdown)".into()))
+    }
+
+    /// Run the offline three-leg netcheck (OS diagnostics + gateway/anycast/
+    /// DNS probes + SQLite journal append) off the reconcile thread. The
+    /// caller (`Agent::run_offline_netcheck`) already applied the 60 s
+    /// throttle; cancellation skips starting a queued probe on shutdown.
+    pub fn submit_offline_netcheck(
+        &self,
+        reader: meshlet_network::SystemBackend,
+        state_dir: String,
+        trigger: String,
+    ) {
+        if self.is_cancelled() {
+            return;
+        }
+        let cancel = self.cancel.clone();
+        self.spawn(async move {
+            tokio::select! {
+                _ = tokio::task::spawn_blocking(move || {
+                    crate::agent::heartbeat::record_offline_netcheck(&reader, &state_dir, &trigger);
+                }) => {}
+                _ = cancel.cancelled() => {}
+            }
+        });
     }
 
     /// Run the self-update check + verified staging in the background.
