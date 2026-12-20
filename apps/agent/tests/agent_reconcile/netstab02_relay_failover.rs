@@ -184,6 +184,9 @@ fn two_relay_plan(relay1: &Node, relay2: &Node) -> DevicePlan {
         publish: None,
         ssh_config: None,
         relays,
+        // No TCP fallback carriers in this slice: the failover evidence runs
+        // over plain WireGuard UDP (`TransportProtocol::WgUdp` relays above).
+        relay_tcp_paths: Default::default(),
         desired_config_hash: String::new(),
     };
     use sha2::{Digest, Sha256};

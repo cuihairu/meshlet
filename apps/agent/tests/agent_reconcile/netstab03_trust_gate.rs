@@ -35,7 +35,7 @@ use meshlet_network::{DevicePlan, RouteConfig, TunnelConfig};
 
 use meshlet_agent::Agent;
 
-use crate::common::{netns_exec, require_ok, temp_state_dir, Node, Topology};
+use crate::common::{temp_state_dir, Node, Topology};
 
 // ---------------------------------------------------------------- control-plane mock
 

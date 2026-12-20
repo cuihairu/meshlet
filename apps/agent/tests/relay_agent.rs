@@ -253,7 +253,9 @@ mod netns_e2e {
 
         let (relay_priv, relay_pub) = genkey();
         let (client_priv, client_pub) = genkey();
-        let (backbone_priv, backbone_pub) = genkey();
+        // The backbone peer is asserted by its public key only (the
+        // readback below); the private key never enters this test.
+        let (_backbone_priv, backbone_pub) = genkey();
 
         // Client wg0 dials the relay (10.98.50.1:51820) with keepalive 25s.
         let client_key_file = dir.join("client.key");
@@ -311,7 +313,9 @@ mod netns_e2e {
             mtu: Some(1420),
             full_tunnel: true,
             backbone_peers: vec![BackbonePeer {
-                public_key: backbone_pub,
+                // Cloned: the same pubkey is asserted against the relay's
+                // `wg show wg0 peers` readback after this plan is built.
+                public_key: backbone_pub.clone(),
                 overlay_address: "10.240.60.9".parse().unwrap(),
                 endpoint: Some("10.98.50.2:51820".into()),
                 transport: TransportProtocol::WgUdp,
