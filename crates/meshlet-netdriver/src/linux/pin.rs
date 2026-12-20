@@ -43,7 +43,17 @@ pub(crate) fn physical_pin_rows(show_output: &str) -> Vec<PinRow> {
         .lines()
         .filter_map(|line| {
             let mut tokens = line.split_whitespace();
-            let destination = tokens.next()?.parse::<Ipv4Cidr>().ok()?;
+            // iproute2 prints `addr/prefix` only when `rtm_dst_len != host_len`
+            // — an IPv4 host route (prefix 32) comes back as the **bare
+            // address**, so a bare token is the same /32 pin (the same
+            // fallback `parse_route_line_destination` applies to route lines).
+            let destination = {
+                let token = tokens.next()?;
+                match token.parse::<Ipv4Cidr>() {
+                    Ok(cidr) => cidr,
+                    Err(_) => Ipv4Cidr::new(token.parse::<Ipv4Addr>().ok()?, 32).ok()?,
+                }
+            };
             let mut interface = String::new();
             let mut gateway = None;
             while let Some(token) = tokens.next() {
@@ -293,8 +303,12 @@ mod tests {
 
     #[test]
     fn pin_rows_parse_gateway_and_on_link_forms() {
-        let show = "8.8.8.8/32 via 192.168.1.1 dev eth0 proto 32 metric 42 \
-                    1.1.1.1/32 dev eth0 proto 32 metric 42 \
+        // Real newlines, not `\` continuations: a `\`-continued literal is one
+        // single line (the continuation eats the newline and the next line's
+        // indentation), which would collapse this three-row fixture into one
+        // parsed row and read the later `dev` tokens into the first row.
+        let show = "8.8.8.8/32 via 192.168.1.1 dev eth0 proto 32 metric 42\n\
+                    1.1.1.1/32 dev eth0 proto 32 metric 42\n\
                     9.9.9.9/32 dev wg0 proto 198 metric 0\n";
         // The filter runs in the kernel (`show proto 32`); here we feed the
         // already-filtered text, but a stray 198 row must still parse (the

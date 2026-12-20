@@ -32,13 +32,20 @@
 
 use std::net::Ipv4Addr;
 
+// The five wire constants below are consumed only by the `#[cfg(windows)]`
+// exec submodule (`INetFwRule` writes and `CoInitializeEx`'s return code) —
+// on a non-Windows target nothing reads them, so they carry the same gate as
+// their consumer instead of dying as dead code under clippy `-D warnings`.
 /// `NET_FW_RULE_DIR_IN`: direction values are i32 on both sides of the ABI
 /// ([crate::windows_firewall::FirewallDirection] renders the netsh argv on
 /// the plan layer).
+#[cfg(windows)]
 const DIR_IN: i32 = 1;
 /// `NET_FW_RULE_DIR_OUT`.
+#[cfg(windows)]
 const DIR_OUT: i32 = 2;
 /// `NET_FW_ACTION_ALLOW`.
+#[cfg(windows)]
 const ACTION_ALLOW: i32 = 1;
 /// `NET_FW_IP_PROTOCOL_ICMPv4`.
 pub const PROTOCOL_ICMPV4: i32 = 1;
@@ -85,11 +92,13 @@ pub const E_ELEVATION_REQUIRED: i32 = 0x8007000E_u32 as i32;
 /// removes one rule per call, while the netsh-era exec stacked duplicates
 /// under one name (audit finding #3), so a legacy name can hold several —
 /// the loop drains them, the bound keeps a locked rule from spinning.
+#[cfg(windows)]
 const MAX_SAME_NAME_REMOVES: usize = 64;
 /// `CoInitializeEx` succeeded and this call owns the uninitialization
 /// (S_OK); `S_FALSE` (already initialized) and `RPC_E_CHANGED_MODE` (an
 /// incompatible mode) both leave the caller's thread initialized without
 /// this call needing to uninitialize it.
+#[cfg(windows)]
 const S_OK: i32 = 0;
 
 /// The state of one managed firewall rule as the firewall reports it
@@ -581,6 +590,15 @@ mod exec {
     /// The store's address list: `Any` (no restriction) = empty, otherwise
     /// the parsed IPv4 addresses (the probes only ever compare against a
     /// concrete device address).
+    ///
+    /// `INetFwRule::LocalAddresses` returns comma-separated tokens that may
+    /// carry a **subnet mask or network-prefix suffix** (`127.0.0.1/255.255.255.255`
+    /// when the store defaults the mask per the property's contract, or
+    /// `10.0.0.0/8` from a prefix-notation write), plus range/spacer tokens
+    /// (`LocalSubnet`, `*`) that cannot match a concrete probe address.
+    /// Only the address half of a `/`-token is compared, so a mask suffix
+    /// never silently drops the rule out of `firewall_rule_satisfied` (the
+    /// netsh-era `local_ip_value_matches` handled the same suffix).
     fn parse_addresses(text: &str) -> Vec<Ipv4Addr> {
         let trimmed = text.trim();
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("any") {
@@ -588,7 +606,14 @@ mod exec {
         }
         trimmed
             .split(',')
-            .filter_map(|token| token.trim().parse::<Ipv4Addr>().ok())
+            .filter_map(|token| {
+                let token = token.trim();
+                let address = match token.split_once('/') {
+                    Some((address, _mask)) => address,
+                    None => token,
+                };
+                address.parse::<Ipv4Addr>().ok()
+            })
             .collect()
     }
 
@@ -612,7 +637,11 @@ mod exec {
         }
 
         /// Address lists: `Any` = unrestricted, otherwise exact parses (the
-        /// probe compares whole addresses).
+        /// probe compares whole addresses). A `/`-carrying token keeps its
+        /// address half — the store hands back the subnet-mask form
+        /// (`127.0.0.1/255.255.255.255`, prefix notation `10.0.0.0/8`) and
+        /// range/spacer tokens (`LocalSubnet`, `*`) that cannot match a
+        /// concrete probe address drop out.
         #[test]
         fn parse_addresses_handles_any_list_and_noise() {
             assert!(parse_addresses("Any").is_empty());
@@ -625,6 +654,19 @@ mod exec {
                 ]
             );
             assert!(parse_addresses("garbage").is_empty());
+            // The store's default-mask read-back: only the address half counts.
+            assert_eq!(
+                parse_addresses("127.0.0.1/255.255.255.255"),
+                vec!["127.0.0.1".parse::<Ipv4Addr>().unwrap()]
+            );
+            assert_eq!(
+                parse_addresses("10.0.0.0/8, 192.168.1.5/32"),
+                vec![
+                    "10.0.0.0".parse::<Ipv4Addr>().unwrap(),
+                    "192.168.1.5".parse().unwrap()
+                ]
+            );
+            assert!(parse_addresses("LocalSubnet, *").is_empty());
         }
 
         /// The ICMP spec mirrors the netsh plan exactly (protocol 1, any

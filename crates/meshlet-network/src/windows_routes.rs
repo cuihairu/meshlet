@@ -429,8 +429,11 @@ pub mod exec {
     /// `RouteConfig.interface` carries — a WireGuard tunnel name may contain
     /// spaces) equals `alias`, compared case-insensitively (the old netsh
     /// lookup was case-insensitive too). A missing interface fails closed as
-    /// [`NetworkError::ApplyRejected`] naming the interface — the same
-    /// verdict netsh gave for a nonexistent `interface=`.
+    /// [`NetworkError::ApplyRejected`] naming the interface **and** the
+    /// no-match code channel (`ERROR_NOT_FOUND` through
+    /// [classify_route_failure]) — the same verdict netsh gave for a
+    /// nonexistent `interface=`, now with the locale-independent code the
+    /// acceptance evidence pins.
     pub fn luid_of_alias(alias: &str) -> Result<u64, NetworkError> {
         let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
         let code = unsafe { GetIfTable2(&mut table) };
@@ -451,10 +454,19 @@ pub mod exec {
                 .then(|| unsafe { (*row).InterfaceLuid.Value })
         });
         unsafe { FreeMibTable(table.cast::<c_void>()) };
+        // A missing alias is `ERROR_NOT_FOUND` (1168) — the same no-match code
+        // `DeleteIpForwardEntry2` reports for an absent route — so the verdict
+        // goes through the shared classifier: the message keeps the human
+        // sentence *and* carries the locale-independent code channel
+        // (`Win32 error 1168` + the `FormatMessage` text) the acceptance
+        // evidence pins, instead of a bare sentence with no code.
         found.ok_or_else(|| {
-            NetworkError::ApplyRejected(format!(
-                "route target names interface `{alias}`, which does not exist on this machine"
-            ))
+            classify_route_failure(
+                ERROR_NOT_FOUND,
+                &crate::windows_routes::win32_error_text(ERROR_NOT_FOUND),
+                "route lookup",
+                alias,
+            )
         })
     }
 

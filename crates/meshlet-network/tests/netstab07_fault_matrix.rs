@@ -447,6 +447,21 @@ fn host_dns_servers() -> Vec<Ipv4Addr> {
         .unwrap_or_default()
 }
 
+/// Whether a raw `ip -4 route show proto 32` row pins exactly `addr` as a
+/// /32. iproute2 prints `addr/prefix` only when `rtm_dst_len != host_len` —
+/// an IPv4 host route (prefix 32) comes back as the **bare address**, so
+/// both spellings count as a /32 pin; any other prefix (`203.0.113.7/24`)
+/// or a different address does not match.
+fn row_pins_host(row: &str, addr: Ipv4Addr) -> bool {
+    match row.split_whitespace().next() {
+        Some(destination) => destination.strip_suffix("/32").map_or_else(
+            || destination.parse::<Ipv4Addr>() == Ok(addr),
+            |host| host.parse::<Ipv4Addr>() == Ok(addr),
+        ),
+        None => false,
+    }
+}
+
 /// The owned pin rows (`ip -4 route show proto 32`) inside the netns, one
 /// trimmed line each — the same reading `physical_pin_rows_sync` does.
 fn pin_rows(ns: &str) -> Vec<String> {
@@ -633,7 +648,7 @@ fn netstab07_bad_plans_never_write_the_kernel_and_mtu_is_rederived() {
     assert!(
         pins_before
             .iter()
-            .any(|row| row.starts_with("203.0.113.7/32")),
+            .any(|row| row_pins_host(row, "203.0.113.7".parse().unwrap())),
         "the hub endpoint must be pinned as a /32, got {pins_before:?}"
     );
     assert!(
@@ -649,10 +664,7 @@ fn netstab07_bad_plans_never_write_the_kernel_and_mtu_is_rederived() {
                 // covered ones (127.0.0.53, LAN gateways) must not be.
                 let covered = dns.octets()[0] == 127
                     || u32::from(*dns) & 0xFFFF_FF00 == u32::from(NS_ADDR) & 0xFFFF_FF00;
-                covered
-                    || pin_rows(ns)
-                        .iter()
-                        .any(|row| row.starts_with(&format!("{dns}/32")))
+                covered || pin_rows(ns).iter().any(|row| row_pins_host(row, *dns))
             }),
         "uncovered resolvers must be pinned, covered ones must not: {:?}",
         pin_rows(ns)

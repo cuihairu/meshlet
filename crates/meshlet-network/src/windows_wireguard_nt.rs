@@ -89,6 +89,12 @@
 //!   `SetIpInterfaceEntry` yourself, which is work for a later batch and
 //!   out of scope here.
 
+// Every bare `NetworkError` name in this file lives behind `#[cfg(windows)]`
+// (the `resolve_nt_os_alias` reader and the exec module — the latter imports
+// it again itself); the cross-platform paths spell `crate::NetworkError`, so
+// this import must carry the same gate or clippy `-D warnings` calls it
+// unused on the Linux target.
+#[cfg(windows)]
 use crate::NetworkError;
 use crate::TunnelConfig;
 use base64::engine::general_purpose::STANDARD as BASE64;
