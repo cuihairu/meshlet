@@ -1054,7 +1054,7 @@ default dev up3 scope link metric 300\n\
         };
         // Clash Meta Tunnel sits at a lower metric than both physical NICs.
         let outlets = vec![
-            outlet("Meta", 10),
+            outlet("Meta Tunnel", 10),
             outlet("mihomo", 50),
             outlet("eth0", 100),
             outlet("wlan0", 200),
@@ -1076,7 +1076,8 @@ default dev up3 scope link metric 300\n\
             "proxy TUNs must never be deleted/re-added or parked at 1000+: {deltas:?}"
         );
         assert!(
-            plan_active_backup_with_policy(&outlets, &["Meta".to_string()], &yield_policy).is_err(),
+            plan_active_backup_with_policy(&outlets, &["Meta Tunnel".to_string()], &yield_policy)
+                .is_err(),
             "ordering a proxy TUN as a meshlet uplink is refused"
         );
 
@@ -1102,6 +1103,6 @@ default dev up3 scope link metric 300\n\
             plan_active_backup_with_policy(&outlets, &["eth0".to_string()], &off_policy).unwrap();
         assert!(legacy
             .iter()
-            .any(|(r, m)| r.interface == "Meta" && *m == 1000));
+            .any(|(r, m)| r.interface == "Meta Tunnel" && *m == 1000));
     }
 }

@@ -273,12 +273,19 @@ impl super::Agent {
             }
             tracing::warn!(%error, "full-tunnel physical pin sweep failed");
         }
-        let mut decision = needs_apply(&state, &snapshot, plan, &direct_keys);
+        // Compare against `local_plan`, not the raw server plan: the ledger
+        // recorded `local_plan` (relay-arranged peer order/allowed-ips, hub
+        // endpoint, listen port), so hashing the raw plan would flag every
+        // relay-arranged round as `DesiredConfigChanged` and bury the real
+        // cause of a failover replay.
+        let mut decision = needs_apply(&state, &snapshot, &local_plan, &direct_keys);
         // Active-relay switch: like the hub endpoint rotation, promoting a
         // backup moves the shared prefixes to peers[0]; force one replay so
         // the new anchor lands in the kernel immediately (judged before the
         // generic readback check so the decision log names the real cause).
-        if !decision.needs_apply && relay_switched {
+        // Unconditional: the switch itself is the replay's true cause even
+        // when the ledger's desired hash already changed this round.
+        if relay_switched {
             decision = Decision {
                 needs_apply: true,
                 reason: crate::reconcile::Reason::RelayFailedOver,

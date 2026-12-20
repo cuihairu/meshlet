@@ -161,7 +161,10 @@ pub(crate) fn plan_active_backup_with_policy(
     Ok(outlets
         .iter()
         .filter_map(|route| {
-            let want = target[&route.interface];
+            // Protected proxy-TUN routes were skipped above (they never enter
+            // `target`), so `get` yields None for them: zero delta, the kernel
+            // metric stays untouched — exactly the "never parked" contract.
+            let want = *target.get(&route.interface)?;
             (route.metric != want).then(|| (route.clone(), want))
         })
         .collect())
