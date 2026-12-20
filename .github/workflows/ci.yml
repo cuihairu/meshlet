@@ -71,6 +71,7 @@ jobs:
             librsvg2-dev \
             libssl-dev \
             libxdo-dev \
+            wireguard-tools \
             pkg-config \
             build-essential
 
