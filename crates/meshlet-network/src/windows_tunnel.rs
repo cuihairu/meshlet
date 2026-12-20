@@ -978,8 +978,7 @@ mod tests {
     #[test]
     fn enabling_a_privilege_off_windows_is_refused() {
         let error = crate::windows_privilege::enable(std::ffi::OsStr::new("SeRestorePrivilege"))
-            .err()
-            .expect("privileges are Windows-only");
+            .expect_err("privileges are Windows-only");
         assert!(error.contains("Windows concept"), "{error}");
     }
 

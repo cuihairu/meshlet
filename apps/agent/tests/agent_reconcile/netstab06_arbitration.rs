@@ -40,6 +40,7 @@ use meshlet_agent::direct::{DirectManager, DirectUpdate, PathHealthContext};
 
 use crate::common::{
     netns_exec, preflight_cleanup, prerequisites, require_ok, sudo, tag, wg_genkey, wg_pubkey,
+    wg_set_private_key,
 };
 
 /// Underlay addressing: the host-side veth leg faces the namespace.
@@ -85,38 +86,6 @@ fn ping(to: Ipv4Addr, count: u8) -> bool {
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
-}
-
-/// `wg set <iface> private-key <(cat)` with the key piped on stdin.
-///
-/// On this machine wg's fopen of a key *path* is denied even under sudo —
-/// the trap the Linux backend documents in netdriver operations.rs; only the
-/// bash process-substitution /dev/fd pipe is readable. The key never enters
-/// argv nor lands on disk.
-fn wg_set_private_key(ns: Option<&str>, ifname: &str, key: &str) {
-    use std::io::Write;
-    use std::process::Stdio;
-    let script = format!("wg set {ifname} private-key <(cat)");
-    let mut cmd = Command::new("sudo");
-    cmd.arg("-n");
-    if let Some(ns) = ns {
-        cmd.args(["ip", "netns", "exec", ns]);
-    }
-    cmd.args(["bash", "-c", &script]);
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn wg key bash");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(format!("{key}\n").as_bytes())
-        .expect("pipe the private key");
-    let out = child.wait_with_output().expect("wg key wait");
-    require_ok(&out, "wg set private-key");
 }
 
 impl Harness {
@@ -225,7 +194,7 @@ fn setup() -> Option<Harness> {
         &sudo(&["ip", "link", "add", &wg_host, "type", "wireguard"]),
         "host wg add",
     );
-    wg_set_private_key(None, &wg_host, &host_private);
+    wg_set_private_key("", &wg_host, &host_private);
     require_ok(
         &sudo(&["wg", "set", &wg_host, "listen-port", &HOST_PORT.to_string()]),
         "host wg listen-port",
@@ -260,7 +229,7 @@ fn setup() -> Option<Harness> {
         &netns_exec(&ns, &["ip", "link", "add", &wg_ns, "type", "wireguard"]),
         "ns wg add",
     );
-    wg_set_private_key(Some(&ns), &wg_ns, &ns_private);
+    wg_set_private_key(&ns, &wg_ns, &ns_private);
     require_ok(
         &netns_exec(
             &ns,

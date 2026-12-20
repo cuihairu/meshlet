@@ -27,7 +27,7 @@ use meshlet_domain::networking::relay_set::RelayDescriptor;
 use meshlet_network::linux::LinuxNetworkBackend;
 use meshlet_network::{DevicePlan, PeerConfig, TunnelConfig};
 
-use crate::common::{netns_exec, require_ok, temp_state_dir, Node, Topology};
+use crate::common::{netns_exec, require_ok, temp_state_dir, wg_set_private_key, Node, Topology};
 
 fn http_response(status: u16, reason: &str, body: &str) -> String {
     format!(
@@ -100,8 +100,16 @@ fn start_relay(relay: &Node, client_pub: &str) {
         &netns_exec(ns, &["ip", "link", "add", "wg0", "type", "wireguard"]),
         "relay wg0 add",
     );
-    let key_file = format!("/tmp/{ns}-relay.key");
-    std::fs::write(&key_file, &relay.private_key).unwrap();
+    // The key rides stdin (`<(cat)`), never a path: wg's fopen of a key file
+    // is denied even under sudo (the netdriver operations.rs trap), and the
+    // key must not land on disk in a world-readable /tmp either.
+    wg_set_private_key(ns, "wg0", &relay.private_key);
+    // private-key and peers are two separate `wg set` calls — a merged call
+    // silently drops the peer (measured; see tests/wg_forwarding.rs).
+    require_ok(
+        &netns_exec(ns, &["wg", "set", "wg0", "listen-port", "51820"]),
+        "relay wg0 listen-port",
+    );
     require_ok(
         &netns_exec(
             ns,
@@ -109,19 +117,14 @@ fn start_relay(relay: &Node, client_pub: &str) {
                 "wg",
                 "set",
                 "wg0",
-                "private-key",
-                &key_file,
-                "listen-port",
-                "51820",
                 "peer",
                 client_pub,
                 "allowed-ips",
                 "10.240.0.2/32",
             ],
         ),
-        "relay wg0 configure",
+        "relay wg0 peer",
     );
-    let _ = std::fs::remove_file(&key_file);
     require_ok(
         &netns_exec(
             ns,

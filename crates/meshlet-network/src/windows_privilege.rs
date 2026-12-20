@@ -12,6 +12,11 @@
 use std::ffi::OsStr;
 
 /// A privilege that is currently enabled; disabling happens on drop.
+///
+/// `Debug` is needed so callers can `expect_err` on the off-Windows refusal
+/// (`windows_tunnel`'s unit test) without tripping the `err_expect` clippy
+/// lint; the type carries only the NUL-terminated privilege name.
+#[derive(Debug)]
 pub struct EnabledPrivilege {
     name: Vec<u16>,
 }

@@ -158,6 +158,43 @@ pub(crate) fn wg_pubkey(private: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// `wg set <iface> private-key <(cat)` with the key piped on stdin.
+///
+/// On this machine wg's fopen of a key *path* is denied even under sudo —
+/// the trap the Linux backend documents in netdriver operations.rs; only the
+/// bash process-substitution /dev/fd pipe is readable. The key never enters
+/// argv nor lands on disk. The key goes in alone: private-key and peers must
+/// be two separate `wg set` calls, a merged call silently drops the peer
+/// (measured on a real machine; see crates/meshlet-network/tests/wg_forwarding.rs).
+///
+/// `ns` empty = run on the host namespace (no `ip netns exec`); a real ns name
+/// is passed through verbatim.
+pub(crate) fn wg_set_private_key(ns: &str, ifname: &str, key: &str) {
+    use std::io::Write;
+    use std::process::Stdio;
+    let script = format!("wg set {ifname} private-key <(cat)");
+    let mut cmd = Command::new("sudo");
+    cmd.arg("-n");
+    if !ns.is_empty() {
+        cmd.args(["ip", "netns", "exec", ns]);
+    }
+    cmd.args(["bash", "-c", &script]);
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn wg key bash");
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(format!("{key}\n").as_bytes())
+        .expect("pipe the private key");
+    let out = child.wait_with_output().expect("wg key wait");
+    require_ok(&out, "wg set private-key");
+}
+
 // ---------------------------------------------------------------- topology
 
 pub(crate) struct Node {

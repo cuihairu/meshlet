@@ -495,8 +495,7 @@ mod tests {
             std::path::Path::new(r"C:\ProgramData\meshlet"),
             &AclPolicy::conf_dir(),
         )
-        .err()
-        .expect("ACL application is Windows-only");
+        .expect_err("ACL application is Windows-only");
         assert!(error.context.contains("Windows concept"), "{error}");
     }
 }

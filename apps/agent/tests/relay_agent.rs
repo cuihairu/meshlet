@@ -98,6 +98,33 @@ mod netns_e2e {
         );
     }
 
+    /// `wg set <iface> private-key <(cat)` with the key piped on stdin: on
+    /// this machine wg's fopen of a key *path* is denied even under sudo (the
+    /// trap the Linux backend documents in netdriver operations.rs), so only
+    /// the bash process-substitution pipe is readable. The key goes in alone —
+    /// private-key and peers must be two separate `wg set` calls, a merged
+    /// call silently drops the peer (tests/wg_forwarding.rs).
+    fn wg_set_private_key(ns: &str, ifname: &str, key: &str) {
+        let mut cmd = Command::new("sudo");
+        cmd.arg("-n");
+        cmd.args(["ip", "netns", "exec", ns]);
+        cmd.args(["bash", "-c", &format!("wg set {ifname} private-key <(cat)")]);
+        let mut child = cmd
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn wg key bash");
+        child
+            .stdin
+            .take()
+            .expect("piped stdin")
+            .write_all(format!("{key}\n").as_bytes())
+            .expect("pipe the private key");
+        let out = child.wait_with_output().expect("wg key wait");
+        require_ok(&out, "wg set private-key");
+    }
+
     fn genkey() -> (String, String) {
         let priv_out = Command::new("wg").arg("genkey").output().unwrap();
         let private = String::from_utf8_lossy(&priv_out.stdout).trim().to_string();
@@ -258,8 +285,10 @@ mod netns_e2e {
         let (_backbone_priv, backbone_pub) = genkey();
 
         // Client wg0 dials the relay (10.98.50.1:51820) with keepalive 25s.
-        let client_key_file = dir.join("client.key");
-        std::fs::write(&client_key_file, &client_priv).unwrap();
+        // The key rides stdin (`<(cat)`), never a path — wg's fopen of a key
+        // file is denied even under sudo (netdriver operations.rs), and
+        // private-key / peers are two separate `wg set` calls (a merged call
+        // silently drops the peer; tests/wg_forwarding.rs).
         require_ok(
             &netns(
                 &client_ns,
@@ -267,6 +296,7 @@ mod netns_e2e {
             ),
             "client wg0 add",
         );
+        wg_set_private_key(&client_ns, "wg0", &client_priv);
         require_ok(
             &netns(
                 &client_ns,
@@ -274,8 +304,6 @@ mod netns_e2e {
                     "wg",
                     "set",
                     "wg0",
-                    "private-key",
-                    client_key_file.to_str().unwrap(),
                     "listen-port",
                     "51820",
                     "peer",
