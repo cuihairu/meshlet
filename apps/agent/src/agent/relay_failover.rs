@@ -149,18 +149,44 @@ pub(crate) fn select_active_relay(
         RelayDecision::Keep { reason } => {
             let active_pk = match active.filter(|pk| set.by_public_key(pk).is_some()) {
                 Some(pk) => pk.to_string(),
-                // Unanchored and nothing verified yet: dial the server's
-                // primary (sticky home) first, but do NOT persist an
-                // unverified anchor — the next round re-reads evidence.
+                // Bootstrap (no anchor yet): dial the server's primary
+                // (sticky home) first, but do NOT persist an unverified
+                // anchor — the next round re-reads evidence.
+                //
+                // An anchor the plan revision dropped is a different story:
+                // the selection target moves off it onto the plan's primary,
+                // which is exactly the re-anchor `Reason::RelayFailedOver`
+                // names ("removed from the plan's relay set"). It must count
+                // as a switch AND persist the new anchor — otherwise every
+                // later round re-reports the same re-anchor and forces a
+                // needless replay forever.
                 None => {
+                    let primary = set.primary().public_key.clone();
+                    let dropped = active.is_some();
+                    let reason = if dropped {
+                        format!(
+                            "active relay {} removed from the plan's relay set; re-anchoring onto the plan's primary",
+                            active.unwrap_or("?")
+                        )
+                    } else {
+                        reason
+                    };
+                    let write = dropped.then(|| RelaySetLedger {
+                        active_public_key: primary.clone(),
+                        // Plan-revision re-anchoring is not failure-driven:
+                        // no cooldown is carried over (same footing as
+                        // bootstrap, per `switched_at_ms`'s doc).
+                        switched_at_ms: 0,
+                        relays: relays.to_vec(),
+                    });
                     return Some((
                         RelaySelection {
-                            active_public_key: set.primary().public_key.clone(),
-                            switched: false,
+                            active_public_key: primary,
+                            switched: dropped,
                             failover: false,
                             reason,
                         },
-                        None,
+                        write,
                     ));
                 }
             };
@@ -299,6 +325,40 @@ mod tests {
         assert_eq!(kept.active_public_key, key(2));
         assert!(!kept.switched);
         assert!(write.is_none());
+    }
+
+    /// A plan revision that removes the anchored relay re-anchors onto the
+    /// plan's primary as a **switch** (NET-STAB-02 d4) and persists the new
+    /// anchor with no cooldown; the next round must hold, not re-report.
+    #[test]
+    fn plan_revision_dropping_the_anchor_reanchors_once_without_cooldown() {
+        // The delivered plan now carries only the primary (key(1)); the
+        // persisted anchor is the dropped relay (key(2)).
+        let mut plan = relays();
+        plan.truncate(1);
+        let on_dropped = RelaySetLedger {
+            active_public_key: key(2),
+            switched_at_ms: 0,
+            relays: relays(),
+        };
+        // Nothing verified yet (plan just changed): re-anchor onto primary.
+        let (sel, write) =
+            select_active_relay(&plan, Some(&on_dropped), Ok(&BTreeMap::new()), 50_000).unwrap();
+        assert_eq!(sel.active_public_key, key(1));
+        assert!(sel.switched, "re-anchor must count as a switch");
+        assert!(!sel.failover, "revision re-anchor is not a failover");
+        assert!(sel.reason.contains("removed from the plan's relay set"));
+        let ledger = write.expect("new anchor persisted");
+        assert_eq!(ledger.active_public_key, key(1));
+        assert_eq!(ledger.switched_at_ms, 0, "no cooldown carried over");
+
+        // Next round: the persisted anchor is inside the set → hold, no
+        // second report, no ledger rewrite.
+        let (held, write) =
+            select_active_relay(&plan, Some(&ledger), Ok(&BTreeMap::new()), 50_100).unwrap();
+        assert_eq!(held.active_public_key, key(1));
+        assert!(!held.switched);
+        assert!(write.is_none(), "steady hold never rewrites the ledger");
     }
 
     #[test]
