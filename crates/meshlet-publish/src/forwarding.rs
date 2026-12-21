@@ -1,7 +1,7 @@
 use crate::{AuthorizationDecision, AuthorizationPolicy, AuthorizedClient, PublishError};
 use std::net::SocketAddr;
 use tokio::io::AsyncWriteExt;
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
 
 const UDP_BUFFER_SIZE: usize = 64 * 1024;
 
@@ -54,8 +54,23 @@ fn invalid(message: impl Into<String>) -> PublishError {
     ))
 }
 
+/// Bind a TCP forwarding listener.
+///
+/// `SO_REUSEADDR` is set deliberately: on Windows a freshly closed loopback
+/// port is not reusable until its TIME-WAIT entry drains, so a config change
+/// that rebinds the same address (as does `Publisher::reconcile` when a
+/// forward is replaced, and as do the unit tests) fails with
+/// `os error 10048` otherwise. On Linux the same flag only relaxes reuse of a
+/// socket in TIME-WAIT and changes nothing for a distinct listener.
 pub async fn bind_tcp(address: SocketAddr) -> Result<(TcpListener, SocketAddr), PublishError> {
-    let listener = TcpListener::bind(address).await?;
+    let socket = if address.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    socket.set_reuseaddr(true)?;
+    socket.bind(address)?;
+    let listener = socket.listen(1024)?;
     let local = listener.local_addr()?;
     Ok((listener, local))
 }
