@@ -119,11 +119,19 @@ pub(crate) fn preflight_cleanup() {
 /// Whether the process named by the object's pid suffix is still alive (alive = another test is using it, do not delete).
 pub(crate) fn owner_alive(name: &str) -> bool {
     let tail = &name[PREFIX.len()..];
-    let pid: String = tail.chars().take_while(char::is_ascii_digit).collect();
-    if pid.is_empty() {
+    let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+    if digits.is_empty() {
         return false;
     }
-    Path::new("/proc").join(pid).exists()
+    // The per-test suffix can itself start with digits (suffixes like "2r", "8a", "3t"),
+    // so the leading digit run is pid digits PLUS up to two suffix digits. Try the
+    // longest split first, then back off one digit at a time: /proc/221482 is absent
+    // while /proc/22148 is the live test process.
+    let max_extra = 2.min(digits.len().saturating_sub(1));
+    (0..=max_extra).any(|extra| {
+        let cut = digits.len() - extra;
+        Path::new("/proc").join(&digits[..cut]).exists()
+    })
 }
 
 // ---------------------------------------------------------------- keys
