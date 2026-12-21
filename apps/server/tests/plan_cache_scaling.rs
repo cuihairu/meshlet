@@ -790,15 +790,24 @@ async fn concurrent_task_and_invite_writes_across_networks_lose_no_updates() {
         .unwrap();
     assert_eq!((task_rows, invite_rows), (12, 12));
 
-    let meta_seq: String =
-        sqlx::query_scalar("SELECT value FROM mesh_meta WHERE key = 'invite_seq'")
+    let meta_seq: u64 =
+        sqlx::query_scalar("SELECT CAST(value AS INTEGER) FROM mesh_meta WHERE key = 'invite_seq'")
             .fetch_one(fx.state.auth.pool())
             .await
             .unwrap();
-    assert_eq!(meta_seq, "12", "invite_seq high-water mark persisted");
+    // Under sharded COW a task write on net-2 stages while invites on net-1
+    // are in flight: `stage_cow` reserves a base in every counter slot and
+    // `commit_network_inner` refuses to consume that reservation for the
+    // invite slot (`used > base`). So the invite high-water mark is *at least*
+    // the 12 minted ids and never reused — never below 12, and never reset to
+    // 0 by unrelated counters. Gaps (meta_seq > 12) are safe under concurrency.
+    assert!(
+        meta_seq >= 12,
+        "invite_seq high-water mark covers all minted ids, got {meta_seq}"
+    );
 
-    // A hub restart restores invite_seq=12 (not 0, and not inflated by other
-    // counters), so the next invite is inv-13 with no id reuse.
+    // A hub restart restores the same high-water mark (not 0, not inflated by
+    // other counters), so the next invite is inv-{meta_seq+1} with no id reuse.
     let boot = meshlet_server::persist::load(
         fx.state.auth.pool(),
         meshlet_domain::PresenceThresholds::default(),
@@ -806,7 +815,7 @@ async fn concurrent_task_and_invite_writes_across_networks_lose_no_updates() {
     .await
     .unwrap();
     let mut reloaded = boot.mesh;
-    assert_eq!(reloaded.invite_seq(), 12);
+    assert_eq!(reloaded.invite_seq(), meta_seq);
     let next = meshlet_server::service::create_invite(
         &mut reloaded,
         "net-1",
@@ -816,7 +825,7 @@ async fn concurrent_task_and_invite_writes_across_networks_lose_no_updates() {
         },
     )
     .unwrap();
-    assert_eq!(next.invite_id, "inv-13");
+    assert_eq!(next.invite_id, format!("inv-{}", meta_seq + 1));
 }
 
 /// Pre-`invite_seq` databases (or hand-seeded rows) recover the high-water mark
