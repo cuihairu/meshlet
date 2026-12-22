@@ -52,7 +52,8 @@ jobs:
             libxdo-dev \
             wireguard-tools \
             pkg-config \
-            build-essential
+            build-essential \
+            wireguard-tools
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
