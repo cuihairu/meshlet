@@ -85,6 +85,13 @@ pub fn download_binary(
 /// Chunked download with cooperative cancellation: checks `cancel` before the
 /// request and before every 64 KiB read so an SCM STOP aborts a large payload
 /// transfer immediately instead of waiting out the 300s download timeout.
+///
+/// Unlike the control-plane fetches (hub index/manifest: direct, never
+/// proxied), the payload URL points at an external release host, where an
+/// operator-configured env proxy (`HTTPS_PROXY`/`https_proxy`) is often the
+/// only working path (direct GitHub egress is blocked or throttled on many
+/// networks). So the download honours the env proxy the way `curl` does by
+/// default; with no proxy configured the behaviour is identical to before.
 pub fn download_binary_cancellable(
     url: &str,
     expected_sha256: &str,
@@ -102,7 +109,7 @@ pub fn download_binary_cancellable(
     check_cancel(cancel)?;
     let expected = normalize_sha256(expected_sha256)?;
     let agent = ureq::AgentBuilder::new()
-        .try_proxy_from_env(false)
+        .try_proxy_from_env(true)
         .timeout_connect(Duration::from_secs(10))
         .timeout(Duration::from_secs(300))
         .build();

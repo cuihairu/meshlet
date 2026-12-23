@@ -42,10 +42,17 @@ impl super::Agent {
         if !self.upgrade.enabled || self.update_exit.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
+        // Due on startup (never checked) or when the interval has elapsed since
+        // the last attempt — the same rule `UpdateCheckState::is_due` documents
+        // ("Startup performs the first check"). `unwrap_or_default()` here once
+        // made `None` (never checked) *not* due, so a freshly started agent
+        // never performed its first check and `last_update_check` was only ever
+        // set after a check that could not happen: auto-update stayed silent
+        // forever until an unrelated code path happened to set it.
         let due = self
             .last_update_check
             .map(|last| last.elapsed() >= Duration::from_secs(self.upgrade.check_interval_secs))
-            .unwrap_or_default();
+            .unwrap_or(true);
         if !due {
             return;
         }

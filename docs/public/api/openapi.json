@@ -619,8 +619,22 @@
       "ChannelRelease": {
         "description": "One entry of the remote release index, tagged with its channel.",
         "properties": {
+          "arch": {
+            "description": "CPU architecture of the payload (`\"x86_64\"` / `\"aarch64\"`). Same\n`None` semantics as [`Self::platform`].",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "channel": {
             "$ref": "#/components/schemas/ReleaseChannel"
+          },
+          "platform": {
+            "description": "Target OS of the payload (`\"windows\"` / `\"linux\"`). `None` = an entry\nthat predates the field; callers treat it as \"no platform preference\",\nexactly like the pre-platform index.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "sha256": {
             "type": "string"

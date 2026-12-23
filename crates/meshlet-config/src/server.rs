@@ -27,6 +27,13 @@ struct RawServerConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct RawReleaseEntry {
     channel: String,
+    /// Optional target OS (`"windows"` / `"linux"`); absent = no platform
+    /// preference (compatible with pre-platform indexes).
+    #[serde(default)]
+    platform: Option<String>,
+    /// Optional CPU architecture (`"x86_64"` / `"aarch64"`); absent = none.
+    #[serde(default)]
+    arch: Option<String>,
     version: String,
     url: String,
     sha256: String,
@@ -156,6 +163,10 @@ pub struct ServerConfig {
 pub struct ReleaseEntry {
     /// Release channel (`stable` / `dev`).
     pub channel: String,
+    /// Target OS of the payload (`windows` / `linux`); `None` = any platform.
+    pub platform: Option<String>,
+    /// CPU architecture of the payload (`x86_64` / `aarch64`); `None` = any.
+    pub arch: Option<String>,
     /// Artifact version (must parse as semver).
     pub version: String,
     /// Artifact download URL (non-empty).
@@ -353,15 +364,39 @@ impl ServerConfig {
     }
 }
 
-/// Validate one `[[release_index]]` row: channel must be `stable`/`dev`, version must be
-/// semver, sha256 must be 64 hex chars, url non-empty. Keeping the validated strings means
-/// the handler can serialize straight into the `meshlet_updater::ReleaseIndex` document.
+/// Validate one `[[release_index]]` row: channel must be `stable`/`dev`, platform
+/// (when present) `windows`/`linux`, arch (when present) `x86_64`/`aarch64`,
+/// version must be semver, sha256 must be 64 hex chars, url non-empty. Keeping
+/// the validated strings means the handler can serialize straight into the
+/// `meshlet_updater::ReleaseIndex` document.
 fn validate_release_entry(raw: RawReleaseEntry) -> Result<ReleaseEntry, ConfigError> {
     let channel = raw.channel.trim();
     if meshlet_updater::ReleaseChannel::parse(channel).is_none() {
         return Err(ConfigError::InvalidUpgrade(format!(
             "release_index.channel must be \"stable\" or \"dev\", got {channel:?}"
         )));
+    }
+    let platform = raw
+        .platform
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty());
+    if let Some(platform) = platform.as_deref() {
+        if !matches!(platform, "windows" | "linux") {
+            return Err(ConfigError::InvalidUpgrade(format!(
+                "release_index.platform must be \"windows\" or \"linux\", got {platform:?}"
+            )));
+        }
+    }
+    let arch = raw
+        .arch
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty());
+    if let Some(arch) = arch.as_deref() {
+        if !matches!(arch, "x86_64" | "aarch64") {
+            return Err(ConfigError::InvalidUpgrade(format!(
+                "release_index.arch must be \"x86_64\" or \"aarch64\", got {arch:?}"
+            )));
+        }
     }
     let version = raw.version.trim();
     if version.parse::<semver::Version>().is_err() {
@@ -392,6 +427,8 @@ fn validate_release_entry(raw: RawReleaseEntry) -> Result<ReleaseEntry, ConfigEr
     }
     Ok(ReleaseEntry {
         channel: channel.to_string(),
+        platform,
+        arch,
         version: version.to_string(),
         url: url.to_string(),
         sha256,
@@ -737,6 +774,41 @@ sha256 = "0011223344556677889900aabbccddeeff0011223344556677889900aabbccdd"
             ServerConfig::from_toml(&bad).unwrap_err(),
             ConfigError::InvalidUpgrade(_)
         ));
+    }
+
+    #[test]
+    fn release_index_platform_and_arch_are_optional_and_validated() {
+        // Absent platform/arch = no preference (pre-platform configs keep working).
+        let sha = "ab".repeat(32);
+        let c = ServerConfig::from_toml(&format!(
+            "[[release_index]]\nchannel = \"dev\"\nversion = \"0.3.0\"\nurl = \"https://dl.example.invalid/a\"\nsha256 = \"{sha}\"\n"
+        ))
+        .unwrap();
+        assert_eq!(c.release_index[0].platform, None);
+        assert_eq!(c.release_index[0].arch, None);
+
+        // Present values are lowercased and preserved.
+        let c = ServerConfig::from_toml(&format!(
+            "[[release_index]]\nchannel = \"dev\"\nplatform = \"Windows\"\narch = \"X86_64\"\nversion = \"0.3.0\"\nurl = \"https://dl.example.invalid/a\"\nsha256 = \"{sha}\"\n"
+        ))
+        .unwrap();
+        assert_eq!(c.release_index[0].platform.as_deref(), Some("windows"));
+        assert_eq!(c.release_index[0].arch.as_deref(), Some("x86_64"));
+
+        // Unknown platform/arch values fail closed like the other row fields.
+        let err = ServerConfig::from_toml(&format!(
+            "[[release_index]]\nchannel = \"dev\"\nplatform = \"macos\"\nversion = \"0.3.0\"\nurl = \"https://dl.example.invalid/a\"\nsha256 = \"{sha}\"\n"
+        ))
+        .unwrap_err();
+        assert!(matches!(err, ConfigError::InvalidUpgrade(_)));
+        assert!(err.to_string().contains("platform"));
+
+        let err = ServerConfig::from_toml(&format!(
+            "[[release_index]]\nchannel = \"dev\"\narch = \"riscv\"\nversion = \"0.3.0\"\nurl = \"https://dl.example.invalid/a\"\nsha256 = \"{sha}\"\n"
+        ))
+        .unwrap_err();
+        assert!(matches!(err, ConfigError::InvalidUpgrade(_)));
+        assert!(err.to_string().contains("arch"));
     }
 
     #[test]

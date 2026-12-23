@@ -28,6 +28,8 @@ fn sample_entries() -> Vec<meshlet_config::ReleaseEntry> {
     vec![
         meshlet_config::ReleaseEntry {
             channel: "stable".into(),
+            platform: None,
+            arch: None,
             version: "0.2.0".into(),
             url: "https://dl.example.invalid/meshlet-agent-0.2.0.zip".into(),
             sha256: "ab".repeat(32),
@@ -35,6 +37,8 @@ fn sample_entries() -> Vec<meshlet_config::ReleaseEntry> {
         },
         meshlet_config::ReleaseEntry {
             channel: "dev".into(),
+            platform: Some("windows".into()),
+            arch: Some("x86_64".into()),
             version: "0.3.0-rc.1".into(),
             url: "https://dl.example.invalid/meshlet-agent-0.3.0-rc.1.zip".into(),
             sha256: "cd".repeat(32),
@@ -68,10 +72,14 @@ async fn release_index_endpoint_serves_client_parseable_document() {
         meshlet_updater::ReleaseChannel::Stable
     );
     assert_eq!(index.releases[0].version, "0.2.0");
+    // Platform metadata survives the config -> wire projection.
+    assert_eq!(index.releases[0].platform, None);
     assert_eq!(
         index.releases[1].channel,
         meshlet_updater::ReleaseChannel::Dev
     );
+    assert_eq!(index.releases[1].platform.as_deref(), Some("windows"));
+    assert_eq!(index.releases[1].arch.as_deref(), Some("x86_64"));
 
     // And the served document drives a real same-channel update decision: a
     // stable 0.1.0 agent sees the stable 0.2.0 row (channel isolation: the dev

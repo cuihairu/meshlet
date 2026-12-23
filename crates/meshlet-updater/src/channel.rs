@@ -46,6 +46,15 @@ impl ReleaseChannel {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ChannelRelease {
     pub channel: ReleaseChannel,
+    /// Target OS of the payload (`"windows"` / `"linux"`). `None` = an entry
+    /// that predates the field; callers treat it as "no platform preference",
+    /// exactly like the pre-platform index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    /// CPU architecture of the payload (`"x86_64"` / `"aarch64"`). Same
+    /// `None` semantics as [`Self::platform`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arch: Option<String>,
     /// semver string ("1.2.3", prereleases allowed); unparseable entries are
     /// skipped by the decision rather than aborting the whole check.
     pub version: String,
@@ -57,6 +66,38 @@ pub struct ChannelRelease {
     /// [`crate::sign::enforce_release_signature`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
+}
+
+/// The platform / architecture identifiers an index row may carry; matched
+/// case-insensitively against [`target_platform`] / [`target_arch`].
+/// `None` on either side never filters (an entry without platform metadata
+/// stays compatible with pre-platform indexes).
+fn matches_target(entry: &Option<String>, target: &str) -> bool {
+    match entry.as_deref() {
+        Some(value) => value.trim().eq_ignore_ascii_case(target),
+        None => true,
+    }
+}
+
+/// The platform key this build runs on, matching the index `platform` field.
+pub fn target_platform() -> &'static str {
+    if cfg!(windows) {
+        "windows"
+    } else {
+        "linux"
+    }
+}
+
+/// The architecture key this build runs on, matching the index `arch` field.
+pub fn target_arch() -> &'static str {
+    if cfg!(target_arch = "x86_64") {
+        "x86_64"
+    } else if cfg!(target_arch = "aarch64") {
+        "aarch64"
+    } else {
+        // Unknown target: prefer nothing (an entry must opt in by matching).
+        "unknown"
+    }
 }
 
 /// The remote release index document (`{"releases": [...]}`). One document
@@ -77,12 +118,16 @@ impl ReleaseIndex {
     /// commit date embedded in the build metadata breaks ties between two
     /// daily builds of the same SemVer version; the commit id never does.
     /// Unparseable versions are dropped: one bad entry must not shadow the good
-    /// ones.
+    /// ones. Rows whose `platform`/`arch` name another target (Windows row on
+    /// Linux, x86_64 row on aarch64) are skipped; rows without platform
+    /// metadata always qualify.
     pub fn candidates(&self, channel: ReleaseChannel) -> Vec<(BuildOrder, &ChannelRelease)> {
         let mut out: Vec<(BuildOrder, &ChannelRelease)> = self
             .releases
             .iter()
             .filter(|r| r.channel == channel)
+            .filter(|r| matches_target(&r.platform, target_platform()))
+            .filter(|r| matches_target(&r.arch, target_arch()))
             .filter_map(|r| meshlet_domain::parse_build_version(&r.version).map(|order| (order, r)))
             .collect();
         out.sort_by(|a, b| b.0.cmp(&a.0));
@@ -146,9 +191,28 @@ mod tests {
     fn release(channel: ReleaseChannel, version: &str) -> ChannelRelease {
         ChannelRelease {
             channel,
+            platform: None,
+            arch: None,
             version: version.into(),
             url: format!("https://example.invalid/{channel:?}/{version}.zip"),
             sha256: format!("sha256-{version}"),
+            signature: None,
+        }
+    }
+
+    fn release_for(
+        channel: ReleaseChannel,
+        platform: &str,
+        arch: &str,
+        version: &str,
+    ) -> ChannelRelease {
+        ChannelRelease {
+            channel,
+            platform: Some(platform.into()),
+            arch: Some(arch.into()),
+            version: version.into(),
+            url: format!("https://example.invalid/{platform}-{arch}/{version}.zip"),
+            sha256: format!("sha256-{platform}-{arch}-{version}"),
             signature: None,
         }
     }
@@ -352,5 +416,92 @@ mod tests {
             decide_update("0.1.0+bbbbbbb.20261205", ReleaseChannel::Stable, &idx),
             UpdateDecision::UpToDate
         );
+    }
+
+    #[test]
+    fn rows_for_other_targets_are_invisible() {
+        // A Windows payload must never be offered to this build (and vice
+        // versa): staging would swap in an executable the OS cannot run.
+        let other_platform = if target_platform() == "windows" {
+            "linux"
+        } else {
+            "windows"
+        };
+        let idx = index(vec![release_for(
+            ReleaseChannel::Dev,
+            other_platform,
+            target_arch(),
+            "9.9.9",
+        )]);
+        assert_eq!(
+            decide_update("0.1.0", ReleaseChannel::Dev, &idx),
+            UpdateDecision::UpToDate
+        );
+
+        // Same platform, different architecture is equally invisible.
+        let other_arch = if target_arch() == "x86_64" {
+            "aarch64"
+        } else {
+            "x86_64"
+        };
+        let idx = index(vec![release_for(
+            ReleaseChannel::Dev,
+            target_platform(),
+            other_arch,
+            "9.9.9",
+        )]);
+        assert_eq!(
+            decide_update("0.1.0", ReleaseChannel::Dev, &idx),
+            UpdateDecision::UpToDate
+        );
+
+        // The matching target is offered.
+        let idx = index(vec![release_for(
+            ReleaseChannel::Dev,
+            target_platform(),
+            target_arch(),
+            "9.9.9",
+        )]);
+        match decide_update("0.1.0", ReleaseChannel::Dev, &idx) {
+            UpdateDecision::Available { version, .. } => {
+                assert_eq!(version, Version::parse("9.9.9").unwrap())
+            }
+            other => panic!("expected Available, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rows_without_platform_metadata_stay_compatible() {
+        // Pre-platform indexes carry no platform/arch; they must keep deciding
+        // exactly as before on every target.
+        let idx = index(vec![release(ReleaseChannel::Dev, "9.9.9")]);
+        match decide_update("0.1.0", ReleaseChannel::Dev, &idx) {
+            UpdateDecision::Available { version, .. } => {
+                assert_eq!(version, Version::parse("9.9.9").unwrap())
+            }
+            other => panic!("expected Available, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn platform_fields_survive_a_json_round_trip() {
+        let body = r#"{"releases":[{
+            "channel":"dev","platform":"windows","arch":"x86_64",
+            "version":"1.0.0+aaaaaaa.20261204","url":"https://x/a.exe",
+            "sha256":"aa"
+        }]}"#;
+        let idx = ReleaseIndex::parse(body).expect("parseable");
+        assert_eq!(idx.releases[0].platform.as_deref(), Some("windows"));
+        assert_eq!(idx.releases[0].arch.as_deref(), Some("x86_64"));
+        let reserialized = serde_json::to_string(&idx).unwrap();
+        assert!(reserialized.contains("\"platform\":\"windows\""));
+        assert!(ReleaseIndex::parse(&reserialized).is_some());
+        // Legacy row (no platform keys) parses and round-trips too.
+        let legacy = r#"{"releases":[{
+            "channel":"dev","version":"1.0.0","url":"https://x/a","sha256":"bb"
+        }]}"#;
+        let idx = ReleaseIndex::parse(legacy).expect("legacy parseable");
+        assert_eq!(idx.releases[0].platform, None);
+        assert_eq!(idx.releases[0].arch, None);
     }
 }

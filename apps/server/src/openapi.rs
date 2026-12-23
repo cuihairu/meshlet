@@ -320,7 +320,15 @@ mod tests {
         assert_eq!(fields("ReleaseIndex"), vec!["releases"]);
         assert_eq!(
             fields("ChannelRelease"),
-            vec!["channel", "sha256", "signature", "url", "version"]
+            vec![
+                "arch",
+                "channel",
+                "platform",
+                "sha256",
+                "signature",
+                "url",
+                "version"
+            ]
         );
     }
 }

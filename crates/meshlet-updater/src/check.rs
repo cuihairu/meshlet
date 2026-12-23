@@ -245,6 +245,8 @@ mod tests {
         ReleaseIndex {
             releases: vec![ChannelRelease {
                 channel: ReleaseChannel::Stable,
+                platform: None,
+                arch: None,
                 version: version.into(),
                 url: "https://example.invalid/agent.zip".into(),
                 sha256: "aa".repeat(32),

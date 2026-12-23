@@ -297,6 +297,42 @@ jobs:
           fi
           cd dist
           sha256sum meshlet-linux-*.tar.gz meshlet-*.deb meshlet-*.rpm meshlet-nightly-openwrt-*.ipk meshlet-nightly-windows-x86_64.zip meshlet-nightly-windows-x86_64.msi install.sh install.ps1 > SHA256SUMS
+          # Agent payload files: the self-update download is staged as a RAW
+          # binary (never unzipped/untarred), so each index URL must point at
+          # the bare agent executable for its platform, not at a tarball/zip
+          # containing it.
+          agent_win=meshlet-agent-win-x86_64.exe
+          agent_linux=meshlet-agent-linux-x86_64
+          tmpx=$(mktemp -d)
+          unzip -j -o meshlet-nightly-windows-x86_64.zip meshlet-agent.exe -d "$tmpx" >/dev/null
+          mv "$tmpx/meshlet-agent.exe" "$agent_win"
+          tar -xzf meshlet-linux-x86_64.tar.gz -C "$tmpx" ./meshlet-agent
+          mv "$tmpx/meshlet-agent" "$agent_linux"
+          rm -rf "$tmpx"
+          sha256sum "$agent_win" "$agent_linux" >> SHA256SUMS
+          # Dev-channel release index for GET /api/v1/release-index. version uses
+          # the commit date (UTC of GITHUB_SHA's committer time), exactly like
+          # meshlet_domain::build_version — decide_update orders daily builds by
+          # that date, not by build time. `jq -n` emits proper JSON.
+          sha7=$(git rev-parse --short=7 "$GITHUB_SHA")
+          # Commit date in UTC (mirrors meshlet_domain::build_version, which
+          # renders %ct epoch seconds as a UTC YYYYMMDD).
+          commit_date=$(date -u -d "@$(git show -s --format=%ct "$GITHUB_SHA")" +%Y%m%d)
+          win_sha=$(sha256sum "$agent_win" | awk '{print $1}')
+          linux_sha=$(sha256sum "$agent_linux" | awk '{print $1}')
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/nightly"
+          jq -n \
+            --arg version "0.1.0+${sha7}.${commit_date}" \
+            --arg win_url "$base/$agent_win" \
+            --arg win_sha "$win_sha" \
+            --arg linux_url "$base/$agent_linux" \
+            --arg linux_sha "$linux_sha" \
+            '{releases: [
+              {channel: "dev", platform: "windows", arch: "x86_64", version: $version, url: $win_url, sha256: $win_sha},
+              {channel: "dev", platform: "linux",   arch: "x86_64", version: $version, url: $linux_url, sha256: $linux_sha}
+            ]}' > release-index.json
+          echo "release-index.json:"
+          cat release-index.json
           if [[ -n "${MESHLET_RELEASE_SIGNING_KEY:-}" ]]; then
             ../target/release/meshlet-cli release-sign checksums --sums SHA256SUMS --out SHA256SUMS.sig
             EXTRA_ASSETS+=(SHA256SUMS.sig)
@@ -308,13 +344,14 @@ jobs:
           (meshlet-nightly-openwrt-<arch>.ipk with luci-app and iStore metadata companions), a Windows agent+relay-agent+CLI zip,
           a Windows MSI installer (meshlet-nightly-windows-x86_64.msi) and install.ps1 / install.sh one-command installers.
           SHA256SUMS verifies the downloaded assets; when the offline release key is configured, SHA256SUMS.sig carries its detached Ed25519 signature. BUILD_INFO inside each archive records the source commit.
+          release-index.json is the channel release index (dev channel, per-platform raw agent payloads) consumed through GET /api/v1/release-index.
           This build passed the workspace checks and required Linux kernel dataplane tests.
           The nightly tag tracks the most recent successful build.
           NOTES
           if gh release view nightly --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true
-            gh release upload nightly meshlet-linux-*.tar.gz meshlet-*.deb meshlet-*.rpm meshlet-nightly-openwrt-*.ipk meshlet-nightly-windows-x86_64.zip meshlet-nightly-windows-x86_64.msi install.sh install.ps1 "${EXTRA_ASSETS[@]}" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload nightly meshlet-linux-*.tar.gz meshlet-*.deb meshlet-*.rpm meshlet-nightly-openwrt-*.ipk meshlet-nightly-windows-x86_64.zip meshlet-nightly-windows-x86_64.msi install.sh install.ps1 "${EXTRA_ASSETS[@]}" SHA256SUMS release-index.json --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit nightly --repo "$GITHUB_REPOSITORY" --prerelease --title 'Nightly' --notes-file notes.md
           else
-            gh release create nightly meshlet-linux-*.tar.gz meshlet-*.deb meshlet-*.rpm meshlet-nightly-openwrt-*.ipk meshlet-nightly-windows-x86_64.zip meshlet-nightly-windows-x86_64.msi install.sh install.ps1 "${EXTRA_ASSETS[@]}" SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title 'Nightly' --notes-file notes.md
+            gh release create nightly meshlet-linux-*.tar.gz meshlet-*.deb meshlet-*.rpm meshlet-nightly-openwrt-*.ipk meshlet-nightly-windows-x86_64.zip meshlet-nightly-windows-x86_64.msi install.sh install.ps1 "${EXTRA_ASSETS[@]}" SHA256SUMS release-index.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title 'Nightly' --notes-file notes.md
           fi
