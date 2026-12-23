@@ -133,6 +133,9 @@ mod tests {
 
     #[test]
     fn release_index_document_matches_client_contract() {
+        // The dev row must be visible to this host, or candidates() filters it
+        // out and the channel decision below goes Current on foreign runners.
+        let host_platform = if cfg!(windows) { "windows" } else { "linux" };
         let entries = vec![
             meshlet_config::ReleaseEntry {
                 channel: "stable".into(),
@@ -145,7 +148,7 @@ mod tests {
             },
             meshlet_config::ReleaseEntry {
                 channel: "dev".into(),
-                platform: Some("windows".into()),
+                platform: Some(host_platform.into()),
                 arch: Some("x86_64".into()),
                 version: "0.3.0-rc.1".into(),
                 url: "https://dl.example.invalid/b.zip".into(),
@@ -167,7 +170,7 @@ mod tests {
         assert_eq!(doc.releases.len(), 2);
         // Platform metadata survives projection into the wire document.
         assert_eq!(doc.releases[0].platform, None);
-        assert_eq!(doc.releases[1].platform.as_deref(), Some("windows"));
+        assert_eq!(doc.releases[1].platform.as_deref(), Some(host_platform));
         assert_eq!(doc.releases[1].arch.as_deref(), Some("x86_64"));
         let json = serde_json::to_string(&doc).unwrap();
         // The exact body an agent fetches must parse back through the client face.
