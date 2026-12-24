@@ -350,8 +350,14 @@ jobs:
           NOTES
           if gh release view nightly --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true
-            gh release upload nightly meshlet-linux-*.tar.gz meshlet-*.deb meshlet-*.rpm meshlet-nightly-openwrt-*.ipk meshlet-nightly-windows-x86_64.zip meshlet-nightly-windows-x86_64.msi install.sh install.ps1 "${EXTRA_ASSETS[@]}" SHA256SUMS release-index.json --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload nightly meshlet-linux-*.tar.gz meshlet-*.deb meshlet-*.rpm meshlet-nightly-openwrt-*.ipk meshlet-nightly-windows-x86_64.zip meshlet-nightly-windows-x86_64.msi install.sh install.ps1 "$agent_win" "$agent_linux" "${EXTRA_ASSETS[@]}" SHA256SUMS release-index.json --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit nightly --repo "$GITHUB_REPOSITORY" --prerelease --title 'Nightly' --notes-file notes.md
           else
-            gh release create nightly meshlet-linux-*.tar.gz meshlet-*.deb meshlet-*.rpm meshlet-nightly-openwrt-*.ipk meshlet-nightly-windows-x86_64.zip meshlet-nightly-windows-x86_64.msi install.sh install.ps1 "${EXTRA_ASSETS[@]}" SHA256SUMS release-index.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title 'Nightly' --notes-file notes.md
+            gh release create nightly meshlet-linux-*.tar.gz meshlet-*.deb meshlet-*.rpm meshlet-nightly-openwrt-*.ipk meshlet-nightly-windows-x86_64.zip meshlet-nightly-windows-x86_64.msi install.sh install.ps1 "$agent_win" "$agent_linux" "${EXTRA_ASSETS[@]}" SHA256SUMS release-index.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title 'Nightly' --notes-file notes.md
           fi
+          # Guard: every payload release-index.json points at must actually be on
+          # the release, or agents pull the index and then 404 on the download.
+          published=$(gh release view nightly --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          for name in "$agent_win" "$agent_linux" release-index.json SHA256SUMS; do
+            grep -qx "$name" <<<"$published" || { echo "::error::nightly release is missing $name"; exit 1; }
+          done
