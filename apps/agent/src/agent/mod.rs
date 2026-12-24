@@ -50,6 +50,7 @@ use meshlet_domain::Ipv4Cidr;
 use meshlet_network::probe::RecoveryGate;
 use meshlet_network::{DevicePlan, NetworkBackend, SystemBackend};
 
+use crate::agent::versions::VersionsCache;
 use crate::control_plane::{ControlPlane, CpEvent, HeartbeatJob};
 #[cfg(target_os = "linux")]
 use crate::dbus::DesktopClient;
@@ -200,6 +201,9 @@ pub struct Agent {
     /// Live tray status snapshot served by local IPC / MCP; updated on every
     /// tick before [`TraySink`] publishes its cross-session file artifacts.
     tray_status: StatusCache,
+    /// Live build-version snapshot served by local IPC; updated on every
+    /// heartbeat receipt, with this binary's own version reconciled on read.
+    versions_cache: VersionsCache,
     /// Tray state persistence (`{state_dir}/tray/`); a no-op under headless,
     /// see [`crate::tray`] and the TODO "runtime system tray icon".
     tray: TraySink,
@@ -410,6 +414,11 @@ impl Agent {
         self.tray_status.clone()
     }
 
+    /// Share the live build-version snapshot with local IPC handlers.
+    pub(crate) fn versions_cache(&self) -> VersionsCache {
+        self.versions_cache.clone()
+    }
+
     /// Inject a backend (for netns integration tests; production goes through
     /// [`Agent::new`]).
     #[allow(clippy::default_constructed_unit_structs)]
@@ -444,6 +453,16 @@ impl Agent {
         let task_ledger = crate::tasks::TaskLedger::load(&task_ledger_path);
         let notify_enabled = config.tray.notifications;
         let tray_status = StatusCache::default();
+        let versions_cache = VersionsCache::default();
+        // Warm the memory snapshot from the last published file so the version
+        // board stays populated even before the first heartbeat with the hub.
+        if let Ok(bytes) = std::fs::read(versions::versions_path(std::path::Path::new(
+            &config.state_dir,
+        ))) {
+            if let Ok(snapshot) = serde_json::from_slice::<versions::VersionsSnapshot>(&bytes) {
+                versions_cache.set(snapshot);
+            }
+        }
         // MCP local service: `[mcp] enabled` is off by default (not listening);
         // it starts only when explicitly enabled. A bind failure is not fatal —
         // record it truthfully and continue (the agent does not exit because
@@ -621,6 +640,7 @@ impl Agent {
             last_heartbeat_ok: None,
             pending_receipts: std::collections::VecDeque::new(),
             tray_status,
+            versions_cache,
             tray: TraySink::new(&config.state_dir),
             desktop: std::cell::RefCell::new(DesktopClient::default()),
             desktop_config: config.tray,

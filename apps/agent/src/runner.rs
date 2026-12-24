@@ -134,6 +134,7 @@ pub fn run<F: FnOnce()>(
         &state_dir,
         agent.local_ipc_backend(),
         agent.status_cache(),
+        agent.versions_cache(),
     ));
     on_ready();
     match shutdown {

@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use crate::agent::versions::{reconcile_self_version, VersionsCache};
 use crate::tray::StatusCache;
 use meshlet_local_ipc::{Request, Response, Server};
 use meshlet_network::{NetworkBackend, SystemBackend};
@@ -25,19 +26,21 @@ pub fn start(state_dir: &Path, interface: &str) -> Result<Server, String> {
         state_dir,
         SystemBackend::new().with_interface(interface),
         StatusCache::default(),
+        VersionsCache::default(),
     )
 }
 
 /// Start IPC with the Agent's backend (including its shared WireGuardNT
-/// runtime) and the live tray status cache.
+/// runtime), live tray status cache and live build-version cache.
 pub(crate) fn start_with_backend(
     state_dir: &Path,
     backend: SystemBackend,
     status_cache: StatusCache,
+    versions_cache: VersionsCache,
 ) -> Result<Server, String> {
     let owned = state_dir.to_path_buf();
     meshlet_local_ipc::start_server(state_dir, move |request| {
-        handle(&owned, &backend, &status_cache, request)
+        handle(&owned, &backend, &status_cache, &versions_cache, request)
     })
 }
 
@@ -45,6 +48,7 @@ fn handle(
     state_dir: &Path,
     backend: &SystemBackend,
     status_cache: &StatusCache,
+    versions_cache: &VersionsCache,
     request: Request,
 ) -> Response {
     match request {
@@ -62,14 +66,22 @@ fn handle(
             read_json(&state_dir.join("direct-peers.json"))
                 .unwrap_or_else(|| Value::Array(Vec::new())),
         ),
-        // Build versions of the hub and every node (`{state_dir}/versions.json`,
-        // written with each heartbeat). An older agent never wrote the file
-        // and the first heartbeat has not landed yet: an empty object, which
-        // the tray shows as "no version information" rather than inventing one.
-        Request::Versions => Response::success(
-            read_json(&crate::agent::versions::versions_path(state_dir))
-                .unwrap_or_else(|| Value::Object(Default::default())),
-        ),
+        // Build versions of the hub and every node: prefer the Agent's live
+        // in-memory snapshot (updated on each heartbeat), fall back to the
+        // published file. This node's own version is always reconciled with
+        // the running binary so a self-update shows up even when the control
+        // plane is unreachable and no heartbeat receipt can land.
+        Request::Versions => {
+            let snapshot = versions_cache.snapshot().or_else(|| {
+                read_json(&crate::agent::versions::versions_path(state_dir))
+                    .and_then(|value| serde_json::from_value(value).ok())
+            });
+            match snapshot.map(|value| serde_json::to_value(reconcile_self_version(value))) {
+                Some(Ok(value)) => Response::success(value),
+                Some(Err(error)) => Response::failure(format!("encode versions snapshot: {error}")),
+                None => Response::success(Value::Object(Default::default())),
+            }
+        }
         Request::Diagnostics => match diagnostics(backend) {
             Ok(value) => Response::success(value),
             Err(error) => Response::failure(error),
@@ -232,6 +244,7 @@ mod tests {
             &dir,
             &SystemBackend::new().with_interface("wg-meshlet"),
             &StatusCache::default(),
+            &VersionsCache::default(),
             Request::Status,
         );
         assert!(response.ok);
@@ -260,6 +273,7 @@ mod tests {
             &dir,
             &SystemBackend::new().with_interface("wg-meshlet"),
             &cache,
+            &VersionsCache::default(),
             Request::Status,
         );
         assert!(response.ok);
@@ -290,6 +304,7 @@ mod tests {
             &dir,
             &SystemBackend::new().with_interface("wg-meshlet"),
             &StatusCache::default(),
+            &VersionsCache::default(),
             Request::DirectPeers,
         );
         assert!(response.ok);
@@ -303,6 +318,7 @@ mod tests {
             &dir,
             &SystemBackend::new().with_interface("wg-meshlet"),
             &StatusCache::default(),
+            &VersionsCache::default(),
             Request::Versions,
         );
         assert!(response.ok);
@@ -322,6 +338,7 @@ mod tests {
             &dir,
             &SystemBackend::new().with_interface("wg-meshlet"),
             &StatusCache::default(),
+            &VersionsCache::default(),
             Request::Versions,
         );
         assert_eq!(response.data["self_name"], "alpha");
@@ -329,5 +346,50 @@ mod tests {
             response.data["self_version"],
             meshlet_domain::build_version()
         );
+    }
+
+    #[test]
+    fn versions_prefer_the_live_cache_over_a_stale_file() {
+        let dir = state_dir();
+        let mut stale = crate::agent::versions::build_snapshot(
+            "alpha",
+            "t1".into(),
+            &crate::server::HeartbeatReceipt::default(),
+        );
+        stale.self_version = "0.1.0+1111111.20200101".into();
+        stale.self_outdated = true;
+        crate::agent::versions::write_snapshot(&dir, &stale).unwrap();
+
+        // No heartbeat has landed in this process yet: the file fallback still
+        // reports the running binary's own version, not the stale one.
+        let response = handle(
+            &dir,
+            &SystemBackend::new().with_interface("wg-meshlet"),
+            &StatusCache::default(),
+            &VersionsCache::default(),
+            Request::Versions,
+        );
+        assert!(response.ok);
+        assert_eq!(
+            response.data["self_version"],
+            meshlet_domain::build_version()
+        );
+        assert_eq!(response.data["self_outdated"], false);
+
+        // Once the heartbeat lands, memory wins over the stale file.
+        let mut fresh = stale.clone();
+        fresh.updated_at = "t2".into();
+        fresh.self_name = "fresh".into();
+        let cache = VersionsCache::default();
+        cache.set(fresh);
+        let response = handle(
+            &dir,
+            &SystemBackend::new().with_interface("wg-meshlet"),
+            &StatusCache::default(),
+            &cache,
+            Request::Versions,
+        );
+        assert_eq!(response.data["self_name"], "fresh");
+        assert_eq!(response.data["updated_at"], "t2");
     }
 }

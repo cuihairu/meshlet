@@ -12,6 +12,7 @@
 //! shown as such and is not the same claim as "behind".
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 use meshlet_domain::{build_version, highest_version, is_outdated};
 use serde::Serialize;
@@ -121,6 +122,59 @@ pub fn write_snapshot(state_dir: &Path, snapshot: &VersionsSnapshot) -> std::io:
     std::fs::write(&tmp, &body)?;
     std::fs::rename(&tmp, &path)?;
     Ok(true)
+}
+
+/// Live, in-memory build-version snapshot owned by the Agent.
+///
+/// `Request::Versions` returns this directly instead of re-reading
+/// `{state_dir}/versions.json`; the file is kept only as a cross-session
+/// fallback for clients too old to speak IPC. The self version is a fact about
+/// the running executable, so it is reconciled on read rather than waiting for
+/// the next heartbeat receipt (which never arrives while the control plane is
+/// down, i.e. precisely after an offline self-update).
+#[derive(Clone, Default)]
+pub struct VersionsCache(Arc<RwLock<Option<VersionsSnapshot>>>);
+
+impl VersionsCache {
+    pub fn snapshot(&self) -> Option<VersionsSnapshot> {
+        self.0
+            .read()
+            .ok()
+            .and_then(|guard| guard.clone())
+            .map(reconcile_self_version)
+    }
+
+    pub(crate) fn set(&self, snapshot: VersionsSnapshot) {
+        if let Ok(mut guard) = self.0.write() {
+            *guard = Some(snapshot);
+        }
+    }
+}
+
+/// Derive the self-related fields from the version of the running binary.
+///
+/// `updated_at`, `server_version`, `server_outdated` and `peers` are hub data
+/// and stay untouched; a stale snapshot is corrected without fabricating a
+/// heartbeat time.
+pub fn reconcile_self_version(mut snapshot: VersionsSnapshot) -> VersionsSnapshot {
+    let self_version = build_version().to_string();
+    if snapshot.self_version == self_version {
+        return snapshot;
+    }
+    let known = std::iter::once(self_version.as_str())
+        .chain(std::iter::once(snapshot.server_version.as_str()))
+        .chain(
+            snapshot
+                .peers
+                .iter()
+                .filter_map(|peer| peer.agent_version.as_deref()),
+        );
+    snapshot.latest_version = highest_version(known)
+        .unwrap_or(self_version.as_str())
+        .to_string();
+    snapshot.self_version = self_version;
+    snapshot.self_outdated = is_outdated(&snapshot.self_version, &snapshot.latest_version);
+    snapshot
 }
 
 #[cfg(test)]
@@ -300,5 +354,33 @@ mod tests {
         }
         assert_eq!(json["peers"][0]["name"], "beta");
         assert_eq!(json["peers"][0]["outdated"], true);
+    }
+
+    #[test]
+    fn cache_reconciles_self_version_without_faking_a_heartbeat() {
+        // Simulate an agent that self-updated while the control plane was
+        // unreachable: the last heartbeat snapshot still names the old build
+        // and marks this node as outdated.
+        let mut stale = build_snapshot(
+            "alpha",
+            "t1".into(),
+            &receipt(build_version(), &[("beta", Some(OLDER))]),
+        );
+        stale.self_version = OLDER.into();
+        stale.self_outdated = true;
+
+        let cache = VersionsCache::default();
+        assert!(cache.snapshot().is_none(), "no heartbeat yet");
+        cache.set(stale.clone());
+        let updated = cache.snapshot().unwrap();
+        assert_eq!(updated.self_version, build_version());
+        assert_eq!(updated.latest_version, build_version());
+        assert!(!updated.self_outdated);
+        assert_eq!(
+            updated.updated_at, "t1",
+            "do not fabricate a heartbeat time"
+        );
+        assert_eq!(updated.server_version, build_version());
+        assert_eq!(updated.peers, stale.peers);
     }
 }

@@ -72,6 +72,7 @@ pub(crate) struct PreparedHeartbeat {
     hostname: Option<String>,
     state_dir: String,
     device_name: Option<String>,
+    versions_cache: super::versions::VersionsCache,
 }
 
 impl PreparedHeartbeat {
@@ -85,6 +86,7 @@ impl PreparedHeartbeat {
             hostname: Some(hostname.to_string()),
             state_dir: std::env::temp_dir().to_string_lossy().into_owned(),
             device_name: None,
+            versions_cache: super::versions::VersionsCache::default(),
         }
     }
 
@@ -141,6 +143,9 @@ impl PreparedHeartbeat {
             chrono::Utc::now().to_rfc3339(),
             &receipt,
         );
+        self.versions_cache.set(snapshot.clone());
+        // The file remains a cross-session fallback for older local clients;
+        // live IPC reads the memory cache directly.
         if let Err(error) = super::versions::write_snapshot(Path::new(&self.state_dir), &snapshot) {
             tracing::debug!(%error, "versions snapshot not published");
         }
@@ -338,6 +343,7 @@ impl super::Agent {
             hostname: crate::ssh_sync::local_hostname(),
             state_dir: self.state_dir.clone(),
             device_name: self.device_name.clone(),
+            versions_cache: self.versions_cache.clone(),
         }
     }
 
@@ -640,6 +646,7 @@ mod tests {
             hostname: Some("worker-host".into()),
             state_dir: dir.to_string_lossy().into_owned(),
             device_name: Some("worker-host".into()),
+            versions_cache: crate::agent::versions::VersionsCache::default(),
         };
         prepared
             .send(
