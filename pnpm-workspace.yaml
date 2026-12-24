@@ -1,5 +1,6 @@
 overrides:
   vite: ^6.4.4
   dompurify: 3.5.1
+  es-toolkit: 1.53.1
 allowBuilds:
   esbuild: true
