@@ -133,6 +133,7 @@ pub fn run<F: FnOnce()>(
     let _local_ipc = log_local_ipc_start(crate::local_ipc::start_with_backend(
         &state_dir,
         agent.local_ipc_backend(),
+        agent.status_cache(),
     ));
     on_ready();
     match shutdown {

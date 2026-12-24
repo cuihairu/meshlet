@@ -39,6 +39,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::get_status,
             commands::get_data_source,
+            commands::start_agent_service,
             commands::get_config,
             commands::save_config,
             commands::get_peers,

@@ -8,6 +8,14 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 pub(crate) fn tray_summary_text(status: &meshlet_api_types::StatusReport) -> String {
     let lang = i18n::read_tray_lang();
     let tier = status.tier;
+    if !status.agent_running {
+        let stopped = if lang == "en" {
+            "agent stopped"
+        } else {
+            "agent 未运行"
+        };
+        return format!("{} · {stopped}", i18n::summary_line(tier, 0, 0, &lang));
+    }
     match get_peers_blocking() {
         Ok(snapshot) => {
             let (online, total) = i18n::peers_summary(&snapshot.peers);

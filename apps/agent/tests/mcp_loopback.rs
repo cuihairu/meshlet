@@ -178,7 +178,7 @@ fn mcp_serves_read_only_facts_over_loopback_and_cleans_up() {
     let state = fixture_state_dir("e2e");
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
     let _guard = runtime.enter();
-    let server = mcp::start(&state, 0).expect("start mcp");
+    let server = mcp::start(&state, 0, meshlet_agent::StatusCache::default()).expect("start mcp");
     let port = server.port();
     assert_ne!(port, 0, "must bind a real port");
 

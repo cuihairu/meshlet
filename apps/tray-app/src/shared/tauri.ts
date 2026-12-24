@@ -16,6 +16,8 @@ export type { PeersReport } from './api-types';
 export interface Commands {
   get_data_source: { args: undefined; result: 'socket' | 'files' };
   get_status: { args: undefined; result: StatusReport };
+  /** Ask Windows SCM to start the MeshletAgent service (returns a status message). */
+  start_agent_service: { args: undefined; result: string };
   get_config: { args: undefined; result: ConfigView };
   save_config: {
     args: { serverUrl: string; deviceName: string; hubEndpoint: string };

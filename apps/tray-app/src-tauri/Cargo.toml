@@ -33,6 +33,7 @@ windows-sys = { workspace = true, features = [
     # popup's white rim).
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Services",
 ] }
 
 [dev-dependencies]

@@ -22,7 +22,10 @@ mod tests {
 
         // (Rust struct, every field it serializes)
         let contract: &[(&str, &[&str])] = &[
-            ("StatusReport", &["state", "tooltip", "tier", "source"]),
+            (
+                "StatusReport",
+                &["state", "tooltip", "tier", "source", "agent_running"],
+            ),
             (
                 "ConfigView",
                 &[

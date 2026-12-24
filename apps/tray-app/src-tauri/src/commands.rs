@@ -76,9 +76,13 @@ pub(crate) fn get_status_blocking() -> meshlet_api_types::StatusReport {
     use meshlet_api_types::{StatusSource, StatusTier};
     use serde_json::Value;
 
-    let (value, source) = match ask_agent(Request::Status) {
-        Some(value) => (value, StatusSource::Socket),
-        None => (crate::state::get_status(), StatusSource::Files),
+    let (value, source, agent_running) = match ask_agent(Request::Status) {
+        Some(value) => (value, StatusSource::Socket, true),
+        None => (
+            stale_status_document(crate::state::get_status()),
+            StatusSource::Files,
+            false,
+        ),
     };
     let state = value
         .get("state")
@@ -95,7 +99,93 @@ pub(crate) fn get_status_blocking() -> meshlet_api_types::StatusReport {
         state,
         tooltip,
         source,
+        agent_running,
     }
+}
+
+/// When the agent service is down (or too old to expose local IPC), a stale
+/// `status.json` must never be shown as "Meshlet online": force an offline
+/// verdict and say plainly that the cached text is not live.
+fn stale_status_document(cached: Value) -> Value {
+    let cached_tooltip = cached
+        .get("tooltip")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let tooltip = if cached_tooltip.is_empty() {
+        "Meshlet agent 服务未运行（agent service is not running）".to_string()
+    } else {
+        format!("Meshlet agent 服务未运行（上次缓存：{cached_tooltip}）")
+    };
+    serde_json::json!({"state": "Meshlet offline", "tooltip": tooltip})
+}
+
+/// Ask Windows SCM to start the `MeshletAgent` service on demand.
+///
+/// Best-effort: the tray runs unelevated in the user session, so it may lack
+/// `SERVICE_START` on a LocalSystem service. Return the exact OS error instead
+/// of pretending success — the UI shows it next to the "start agent" button.
+#[tauri::command]
+pub(crate) async fn start_agent_service() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(start_agent_service_blocking)
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[cfg(windows)]
+fn start_agent_service_blocking() -> Result<String, String> {
+    use windows_sys::Win32::Foundation::{
+        GetLastError, ERROR_ACCESS_DENIED, ERROR_SERVICE_ALREADY_RUNNING,
+    };
+    use windows_sys::Win32::System::Services::{
+        CloseServiceHandle, OpenSCManagerW, OpenServiceW, StartServiceW, SC_MANAGER_CONNECT,
+        SERVICE_START,
+    };
+    unsafe {
+        let mgr = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
+        if mgr.is_null() {
+            return Err(format!(
+                "无法打开服务控制管理器（Windows 错误 {}）",
+                GetLastError()
+            ));
+        }
+        let name: Vec<u16> = "MeshletAgent".encode_utf16().chain(Some(0)).collect();
+        let svc = OpenServiceW(mgr, name.as_ptr(), SERVICE_START);
+        let open_err = if svc.is_null() { GetLastError() } else { 0 };
+        CloseServiceHandle(mgr);
+        if svc.is_null() {
+            return if open_err == ERROR_ACCESS_DENIED {
+                Err("没有权限启动 MeshletAgent 服务；请让管理员运行 sc start MeshletAgent，或为该账号授予服务启动权限".into())
+            } else {
+                Err(format!(
+                    "找不到 MeshletAgent 服务（Windows 错误 {open_err}）"
+                ))
+            };
+        }
+        let started = StartServiceW(svc, 0, std::ptr::null());
+        let start_err = if started == 0 { GetLastError() } else { 0 };
+        CloseServiceHandle(svc);
+        if started != 0 {
+            return Ok("已向 MeshletAgent 服务发出启动请求".into());
+        }
+        if start_err == ERROR_SERVICE_ALREADY_RUNNING {
+            return Ok("MeshletAgent 服务已在运行".into());
+        }
+        if start_err == ERROR_ACCESS_DENIED {
+            return Err(
+                "权限不足，无法启动 MeshletAgent 服务；请由管理员执行 sc start MeshletAgent".into(),
+            );
+        }
+        Err(format!(
+            "启动 MeshletAgent 服务失败（Windows 错误 {start_err}）"
+        ))
+    }
+}
+
+#[cfg(not(windows))]
+fn start_agent_service_blocking() -> Result<String, String> {
+    Err("启动 Windows 服务仅在 Windows 上可用".into())
 }
 
 #[tauri::command]
@@ -1096,7 +1186,9 @@ mod dismiss_tests {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::{autostart_value, reg_sz_byte_len};
+    use super::{autostart_value, reg_sz_byte_len, stale_status_document};
+    use meshlet_api_types::StatusTier;
+    use serde_json::{json, Value};
     use std::path::Path;
 
     #[test]
@@ -1117,5 +1209,21 @@ mod tests {
             autostart_value(Path::new(r"C:\meshlet\meshlet-tray.exe")),
             r"C:\meshlet\meshlet-tray.exe"
         );
+    }
+
+    #[test]
+    fn stale_status_never_claims_online_when_agent_is_down() {
+        let cached = json!({"state": "Meshlet online", "tooltip": "Meshlet「node」：在线"});
+        let doc = stale_status_document(cached);
+        assert_eq!(doc["state"], "Meshlet offline");
+        assert_eq!(
+            StatusTier::from_state(doc["state"].as_str().unwrap()),
+            StatusTier::Offline
+        );
+        assert!(doc["tooltip"].as_str().unwrap().contains("服务未运行"));
+        assert!(doc["tooltip"].as_str().unwrap().contains("上次缓存"));
+        let empty = stale_status_document(Value::Null);
+        assert_eq!(empty["state"], "Meshlet offline");
+        assert!(empty["tooltip"].as_str().unwrap().contains("服务未运行"));
     }
 }

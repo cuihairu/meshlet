@@ -14,6 +14,7 @@ const texts = dictionary({
     tiers: { online: 'Online', degraded: 'Degraded', error: 'Error', offline: 'Offline' },
     secsAgo: (s: number) => `${s}s ago`, minsAgo: (m: number) => `${m}m ago`, never: 'never',
     lastUpdate: 'Updated', noPeers: 'no peers', sourceSocket: 'agent socket', sourceFiles: 'local files',
+    agentRunning: 'agent running', agentStopped: 'agent stopped', startAgent: 'Start agent',
     peerLoading: 'Reading peers…', peerReadFailed: 'Peers unavailable', peerStale: 'Showing last successful reading', wireguard: 'WireGuard',
     device: 'Device', overlay: 'Overlay IP', peers: 'Peers online', tunnel: 'Tunnel', traffic: 'Traffic', handshake: 'Last handshake',
     links: 'Quick links', diag: 'Diagnostics', routes: 'Routes', ifaces: 'Interfaces', wg: 'WG peers', peersLink: 'Peers', direct: 'Direct', settings: 'Open Settings', logs: 'Logs',
@@ -23,6 +24,7 @@ const texts = dictionary({
     tiers: { online: '在线', degraded: '降级', error: '异常', offline: '离线' },
     secsAgo: (s: number) => `${s} 秒前`, minsAgo: (m: number) => `${m} 分钟前`, never: '从未',
     lastUpdate: '更新于', noPeers: '暂无对等节点', sourceSocket: 'agent socket', sourceFiles: '本地文件',
+    agentRunning: 'agent 运行中', agentStopped: 'agent 未运行', startAgent: '拉起 agent',
     peerLoading: '正在读取对等节点…', peerReadFailed: '对等节点读取失败', peerStale: '显示上次成功读取的数据', wireguard: 'WireGuard',
     device: '设备名称', overlay: 'Overlay IP', peers: '在线节点', tunnel: '隧道状态', traffic: '累计收发', handshake: '最近握手',
     links: '快捷入口', diag: '诊断', routes: '路由表', ifaces: '接口', wg: 'WG 对端', peersLink: '对等节点', direct: '直连', settings: '打开设置', logs: '日志目录',
@@ -67,9 +69,20 @@ export function Popup() {
   const [peerSnapshot, setPeerSnapshot] = useState<PeersReport | null>(null);
   const [peerError, setPeerError] = useState(false);
   const [ipcReady, setIpcReady] = useState(true);
+  const [startAgentMsg, setStartAgentMsg] = useState<string | null>(null);
   const peersInFlight = useRef(false);
   const dismiss = useCallback(() => {
     void invoke('dismiss_window').catch(console.error);
+  }, []);
+  const startAgent = useCallback(() => {
+    setStartAgentMsg(null);
+    void invoke('start_agent_service').then(
+      (msg) => {
+        setStartAgentMsg(msg);
+        void invoke('get_status').then(setStatus).catch(() => undefined);
+      },
+      (err: unknown) => setStartAgentMsg(String(err)),
+    );
   }, []);
 
   useEffect(() => {
@@ -170,12 +183,15 @@ export function Popup() {
   return <>
     <div className="brandline">
       {logo}<strong>meshlet</strong>
-      <span className={`source${sourceSocket ? ' socket' : ''}`}>{sourceSocket ? t.sourceSocket : t.sourceFiles}</span>
+      <span className={`source${sourceSocket ? ' socket' : ''}`} title={sourceSocket ? t.sourceSocket : t.sourceFiles}>
+        {sourceSocket ? t.agentRunning : t.agentStopped}
+      </span>
       <button type="button" className="popup-close" aria-label={t.close} title={t.close} onClick={dismiss}>
         <Icon><path d="m5 5 10 10M15 5 5 15"/></Icon>
       </button>
     </div>
     <div className={`hero ${tier}`}><div className="row"><span className="dot"/><span className="st">{t.tiers[tier]}</span><span className="sten">{texts('en').tiers[tier]}</span><span className="upd">{updated(peerSnapshot?.collected_at_secs, t)}</span></div><div className="tip">{ipcReady ? status?.tooltip ?? '' : t.ipcUnavailable}</div></div>
+    {status && !status.agent_running && <div className="card" style={{ marginBottom: 10, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}><span>{t.agentStopped}</span><button type="button" className="btn btn-mini" onClick={startAgent}>{t.startAgent}</button>{startAgentMsg && <span className="muted">{startAgentMsg}</span>}</div>}
     <div className="bd"><div className="grid">
       <Card label={t.device} value={config?.device_name || '—'} />
       <Card label={t.overlay} value={wgInterface ? `${wgInterface.ipv4}${wgInterface.prefix != null ? `/${wgInterface.prefix}` : ''}` : '—'} />

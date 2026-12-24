@@ -26,6 +26,8 @@ export interface StatusReport {
   tier: StatusTier;
   /** Where the reading came from. */
   source: StatusSource;
+  /** Whether the agent answered local IPC; false = service down, cached state. */
+  agent_running: boolean;
 }
 
 /** `get_config` — the subset of `agent.toml` the settings window edits. */

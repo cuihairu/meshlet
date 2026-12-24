@@ -53,4 +53,4 @@ pub use agent::{read_private_key, Agent};
 pub use bootstrap::resolve_device_token;
 pub use desktop::{DesktopPublish, NotifyCall, StatusNotifierProperties};
 pub use reconcile::{needs_apply, stale_owners, AgentState, Decision, Reason};
-pub use tray::{IconSize, TraySink, TrayState, TrayStatus, TrayWrite};
+pub use tray::{IconSize, StatusCache, TraySink, TrayState, TrayStatus, TrayWrite};

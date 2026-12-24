@@ -59,7 +59,7 @@ use crate::desktop_unsupported::DesktopClient;
 use crate::direct::DirectManager;
 use crate::reconcile::state_path;
 use crate::server;
-use crate::tray::{TraySink, TrayState};
+use crate::tray::{StatusCache, TraySink, TrayState};
 use meshlet_config::TrayConfig;
 
 /// Backoff cap in seconds for sustained pull failures: do not flood the log
@@ -197,6 +197,9 @@ pub struct Agent {
     /// Most recent heartbeat delivery outcome (tray control-channel input).
     last_heartbeat_ok: Option<bool>,
     pending_receipts: std::collections::VecDeque<PendingReceipt>,
+    /// Live tray status snapshot served by local IPC / MCP; updated on every
+    /// tick before [`TraySink`] publishes its cross-session file artifacts.
+    tray_status: StatusCache,
     /// Tray state persistence (`{state_dir}/tray/`); a no-op under headless,
     /// see [`crate::tray`] and the TODO "runtime system tray icon".
     tray: TraySink,
@@ -402,6 +405,11 @@ impl Agent {
         self.writer.reader().clone()
     }
 
+    /// Share the live tray status snapshot with local IPC / MCP handlers.
+    pub(crate) fn status_cache(&self) -> StatusCache {
+        self.tray_status.clone()
+    }
+
     /// Inject a backend (for netns integration tests; production goes through
     /// [`Agent::new`]).
     #[allow(clippy::default_constructed_unit_structs)]
@@ -435,12 +443,17 @@ impl Agent {
         let task_ledger_path = task_ledger_path(&config.state_dir);
         let task_ledger = crate::tasks::TaskLedger::load(&task_ledger_path);
         let notify_enabled = config.tray.notifications;
+        let tray_status = StatusCache::default();
         // MCP local service: `[mcp] enabled` is off by default (not listening);
         // it starts only when explicitly enabled. A bind failure is not fatal —
         // record it truthfully and continue (the agent does not exit because
         // the MCP port is occupied).
         let mcp_server = if config.mcp.enabled {
-            match crate::mcp::start(std::path::Path::new(&config.state_dir), config.mcp.port) {
+            match crate::mcp::start(
+                std::path::Path::new(&config.state_dir),
+                config.mcp.port,
+                tray_status.clone(),
+            ) {
                 Ok(server) => {
                     tracing::info!(
                         port = server.port(),
@@ -607,6 +620,7 @@ impl Agent {
             peer_endpoints_cache: None,
             last_heartbeat_ok: None,
             pending_receipts: std::collections::VecDeque::new(),
+            tray_status,
             tray: TraySink::new(&config.state_dir),
             desktop: std::cell::RefCell::new(DesktopClient::default()),
             desktop_config: config.tray,

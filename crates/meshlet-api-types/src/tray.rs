@@ -64,11 +64,12 @@ impl StatusTier {
     }
 }
 
-/// `get_status` — the agent's status document plus two fields the tray adds.
+/// `get_status` — the agent's live status document plus fields the tray adds.
 ///
-/// `state` and `tooltip` come from `status.json` (or the agent socket); `tier`
-/// and `source` are computed by the tray so the UI never re-implements the
-/// classification or the provenance label.
+/// `state` and `tooltip` come from the agent's live status cache over local IPC,
+/// or from `status.json` when the agent is unreachable; `tier`, `source` and
+/// `agent_running` are computed by the tray so the UI never re-implements the
+/// classification, the provenance label, or the service liveness verdict.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusReport {
     /// Producer state sentence, e.g. `Meshlet online`. Absent in a malformed
@@ -82,6 +83,11 @@ pub struct StatusReport {
     pub tier: StatusTier,
     /// Where the reading came from: the agent socket, or files on disk.
     pub source: StatusSource,
+    /// Whether the agent answered local IPC: `false` means the agent service
+    /// is down (or too old to expose a socket), so any state/tooltip from disk
+    /// is stale and the tray must show an offline verdict.
+    #[serde(default)]
+    pub agent_running: bool,
 }
 
 fn unknown_state() -> String {

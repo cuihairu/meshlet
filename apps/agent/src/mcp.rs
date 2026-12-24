@@ -23,6 +23,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::tray::StatusCache;
+
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::Request;
@@ -57,9 +59,9 @@ pub struct McpEndpoint {
 ///
 /// Bind failure returns `Err` (port in use etc.), no panic — the caller decides whether to degrade to
 /// "MCP not started" and record it honestly.
-pub fn start(state_dir: &Path, port: u16) -> std::io::Result<McpServer> {
+pub fn start(state_dir: &Path, port: u16, status_cache: StatusCache) -> std::io::Result<McpServer> {
     let state_dir = state_dir.to_path_buf();
-    let handler = McpHandler::new(state_dir.clone());
+    let handler = McpHandler::new(state_dir.clone(), status_cache);
     let service = Arc::new(StreamableHttpService::new(
         move || Ok(handler.clone()),
         Arc::new(LocalSessionManager::default()),
@@ -206,15 +208,25 @@ pub fn remove_url_file(state_dir: &Path) {
 #[derive(Debug, Clone)]
 pub struct McpHandler {
     state_dir: PathBuf,
+    status_cache: StatusCache,
     tool_router: ToolRouter<Self>,
 }
 
 impl McpHandler {
-    pub fn new(state_dir: PathBuf) -> Self {
+    pub fn new(state_dir: PathBuf, status_cache: StatusCache) -> Self {
         Self {
             state_dir,
+            status_cache,
             tool_router: Self::tool_router(),
         }
+    }
+
+    /// Live status document from the agent's memory, falling back to the
+    /// cross-session file when the agent has not published a tick yet.
+    fn status_document(&self) -> Option<serde_json::Value> {
+        self.status_cache
+            .document()
+            .or_else(|| read_json(&self.state_dir.join("tray").join("status.json")))
     }
 }
 
@@ -224,13 +236,13 @@ impl ServerHandler for McpHandler {}
 #[tool_router(router = tool_router)]
 impl McpHandler {
     /// Current node state: agent state, device name, virtual IP, version, key environment
-    /// items (from `{state_dir}/tray/status.json`, same pipeline as the local panel).
+    /// items (from the agent's live status cache, falling back to `tray/status.json`).
     #[tool(
         name = "status",
         description = "Meshlet agent status: state, device name, virtual IP, version, environment"
     )]
     pub async fn status(&self) -> String {
-        let status = read_json(&self.state_dir.join("tray").join("status.json"));
+        let status = self.status_document();
         pretty_json(&status)
     }
 
@@ -249,7 +261,7 @@ impl McpHandler {
             .and_then(|v| v.as_str())
             .unwrap_or("unknown")
             .to_string();
-        let status = read_json(&self.state_dir.join("tray").join("status.json"));
+        let status = self.status_document();
         let state = status
             .as_ref()
             .and_then(|v| v.get("state"))

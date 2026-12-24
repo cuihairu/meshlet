@@ -11,6 +11,9 @@ impl super::Agent {
             virtual_ip,
             &self.dataplane.interface,
         );
+        // Live source first: local IPC / MCP answer from memory, never from a
+        // file whose idempotency check may skip rewriting for days.
+        self.tray_status.publish(&status);
         if let Err(e) = self.tray.publish(&status) {
             tracing::warn!(
                 error = %e,

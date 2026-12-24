@@ -56,12 +56,14 @@
 //! - [`env`]: desktop-session probing (injected pure data);
 //! - [`sink`]: writing tray artifacts to disk (status.json + icon PNGs, idempotent publishing).
 
+pub mod cache;
 pub mod env;
 pub mod icon;
 pub mod png;
 pub mod sink;
 pub mod state;
 
+pub use cache::StatusCache;
 pub use env::EnvProbe;
 pub use icon::IconSize;
 pub use png::png_encode;

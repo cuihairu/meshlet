@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use crate::tray::StatusCache;
 use meshlet_local_ipc::{Request, Response, Server};
 use meshlet_network::{NetworkBackend, SystemBackend};
 use serde_json::{json, Value};
@@ -20,22 +21,39 @@ use serde_json::{json, Value};
 /// fine, because only this path constructed `SystemBackend::new()` without
 /// `with_interface`).
 pub fn start(state_dir: &Path, interface: &str) -> Result<Server, String> {
-    start_with_backend(state_dir, SystemBackend::new().with_interface(interface))
+    start_with_backend(
+        state_dir,
+        SystemBackend::new().with_interface(interface),
+        StatusCache::default(),
+    )
 }
 
-/// Start IPC with the Agent's backend, including its shared WireGuardNT runtime.
+/// Start IPC with the Agent's backend (including its shared WireGuardNT
+/// runtime) and the live tray status cache.
 pub(crate) fn start_with_backend(
     state_dir: &Path,
     backend: SystemBackend,
+    status_cache: StatusCache,
 ) -> Result<Server, String> {
     let owned = state_dir.to_path_buf();
-    meshlet_local_ipc::start_server(state_dir, move |request| handle(&owned, &backend, request))
+    meshlet_local_ipc::start_server(state_dir, move |request| {
+        handle(&owned, &backend, &status_cache, request)
+    })
 }
 
-fn handle(state_dir: &Path, backend: &SystemBackend, request: Request) -> Response {
+fn handle(
+    state_dir: &Path,
+    backend: &SystemBackend,
+    status_cache: &StatusCache,
+    request: Request,
+) -> Response {
     match request {
         Request::Ping => Response::success(json!({"ok": true})),
-        Request::Status => Response::success(read_status(state_dir)),
+        Request::Status => Response::success(
+            status_cache
+                .document()
+                .unwrap_or_else(|| read_status(state_dir)),
+        ),
         Request::Peers => match peers(backend) {
             Ok(value) => Response::success(value),
             Err(error) => Response::failure(error),
@@ -176,6 +194,7 @@ fn read_config_top(state_dir: &Path) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tray::{StatusCache, TrayState, TrayStatus};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -201,6 +220,55 @@ mod tests {
     }
 
     #[test]
+    fn status_falls_back_to_the_file_before_the_first_publish() {
+        let dir = state_dir();
+        std::fs::create_dir_all(dir.join("tray")).unwrap();
+        std::fs::write(
+            dir.join("tray").join("status.json"),
+            json!({"state": "Meshlet offline", "tooltip": "cached"}).to_string(),
+        )
+        .unwrap();
+        let response = handle(
+            &dir,
+            &SystemBackend::new().with_interface("wg-meshlet"),
+            &StatusCache::default(),
+            Request::Status,
+        );
+        assert!(response.ok);
+        assert_eq!(response.data["state"], "Meshlet offline");
+        assert_eq!(response.data["tooltip"], "cached");
+    }
+
+    #[test]
+    fn status_prefers_the_live_cache_over_a_stale_file() {
+        let dir = state_dir();
+        std::fs::create_dir_all(dir.join("tray")).unwrap();
+        std::fs::write(
+            dir.join("tray").join("status.json"),
+            json!({"state": "Meshlet online", "tooltip": "stale", "updated_at": "2026-12-22T09:50:36Z"})
+                .to_string(),
+        )
+        .unwrap();
+        let cache = StatusCache::default();
+        cache.publish(&TrayStatus::new(
+            TrayState::TunnelDrift,
+            Some("cuihaitao"),
+            Some(std::net::Ipv4Addr::new(10, 240, 0, 8)),
+            "wg-meshlet",
+        ));
+        let response = handle(
+            &dir,
+            &SystemBackend::new().with_interface("wg-meshlet"),
+            &cache,
+            Request::Status,
+        );
+        assert!(response.ok);
+        assert_eq!(response.data["state"], "Meshlet tunnel drift");
+        assert_ne!(response.data["tooltip"], "stale");
+        assert!(response.data.get("updated_at").is_some());
+    }
+
+    #[test]
     fn config_never_emits_secret_fields_or_section_keys() {
         let dir = state_dir();
         let root = dir.parent().unwrap();
@@ -221,6 +289,7 @@ mod tests {
         let response = handle(
             &dir,
             &SystemBackend::new().with_interface("wg-meshlet"),
+            &StatusCache::default(),
             Request::DirectPeers,
         );
         assert!(response.ok);
@@ -233,6 +302,7 @@ mod tests {
         let response = handle(
             &dir,
             &SystemBackend::new().with_interface("wg-meshlet"),
+            &StatusCache::default(),
             Request::Versions,
         );
         assert!(response.ok);
@@ -251,6 +321,7 @@ mod tests {
         let response = handle(
             &dir,
             &SystemBackend::new().with_interface("wg-meshlet"),
+            &StatusCache::default(),
             Request::Versions,
         );
         assert_eq!(response.data["self_name"], "alpha");
