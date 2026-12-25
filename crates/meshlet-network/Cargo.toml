@@ -23,6 +23,10 @@ tracing = { workspace = true }
 # per platform instead of a subprocess whose text has to be parsed and whose
 # labels are localized. `gateway` brings default-route information with it.
 netdev = { version = "0.48", default-features = false, features = ["gateway"] }
+# SHA-256 contract check for the pinned WireGuardNT SDK dll (NT_DLL_SHA256_AMD64).
+# `sha256_hex` is pure Rust and compiled on all platforms, so sha2 must not be
+# gated behind cfg(windows) or Linux/macOS builds fail to resolve the import.
+sha2 = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
@@ -73,8 +77,6 @@ windows = { workspace = true, features = [
     "Win32_System_Variant",
 ] }
 wireguard-nt = "0.5.0"
-# SHA-256 contract check for the pinned WireGuardNT SDK dll (NT_DLL_SHA256_AMD64).
-sha2 = { workspace = true }
 # wireguard-nt's SetInterface.allowed_ips/address assembly uses the ipnet types;
 # pinned to the same 2.12 line that wireguard-nt 0.5.0 resolves, so no second version is pulled in.
 ipnet = "2.12"
