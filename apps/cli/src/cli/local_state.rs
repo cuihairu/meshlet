@@ -80,7 +80,7 @@ pub(crate) fn cmd_status() {
     let network: NetworkDiagnostics = agent_ipc::typed_or_exit(Request::Diagnostics, 1);
     let tunnel = network.interfaces.iter().any(|interface| {
         crate::cli::agent_diag::is_managed_interface(&interface.name)
-            && interface.state.eq_ignore_ascii_case("up")
+            && interface_is_up(&interface.state)
     });
     println!("tunnel:    {}", if tunnel { "up" } else { "down" });
 }
@@ -200,8 +200,25 @@ pub(crate) fn read_config() -> serde_json::Value {
     serde_json::Value::Object(map)
 }
 
+/// The agent's interface inventory uses `oper_state_str`, which maps
+/// `IfOperStatusUp` to `"connected"` on Windows. Accept both that and the
+/// colloquial `"up"` so `status` does not report `tunnel: down` for a live
+/// connected WireGuardNT adapter.
+fn interface_is_up(state: &str) -> bool {
+    state.eq_ignore_ascii_case("up") || state.eq_ignore_ascii_case("connected")
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn managed_interface_up_accepts_windows_connected_state() {
+        assert!(super::interface_is_up("connected"));
+        assert!(super::interface_is_up("CONNECTED"));
+        assert!(super::interface_is_up("up"));
+        assert!(!super::interface_is_up("disconnected"));
+        assert!(!super::interface_is_up(""));
+    }
+
     #[test]
     fn state_dir_uses_localappdata_meshlet() {
         let local = r"C:\Users\bob\AppData\Local";
