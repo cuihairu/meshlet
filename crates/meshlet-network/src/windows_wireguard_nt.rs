@@ -680,9 +680,14 @@ pub fn detect_nt_dll_abi(image: &[u8]) -> NtDllAbi {
 /// JSON (`Name` + `InterfaceDescription` pairs) by matching
 /// InterfaceDescription.
 ///
-/// Matching rule: InterfaceDescription is an **ASCII case-insensitive**
-/// exact match for `"<adapter_name> Tunnel"` (the wireguard-nt naming
-/// convention; evidence in the module header). Returns the matching
+/// Matching rule (both wireguard-nt ABI generations):
+/// - **ModernNameFirst (SDK 1.1)**: `WireGuardCreateAdapter(Name, TunnelType, Guid)`
+///   sets the OS interface `Name` itself to `<adapter_name>` while
+///   `InterfaceDescription` is `"<TunnelType> Tunnel"` (e.g. `"WireGuard Tunnel"`).
+/// - **LegacyPoolFirst (SDK <=1.0 / crate 0.5.0)**: OS `Name` is the pool
+///   (`"WireGuard"`) and `InterfaceDescription` is `"<adapter_name> Tunnel"`.
+///
+/// Both are ASCII case-insensitive exact matches. Returns the matching
 /// `Name`; malformed JSON / no match -> `None` (the caller handles it
 /// under fail-closed semantics, never silently falling through).
 /// The caller (batch 4) builds the JSON from the in-process `GetIfTable2`
@@ -696,15 +701,20 @@ pub fn os_alias_from_adapter_enum_json(json: &str, adapter_name: &str) -> Option
         serde_json::Value::Object(_) => vec![&value],
         _ => return None,
     };
-    let needle = format!("{adapter_name} Tunnel");
+    let legacy_needle = format!("{adapter_name} Tunnel");
     for entry in entries {
         let Some(name) = entry.get("Name").and_then(|v| v.as_str()) else {
             continue;
         };
+        // Modern ABI: NciSetAdapterName writes the adapter name into the
+        // OS interface alias itself, so no description lookup is needed.
+        if name.eq_ignore_ascii_case(adapter_name) {
+            return Some(name.to_string());
+        }
         let Some(desc) = entry.get("InterfaceDescription").and_then(|v| v.as_str()) else {
             continue;
         };
-        if desc.eq_ignore_ascii_case(&needle) {
+        if desc.eq_ignore_ascii_case(&legacy_needle) {
             return Some(name.to_string());
         }
     }
@@ -741,8 +751,8 @@ pub fn resolve_nt_os_alias(adapter_name: &str) -> Result<String, NetworkError> {
     );
     os_alias_from_adapter_enum_json(&enum_json.to_string(), adapter_name).ok_or_else(|| {
         NetworkError::ApplyRejected(format!(
-            "no nt adapter with InterfaceDescription '{adapter_name} Tunnel' in \
-             GetIfTable2 output (is the wireguard-nt adapter up?)"
+            "no nt adapter named '{adapter_name}' (or with InterfaceDescription \
+             '{adapter_name} Tunnel') in GetIfTable2 output (is the wireguard-nt adapter up?)"
         ))
     })
 }
@@ -1686,6 +1696,27 @@ mod tests {
             os_alias_from_adapter_enum_json(upper, "wg-mlt-wg-mdc44"),
             Some("WireGuard".to_string())
         );
+    }
+
+    #[test]
+    fn os_alias_matches_by_os_name_on_modern_abi() {
+        // WireGuardNT SDK 1.1 (ModernNameFirst): the OS alias itself is
+        // `wg-mlt-<handle>`, and InterfaceDescription is `WireGuard Tunnel`.
+        let json = r#"[
+            {"Name":"WLAN","InterfaceDescription":"Intel(R) Wi-Fi 6E AX211 160MHz"},
+            {"Name":"wg-mlt-wg-mdc44","InterfaceDescription":"WireGuard Tunnel"}
+        ]"#;
+        assert_eq!(
+            os_alias_from_adapter_enum_json(json, "wg-mlt-wg-mdc44"),
+            Some("wg-mlt-wg-mdc44".to_string())
+        );
+        let upper = r#"[{"Name":"WG-MLT-WG-MDC44","InterfaceDescription":"WireGuard Tunnel"}]"#;
+        assert_eq!(
+            os_alias_from_adapter_enum_json(upper, "wg-mlt-wg-mdc44"),
+            Some("WG-MLT-WG-MDC44".to_string())
+        );
+        // No cross-match with a different adapter name.
+        assert_eq!(os_alias_from_adapter_enum_json(json, "wg-mlt-other1"), None);
     }
 
     #[test]
