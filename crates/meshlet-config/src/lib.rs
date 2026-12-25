@@ -16,7 +16,8 @@ mod server;
 
 pub use agent::{
     AgentConfig, DataplaneConfig, DeviceTransportConfig, DirectConnectConfig, McpConfig,
-    ProbeConfig, SshConfigSyncConfig, TrayConfig, TunnelBackend, UpgradeConfig,
+    ProbeConfig, ServicePublishConfig, ServicesConfig, SshConfigSyncConfig, TrayConfig,
+    TunnelBackend, UpgradeConfig,
 };
 pub use relay_agent::{RelayAgentConfig, RelayTransportConfig};
 pub use server::{
@@ -47,6 +48,8 @@ pub enum ConfigError {
     InvalidDataPlane(String),
     #[error("invalid upgrade config: {0}")]
     InvalidUpgrade(String),
+    #[error("invalid services config: {0}")]
+    InvalidServices(String),
     #[error("missing required field: {0}")]
     MissingField(String),
 }

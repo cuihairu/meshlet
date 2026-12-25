@@ -57,6 +57,7 @@ pub use punch::{
     MAX_OPEN_PUNCH_SESSIONS, PUNCH_SESSION_TTL_ROUNDS,
 };
 pub use report::{
-    endpoint_candidates, peer_endpoints_for, peer_endpoints_for_with_observed, peer_versions_for,
-    public_candidate, DeviceDirectState, DirectEndpointReport, PeerEndpoints, PeerVersion,
+    endpoint_candidates, peer_endpoints_for, peer_endpoints_for_with_hosts,
+    peer_endpoints_for_with_observed, peer_versions_for, public_candidate, DeviceDirectState,
+    DirectEndpointReport, HostInfo, PeerEndpoints, PeerVersion, PublishedService,
 };

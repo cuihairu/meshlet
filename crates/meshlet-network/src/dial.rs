@@ -20,6 +20,7 @@
 //! "Direct node / Connect node..." submenu reads it too (same data path as the `peers` command:
 //! both come from the agent's direct-probe cycle reading the kernel).
 
+use meshlet_domain::HostInfo;
 use std::path::{Path, PathBuf};
 
 /// Direct dial request (CLI → agent).
@@ -86,6 +87,9 @@ pub struct DirectPeerView {
     pub endpoint: String,
     /// The most recent handshake as Unix seconds; `None` when there has been no handshake.
     pub last_handshake_at: Option<u64>,
+    /// Peer OS / version / published services registered with the hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_info: Option<HostInfo>,
 }
 
 /// SEL-002 direct endpoint switch event (appended by [`direct_switch_events_path`]).
@@ -414,6 +418,7 @@ mod tests {
             rtt_source: None,
             endpoint: String::new(),
             last_handshake_at: None,
+            host_info: None,
         }];
         write_direct_peers(&dir, &views).unwrap();
         assert_eq!(load_direct_peers(&dir), Some(views));

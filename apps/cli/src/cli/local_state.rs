@@ -54,6 +54,37 @@ pub(crate) fn cmd_info() {
     println!("status:    {state}");
 }
 
+/// Chinese label for a structured status row emitted by the agent.
+fn status_detail_label(key: &str) -> String {
+    match key {
+        "device" => "设备".into(),
+        "state" => "状态".into(),
+        "control" => "控制通道".into(),
+        "data_plane" => "数据面".into(),
+        "route" => "流量路径".into(),
+        _ => key.to_string(),
+    }
+}
+
+/// Human-readable text for a structured status row value.
+fn status_detail_text(key: &str, value: &str) -> String {
+    match (key, value) {
+        ("state", "online") => "在线".into(),
+        ("state", "tunnel_only") => "仅隧道（控制通道失效）".into(),
+        ("state", "tunnel_drift") => "隧道异常".into(),
+        ("state", "offline") => "已断开".into(),
+        ("control", "ok") => "正常".into(),
+        ("control", "down") => "异常".into(),
+        ("data_plane", "consistent") => "与服务端期望一致".into(),
+        ("data_plane", "handshake_fresh") => "本机握手新鲜（上报过期）".into(),
+        ("data_plane", "drift") => "与服务端期望不一致（重放中）".into(),
+        ("data_plane", "stale") => "握手过期".into(),
+        ("data_plane", "no_evidence") => "无新鲜隧道证据".into(),
+        ("route", "relay") => "经 VPS 中继".into(),
+        _ => value.to_string(),
+    }
+}
+
 pub(crate) fn cmd_status() {
     // The agent answers `ping` only when its IPC listener is alive, so a
     // successful reply *is* the liveness check — no local `tasklist` probe.
@@ -65,13 +96,30 @@ pub(crate) fn cmd_status() {
         .and_then(|v| v.as_str())
         .unwrap_or("unknown");
     let tooltip = status.get("tooltip").and_then(|v| v.as_str()).unwrap_or("");
+    let details = status
+        .get("details")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
 
     println!(
         "agent:     {}",
         if agent_alive { "running" } else { "stopped" }
     );
     println!("state:     {state}");
-    if !tooltip.is_empty() {
+    if !details.is_empty() {
+        for row in details {
+            let Some(key) = row.get("key").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let value = row.get("value").and_then(|v| v.as_str()).unwrap_or("");
+            println!(
+                "{:<10}{}",
+                format!("{}:", status_detail_label(key)),
+                status_detail_text(key, value)
+            );
+        }
+    } else if !tooltip.is_empty() {
         println!("detail:    {tooltip}");
     }
 

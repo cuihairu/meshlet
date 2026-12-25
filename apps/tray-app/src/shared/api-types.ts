@@ -17,11 +17,23 @@ export type StatusTier = 'online' | 'degraded' | 'error' | 'offline';
 export type StatusSource = 'socket' | 'files' | 'wireguard' | 'unknown';
 
 /** `get_status`. */
+/** One structured status row from the agent (split from the compound tooltip). */
+export interface StatusDetailView {
+  /** `device` | `state` | `control` | `data_plane` | `route` */
+  key: string;
+  /** Machine value, or raw text for `device`. */
+  value: string;
+  /** true = healthy, false = fault, null = neutral. */
+  ok: boolean | null;
+}
+
 export interface StatusReport {
   /** Producer state sentence, e.g. `Meshlet online`. */
   state: string;
   /** Human-readable one-liner for the tray tooltip. */
   tooltip: string;
+  /** Structured breakdown of `tooltip`, derived from real agent signals. */
+  details: StatusDetailView[];
   /** Bucket derived from `state` by the tray. */
   tier: StatusTier;
   /** Where the reading came from. */
@@ -31,6 +43,18 @@ export interface StatusReport {
 }
 
 /** `get_config` — the subset of `agent.toml` the settings window edits. */
+/** Live MCP listener status (`get_mcp_status`), from `mcp.json` + loopback probe. */
+export interface McpStatusView {
+  running: boolean;
+  listen_ip: string;
+  port: number | null;
+  url: string | null;
+  pid: number | null;
+  configured_enabled: boolean;
+  configured_port: number;
+  reason: 'ok' | 'disabled' | 'not_restarted' | 'port_not_listening';
+}
+
 export interface ConfigView {
   server_url: string;
   device_name: string;
@@ -141,6 +165,45 @@ export interface VersionsSnapshot {
   peers: NodeVersion[];
 }
 
+/** One service advertised by a peer node (mirrors `meshlet_domain::PublishedService`). */
+export interface PublishedServiceView {
+  name: string;
+  port: number;
+  protocol: string;
+  launch: string;
+  allow_ips: string[];
+}
+
+/** Peer OS identity and published services (mirrors `meshlet_domain::HostInfo`). */
+export interface HostInfoView {
+  os: string;
+  os_version: string;
+  services: PublishedServiceView[];
+}
+
+/** One local service registration in the "published services" view. */
+export interface ServicePublishView {
+  name: string;
+  port: number;
+  protocol: string;
+  launch: string;
+  enabled: boolean;
+  allow_ips: string[];
+  /** Whether the local loopback port is currently listening. */
+  listening: boolean;
+  /** Whether this service is registered with the hub right now. */
+  advertised: boolean;
+}
+
+/** `get_host_info` / `refresh_host_info` / `save_published_services`. */
+export interface HostInfoSnapshotView {
+  os: string;
+  os_version: string;
+  services: ServicePublishView[];
+  /** Unix ms of the last successful heartbeat carrying this info. */
+  reported_at_ms: number | null;
+}
+
 /** Direct-link mode of one peer. */
 export type DirectMode = 'p2p_direct' | 'direct_pending' | 'hub_relay';
 
@@ -165,6 +228,8 @@ export interface DirectPeerView {
   endpoint: string;
   /** Most recent handshake, Unix seconds; `null` = no handshake yet. */
   last_handshake_at: number | null;
+  /** Peer OS / version / published services registered with the hub; absent on old agents. */
+  host_info?: HostInfoView;
 }
 
 /** `get_commands` — one CLI command entry. */
@@ -356,4 +421,43 @@ export interface DoctorRepairOutcome {
   code: string;
   reason: string;
   retry_after_secs: number;
+}
+
+/** Localize a structured status row key emitted by the agent. */
+export function statusDetailLabel(lang: 'zh' | 'en', key: string): string {
+  const labels: Record<string, [string, string]> = {
+    device: ['设备', 'Device'],
+    state: ['状态', 'Status'],
+    control: ['控制通道', 'Control channel'],
+    data_plane: ['数据面', 'Data plane'],
+    route: ['流量路径', 'Traffic route'],
+  };
+  return labels[key]?.[lang === 'zh' ? 0 : 1] ?? key;
+}
+
+/** Localize a structured status row value; `device` is already display text. */
+export function statusDetailText(lang: 'zh' | 'en', key: string, value: string): string {
+  const values: Record<string, Record<string, [string, string]>> = {
+    state: {
+      online: ['在线', 'Online'],
+      tunnel_only: ['仅隧道（控制通道失效）', 'Tunnel only (control down)'],
+      tunnel_drift: ['隧道异常', 'Tunnel drift'],
+      offline: ['已断开', 'Offline'],
+    },
+    control: {
+      ok: ['正常', 'OK'],
+      down: ['异常', 'Down'],
+    },
+    data_plane: {
+      consistent: ['与服务端期望一致', 'Matches server expectation'],
+      handshake_fresh: ['本机握手新鲜（上报过期）', 'Handshake fresh (report stale)'],
+      drift: ['与服务端期望不一致（重放中）', 'Kernel drift (replaying)'],
+      stale: ['握手过期', 'Handshake stale'],
+      no_evidence: ['无新鲜隧道证据', 'No fresh tunnel evidence'],
+    },
+    route: {
+      relay: ['经 VPS 中继', 'Via VPS relay'],
+    },
+  };
+  return values[key]?.[value]?.[lang === 'zh' ? 0 : 1] ?? value;
 }

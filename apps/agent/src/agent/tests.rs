@@ -41,6 +41,7 @@ mod tests {
             },
             ssh_config_sync: meshlet_config::SshConfigSyncConfig::OFF,
             mcp: meshlet_config::McpConfig::OFF,
+            services: meshlet_config::ServicesConfig::OFF,
         }
     }
 
@@ -539,6 +540,7 @@ mod tests {
                 )],
                 punch_suitability: None,
                 candidate_origins: vec![],
+                host_info: None,
             },
             meshlet_domain::PeerEndpoints {
                 device_id: meshlet_domain::DeviceId("b".into()),
@@ -551,6 +553,7 @@ mod tests {
                 )],
                 punch_suitability: None,
                 candidate_origins: vec![],
+                host_info: None,
             },
         ];
         let links = vec![DirectLinkStatus {

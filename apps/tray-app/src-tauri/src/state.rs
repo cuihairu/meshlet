@@ -30,7 +30,7 @@ pub(crate) fn icon_for_state(state: &str) -> (&'static str, &'static str) {
 // ── Settings window navigation (deep links, pure testable functions) ───────────────────────────────
 /// Whitelist of navigation targets accepted by `__gotoZone`: 4 tabs + the diagnostics anchor + the connection tab's Peers.
 const GOTO_ZONES: &[&str] = &[
-    "conn", "direct", "diag", "cmd", "gen", "routes", "ifaces", "wg", "peers",
+    "conn", "direct", "diag", "cmd", "gen", "svc", "routes", "ifaces", "wg", "peers",
 ];
 
 /// Navigation JS (testable): whitelist-validated; `zone` comes from menu/popup callers and is
@@ -199,6 +199,7 @@ mod tests {
         assert_eq!(js, "window.__gotoZone && window.__gotoZone(\"routes\")");
         assert!(goto_zone_js("peers").is_some());
         assert!(goto_zone_js("conn").is_some());
+        assert!(goto_zone_js("svc").is_some());
     }
 
     #[test]

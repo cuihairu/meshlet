@@ -30,6 +30,7 @@ pub(super) fn direct_peer_views(
                 rtt_source: link.and_then(|l| l.rtt_source.clone()),
                 endpoint: link.map(|l| l.endpoint.clone()).unwrap_or_default(),
                 last_handshake_at: link.and_then(|l| l.last_handshake_at),
+                host_info: c.host_info.clone(),
             }
         })
         .collect()

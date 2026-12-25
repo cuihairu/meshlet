@@ -741,6 +741,7 @@ mod tests {
             endpoints: endpoints.to_vec(),
             punch_suitability: None,
             candidate_origins: vec![],
+            host_info: None,
         }
     }
 

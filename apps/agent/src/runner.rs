@@ -139,6 +139,7 @@ pub fn run<F: FnOnce()>(
         agent.status_cache(),
         agent.versions_cache(),
         agent.doctor_runtime(),
+        agent.host_info_cache(),
     ));
     on_ready();
     match shutdown {

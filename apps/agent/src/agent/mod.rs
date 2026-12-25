@@ -204,6 +204,8 @@ pub struct Agent {
     /// Live build-version snapshot served by local IPC; updated on every
     /// heartbeat receipt, with this binary's own version reconciled on read.
     versions_cache: VersionsCache,
+    /// Live local OS + published services snapshot served by local IPC.
+    host_info_cache: crate::host_info::HostInfoCache,
     /// Tray state persistence (`{state_dir}/tray/`); a no-op under headless,
     /// see [`crate::tray`] and the TODO "runtime system tray icon".
     tray: TraySink,
@@ -424,6 +426,10 @@ impl Agent {
         self.versions_cache.clone()
     }
 
+    pub(crate) fn host_info_cache(&self) -> crate::host_info::HostInfoCache {
+        self.host_info_cache.clone()
+    }
+
     /// Inject a backend (for netns integration tests; production goes through
     /// [`Agent::new`]).
     #[allow(clippy::default_constructed_unit_structs)]
@@ -459,6 +465,13 @@ impl Agent {
         let notify_enabled = config.tray.notifications;
         let tray_status = StatusCache::default();
         let versions_cache = VersionsCache::default();
+        let host_info_cache = crate::host_info::HostInfoCache::default();
+        // Warm the local services snapshot before IPC opens so the tray's
+        // "published services" page has real OS/service data immediately.
+        let services =
+            crate::host_info::load_services_config(std::path::Path::new(&config.state_dir));
+        let (_info, snapshot) = crate::host_info::collect(&services);
+        host_info_cache.set(snapshot);
         // Warm the memory snapshot from the last published file so the version
         // board stays populated even before the first heartbeat with the hub.
         if let Ok(bytes) = std::fs::read(versions::versions_path(std::path::Path::new(
@@ -646,6 +659,7 @@ impl Agent {
             pending_receipts: std::collections::VecDeque::new(),
             tray_status,
             versions_cache,
+            host_info_cache,
             tray: TraySink::new(&config.state_dir),
             desktop: std::cell::RefCell::new(DesktopClient::default()),
             desktop_config: config.tray,
@@ -1042,9 +1056,12 @@ impl Agent {
         self.apply_publish(last_good.publish.as_ref());
         self.report_publish_health();
         self.apply_ssh_sync(last_good);
-        self.publish_tray(
-            TrayState::derive(decision.reason, false, self.last_handshake().is_some()),
+        let tunnel_alive = self.last_handshake().is_some();
+        self.publish_tray_with(
+            TrayState::derive(decision.reason, false, tunnel_alive),
             Some(last_good.tunnel.address),
+            false,
+            tunnel_alive,
         );
         self.maybe_self_update();
         Ok(())
@@ -1232,9 +1249,12 @@ impl Agent {
         // the `info` command: it takes the planned tunnel address
         // (`plan.tunnel.address`).
         let control_ok = self.last_heartbeat_ok.unwrap_or(true);
-        self.publish_tray(
-            TrayState::derive(decision.reason, control_ok, self.last_handshake().is_some()),
+        let tunnel_alive = self.last_handshake().is_some();
+        self.publish_tray_with(
+            TrayState::derive(decision.reason, control_ok, tunnel_alive),
             Some(plan.tunnel.address),
+            control_ok,
+            tunnel_alive,
         );
         self.maybe_self_update();
         Ok(())

@@ -2,7 +2,7 @@
 
 use meshlet_domain::{
     AliasMapping, DesiredStateStatus, Device, DeviceDirectState, DeviceId, DeviceRegistration,
-    DeviceRegistry, Invite, Ipam, LanRoute, Network, Segment, SegmentGrant,
+    DeviceRegistry, HostInfo, Invite, Ipam, LanRoute, Network, Segment, SegmentGrant,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -82,6 +82,10 @@ pub struct MeshState {
     /// ones behind the highest version. Not persisted - a hub restart is
     /// repaired by the next heartbeat of every node.
     pub device_versions: BTreeMap<DeviceId, String>,
+    /// Each node's OS identity and exposed remote-access services (SSH/RDP),
+    /// reported in every heartbeat and distributed with `PeerEndpoints`. In-memory
+    /// only: a hub restart is repaired by the next heartbeat of each node.
+    pub device_host_info: BTreeMap<DeviceId, HostInfo>,
     /// R-DIAG network diagnostics three snapshots (**in-memory state**, same
     /// discipline as `direct_states`): re-reported on every heartbeat and not
     /// persisted — persisting would only add staleness risk. A `None` report
@@ -145,6 +149,7 @@ impl MeshState {
             direct_states: BTreeMap::new(),
             device_hostnames: BTreeMap::new(),
             device_versions: BTreeMap::new(),
+            device_host_info: BTreeMap::new(),
             diagnostics: BTreeMap::new(),
             tasks: HashMap::new(),
             task_seq: 0,
@@ -354,6 +359,16 @@ impl MeshState {
         for (id, version) in &staged.device_versions {
             if staged_device_ids.contains(id) {
                 self.device_versions.insert(id.clone(), version.clone());
+            }
+        }
+        self.device_host_info.retain(|id, _| {
+            self.registry
+                .find_by_id(id)
+                .is_none_or(|d| d.network_id != nid)
+        });
+        for (id, info) in &staged.device_host_info {
+            if staged_device_ids.contains(id) {
+                self.device_host_info.insert(id.clone(), info.clone());
             }
         }
         self.diagnostics.retain(|id, _| {

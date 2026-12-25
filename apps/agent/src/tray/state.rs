@@ -4,7 +4,37 @@
 //! signals; every state carries a text equivalent (tooltip / accessible_name), never relying on
 //! color. Rendering (outline geometry and palette) lives in [`crate::tray::icon`].
 
+use std::net::Ipv4Addr;
+
+use serde::{Deserialize, Serialize};
+
 use crate::reconcile::Reason;
+
+/// One structured status row emitted by the agent over local IPC.
+///
+/// The compound tooltip sentence ("Meshlet「x」 IP：在线：控制通道正常，数据面与服务端期望一致（流量经 VPS 中继）")
+/// is split into stable keys so the tray UI and CLI can render separate,
+/// scannable lines instead of one long run-on string.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusDetail {
+    /// Stable key: `device` | `state` | `control` | `data_plane` | `route`.
+    pub key: String,
+    /// Machine value (localized by consumers), or raw text for `device`.
+    pub value: String,
+    /// `Some(true)` = healthy, `Some(false)` = fault, `None` = neutral.
+    #[serde(default)]
+    pub ok: Option<bool>,
+}
+
+impl StatusDetail {
+    fn new(key: &str, value: impl Into<String>, ok: Option<bool>) -> Self {
+        Self {
+            key: key.into(),
+            value: value.into(),
+            ok,
+        }
+    }
+}
 
 /// Tray state: each of the four states corresponds to a set of existing in-repo enums; no new state names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +95,63 @@ impl TrayState {
             TrayState::TunnelDrift => "隧道异常：本地内核对象与服务端期望不一致（正在重放）",
             TrayState::Offline => "已断开：无新鲜的控制通道或隧道证据",
         }
+    }
+
+    /// Structured breakdown of the tooltip sentence derived from the same
+    /// real agent-side signals used by [`TrayState::derive`].
+    pub fn detail_lines(
+        self,
+        device_name: Option<&str>,
+        virtual_ip: Option<Ipv4Addr>,
+        control_ok: bool,
+        tunnel_alive: bool,
+    ) -> Vec<StatusDetail> {
+        let mut who = device_name
+            .map(|name| format!("Meshlet「{name}」"))
+            .unwrap_or_else(|| "Meshlet".to_string());
+        if let Some(ip) = virtual_ip {
+            who.push(' ');
+            who.push_str(&ip.to_string());
+        }
+        let mut rows = vec![
+            StatusDetail::new("device", who, None),
+            StatusDetail::new(
+                "state",
+                match self {
+                    TrayState::Online => "online",
+                    TrayState::TunnelOnly => "tunnel_only",
+                    TrayState::TunnelDrift => "tunnel_drift",
+                    TrayState::Offline => "offline",
+                },
+                Some(self == TrayState::Online),
+            ),
+            StatusDetail::new(
+                "control",
+                if control_ok { "ok" } else { "down" },
+                Some(control_ok),
+            ),
+        ];
+        let (data_plane_value, data_plane_ok) = match self {
+            TrayState::Online => ("consistent", true),
+            TrayState::TunnelOnly => ("handshake_fresh", true),
+            TrayState::TunnelDrift => ("drift", false),
+            TrayState::Offline => {
+                if tunnel_alive {
+                    ("stale", false)
+                } else {
+                    ("no_evidence", false)
+                }
+            }
+        };
+        rows.push(StatusDetail::new(
+            "data_plane",
+            data_plane_value,
+            Some(data_plane_ok),
+        ));
+        if matches!(self, TrayState::Online | TrayState::TunnelOnly) {
+            rows.push(StatusDetail::new("route", "relay", None));
+        }
+        rows
     }
 }
 
@@ -131,6 +218,35 @@ mod tests {
                 "{reason:?} must render as Online"
             );
         }
+    }
+
+    #[test]
+    fn detail_lines_split_compound_tooltip_into_real_signals() {
+        let rows = TrayState::Online.detail_lines(
+            Some("cuihaitao"),
+            Some(Ipv4Addr::new(10, 240, 0, 8)),
+            true,
+            true,
+        );
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0].key, "device");
+        assert_eq!(rows[0].value, "Meshlet「cuihaitao」 10.240.0.8");
+        assert_eq!(rows[1].key, "state");
+        assert_eq!(rows[1].value, "online");
+        assert_eq!(rows[2].key, "control");
+        assert_eq!(rows[2].value, "ok");
+        assert_eq!(rows[2].ok, Some(true));
+        assert_eq!(rows[3].key, "data_plane");
+        assert_eq!(rows[3].value, "consistent");
+        assert_eq!(rows[4].key, "route");
+        assert_eq!(rows[4].value, "relay");
+
+        let drift = TrayState::TunnelDrift.detail_lines(Some("cuihaitao"), None, false, true);
+        assert_eq!(drift[2].value, "down");
+        assert_eq!(drift[2].ok, Some(false));
+        assert_eq!(drift[3].value, "drift");
+        assert_eq!(drift[3].ok, Some(false));
+        assert!(!drift.iter().any(|r| r.key == "route"));
     }
 
     #[test]

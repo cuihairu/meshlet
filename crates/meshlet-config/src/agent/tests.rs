@@ -812,3 +812,57 @@ fn dataplane_transport_defaults_off_and_validates_ws_path() {
     )
     .is_err());
 }
+
+#[test]
+fn services_default_to_disabled_ssh_and_rdp() {
+    let cfg = AgentConfig::from_toml("").unwrap();
+    assert_eq!(cfg.services.publish.len(), 2);
+    assert_eq!(cfg.services.publish[0].name, "SSH");
+    assert_eq!(cfg.services.publish[0].port, 22);
+    assert_eq!(cfg.services.publish[0].launch, "ssh");
+    assert!(!cfg.services.publish[0].enabled);
+    assert_eq!(cfg.services.publish[1].name, "RDP");
+    assert_eq!(cfg.services.publish[1].port, 3389);
+    assert_eq!(cfg.services.publish[1].launch, "rdp");
+    assert!(!cfg.services.publish[1].enabled);
+}
+
+#[test]
+fn services_publish_array_parses_allow_ips_and_launch() {
+    let cfg = AgentConfig::from_toml(
+        "server_url = \"https://cp.example.com\"\n\
+         [[services.publish]]\n\
+         name = \"SSH\"\nport = 22\nprotocol = \"tcp\"\nlaunch = \"ssh\"\n\
+         enabled = true\nallow_ips = [\"10.240.0.7\", \"10.240.0.0/16\"]\n\
+         [[services.publish]]\n\
+         name = \"Gitea\"\nport = 3000\nlaunch = \"http\"\nenabled = false\n",
+    )
+    .unwrap();
+    assert_eq!(cfg.services.publish.len(), 2);
+    assert_eq!(cfg.services.publish[0].name, "SSH");
+    assert!(cfg.services.publish[0].enabled);
+    assert_eq!(
+        cfg.services.publish[0].allow_ips,
+        vec!["10.240.0.7", "10.240.0.0/16"]
+    );
+    assert_eq!(cfg.services.publish[1].protocol, "tcp");
+    assert_eq!(cfg.services.publish[1].launch, "http");
+    assert!(cfg.services.publish[1].allow_ips.is_empty());
+}
+
+#[test]
+fn services_reject_invalid_entries() {
+    let invalid = [
+        "[[services.publish]]\nname = \"\"\nport = 22",
+        "[[services.publish]]\nname = \"SSH\"\nport = 0",
+        "[[services.publish]]\nname = \"SSH\"\nport = 22\nprotocol = \"udp\"",
+        "[[services.publish]]\nname = \"SSH\"\nport = 22\nlaunch = \"exec\"",
+    ];
+    for toml in invalid {
+        let err = AgentConfig::from_toml(toml).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::InvalidServices(_)),
+            "{toml}: {err}"
+        );
+    }
+}

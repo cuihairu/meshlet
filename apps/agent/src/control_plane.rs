@@ -256,7 +256,13 @@ impl ControlPlane {
         self.spawn(async move {
             let ok = tokio::select! {
                 res = tokio::task::spawn_blocking(move || {
-                    job.prepared.send(&job.server_url, &job.token, &job.compat).is_ok()
+                    match job.prepared.send(&job.server_url, &job.token, &job.compat) {
+                        Ok(()) => true,
+                        Err(error) => {
+                            tracing::warn!(error = %error, "heartbeat not delivered");
+                            false
+                        }
+                    }
                 }) => res.unwrap_or(false),
                 _ = cancel.cancelled() => return,
             };

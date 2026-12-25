@@ -53,6 +53,11 @@ pub enum Request {
     /// DNS probes + classification, returning a `NetCheckVerdict`. Probing runs
     /// in the agent so the CLI never spawns `ping`/`wg`/`sc` itself.
     Netcheck,
+    /// Local OS identity and published services snapshot (in-memory cache).
+    HostInfo,
+    /// Re-read `[[services.publish]]` from agent.toml and refresh the in-memory
+    /// host/services snapshot (used after the tray edits the config).
+    RefreshHostInfo,
 }
 
 impl Request {
@@ -69,6 +74,8 @@ impl Request {
             Request::DoctorCheck => "doctor_check",
             Request::DoctorRepair { .. } => "doctor_repair",
             Request::Netcheck => "netcheck",
+            Request::HostInfo => "host_info",
+            Request::RefreshHostInfo => "refresh_host_info",
         }
     }
 }

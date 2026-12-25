@@ -5,12 +5,32 @@ use crate::desktop::{desktop_trigger, DesktopPublish, DesktopTrigger};
 
 impl super::Agent {
     pub fn publish_tray(&self, state: TrayState, virtual_ip: Option<std::net::Ipv4Addr>) {
+        let tunnel_alive = matches!(state, TrayState::Online | TrayState::TunnelOnly);
+        self.publish_tray_with(state, virtual_ip, true, tunnel_alive);
+    }
+
+    /// Publish the tray state together with the real control-channel and
+    /// data-plane signals that produced it, so the UI can show separate rows
+    /// instead of one compound sentence.
+    pub fn publish_tray_with(
+        &self,
+        state: TrayState,
+        virtual_ip: Option<std::net::Ipv4Addr>,
+        control_ok: bool,
+        tunnel_alive: bool,
+    ) {
         let status = TrayStatus::new(
             state,
             self.device_name.as_deref(),
             virtual_ip,
             &self.dataplane.interface,
-        );
+        )
+        .with_details(state.detail_lines(
+            self.device_name.as_deref(),
+            virtual_ip,
+            control_ok,
+            tunnel_alive,
+        ));
         // Live source first: local IPC / MCP answer from memory, never from a
         // file whose idempotency check may skip rewriting for days.
         self.tray_status.publish(&status);

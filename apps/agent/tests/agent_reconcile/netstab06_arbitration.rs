@@ -307,6 +307,7 @@ fn wanted_peer(ns_public_key: &str) -> PeerEndpoints {
         )],
         punch_suitability: None,
         candidate_origins: vec![],
+        host_info: None,
     }
 }
 

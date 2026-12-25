@@ -15,7 +15,7 @@
 //! 503 (`dataplane_not_configured`) - the agent treats that as "plan temporarily unavailable" and
 //! retries, never treating an empty plan as "applied".
 
-use meshlet_domain::{DataplaneEvidence, PeerEndpoints, PeerVersion};
+use meshlet_domain::{DataplaneEvidence, HostInfo, PeerEndpoints, PeerVersion};
 use meshlet_network::DevicePlan;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -259,6 +259,7 @@ pub fn heartbeat(
     direct_links: Vec<meshlet_domain::DirectLinkStatus>,
     diagnostics: Option<meshlet_network::NetworkDiagnostics>,
     hostname: Option<String>,
+    host_info: Option<HostInfo>,
     netcheck_reports: Option<&[meshlet_network::NetCheckReport]>,
     compat: &HubCompat,
 ) -> Result<HeartbeatReceipt, String> {
@@ -276,6 +277,7 @@ pub fn heartbeat(
             "diagnostics": diagnostics,
             "hostname": hostname,
             "agent_version": agent_version,
+            "host_info": host_info,
         });
         if let Some(reports) = reports {
             payload["netcheck_reports"] = serde_json::to_value(reports)

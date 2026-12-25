@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use super::env::EnvProbe;
 use super::icon::IconSize;
 use super::png::png_encode;
-use super::state::TrayState;
+use super::state::{StatusDetail, TrayState};
 
 /// State + text equivalents.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +17,8 @@ pub struct TrayStatus {
     pub state: TrayState,
     /// Tooltip (shown on panel hover; carries the device name and a full sentence of explanation).
     pub tooltip: String,
+    /// Structured breakdown of the tooltip, derived from real agent signals.
+    pub details: Vec<StatusDetail>,
     /// Accessibility short name.
     pub accessible_name: &'static str,
 }
@@ -39,11 +41,25 @@ impl TrayStatus {
             who.push(' ');
             who.push_str(&ip.to_string());
         }
+        let details = state.detail_lines(
+            device_name,
+            virtual_ip,
+            true,
+            matches!(state, TrayState::Online | TrayState::TunnelOnly),
+        );
         Self {
             tooltip: format!("Meshlet{who}：{}", state.tooltip()),
+            details,
             state,
             accessible_name: state.accessible_name(),
         }
+    }
+
+    /// Replace the structured breakdown with lines derived from real signals
+    /// (control channel health, data-plane state, tunnel handshake).
+    pub fn with_details(mut self, details: Vec<StatusDetail>) -> Self {
+        self.details = details;
+        self
     }
 }
 
@@ -101,6 +117,7 @@ impl TraySink {
         let body = serde_json::json!({
             "state": status.state.accessible_name(),
             "tooltip": status.tooltip,
+            "details": status.details,
             "icon_16": "icon-16.png",
             "icon_24": "icon-24.png",
             "updated_at": chrono::Utc::now().to_rfc3339(),

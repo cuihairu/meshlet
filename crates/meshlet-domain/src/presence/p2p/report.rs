@@ -127,6 +127,66 @@ pub fn endpoint_candidates(
     out
 }
 
+/// One service a node publishes to the mesh (advertised only when the local
+/// opt-in switch is on and the port is actually listening).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PublishedService {
+    /// Display/service name (e.g. `SSH`, `RDP`, `HTTP`, `Gitea`).
+    pub name: String,
+    /// TCP port on the publisher's overlay address.
+    pub port: u16,
+    /// Transport protocol (`tcp` by default).
+    #[serde(default = "default_service_protocol")]
+    pub protocol: String,
+    /// How a peer opens this service: `ssh` | `rdp` | `http` | `copy`.
+    #[serde(default)]
+    pub launch: String,
+    /// Allowed client IPs / CIDRs (overlay or underlay). Empty = any mesh peer.
+    #[serde(default)]
+    pub allow_ips: Vec<String>,
+}
+
+fn default_service_protocol() -> String {
+    "tcp".into()
+}
+
+impl Default for PublishedService {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            port: 0,
+            protocol: default_service_protocol(),
+            launch: String::new(),
+            allow_ips: Vec::new(),
+        }
+    }
+}
+
+/// Node OS identity and exposed services, reported by the agent in its
+/// heartbeat and registered in the hub's in-memory state so other nodes can
+/// display the peer's system/version and launch allowed services directly.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct HostInfo {
+    /// Human-readable OS label (e.g. `Windows 11 Pro`, `macOS`, `Ubuntu`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub os: String,
+    /// OS version / build (e.g. `10.0.22631`, `15.3`, `24.04`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub os_version: String,
+    /// Services this node currently publishes to the mesh.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<PublishedService>,
+}
+
+impl HostInfo {
+    /// An empty value means "not reported" (legacy agent / no observation yet).
+    pub fn is_empty(&self) -> bool {
+        self.os.is_empty() && self.os_version.is_empty() && self.services.is_empty()
+    }
+}
+
 /// Per-node direct-connect info the hub sends to the agent (item of `GET .../peers/endpoints`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -157,8 +217,12 @@ pub struct PeerEndpoints {
     /// provenance tracked; never a switching input on its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidate_origins: Vec<CandidateOriginEntry>,
+    /// Peer OS / version / SSH / RDP status registered with the hub by that
+    /// peer's agent. `None` for a node that has not reported host info yet;
+    /// `#[serde(default)]` keeps both old hubs and old agents compatible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_info: Option<HostInfo>,
 }
-
 /// One node's reported build version (item of the heartbeat response's
 /// `peers` list). `agent_version` is `None` for an agent that did not report
 /// one - an older build, or one that just restarted - and that absence is kept
@@ -234,6 +298,28 @@ pub fn peer_endpoints_for_with_observed(
     devices: &[Device],
     direct: &BTreeMap<DeviceId, DeviceDirectState>,
     observed: &BTreeMap<String, SocketAddrV4>,
+) -> Vec<PeerEndpoints> {
+    peer_endpoints_for_with_hosts(
+        scope_cidr,
+        self_id,
+        devices,
+        direct,
+        observed,
+        &BTreeMap::new(),
+    )
+}
+
+/// Same aggregation as [`peer_endpoints_for_with_observed`], additionally
+/// attaching each peer's registered [`HostInfo`] (OS / version / SSH / RDP) so
+/// the receiving agent's tray can show peer systems and launch remote tools.
+/// An empty map degrades to the exact previous behaviour.
+pub fn peer_endpoints_for_with_hosts(
+    scope_cidr: Ipv4Cidr,
+    self_id: &DeviceId,
+    devices: &[Device],
+    direct: &BTreeMap<DeviceId, DeviceDirectState>,
+    observed: &BTreeMap<String, SocketAddrV4>,
+    host_info: &BTreeMap<DeviceId, HostInfo>,
 ) -> Vec<PeerEndpoints> {
     // Plan C (same-NAT suppression): the hub observed this device's own public
     // IP at heartbeat time. A peer whose public candidate shares that IP is
@@ -344,6 +430,10 @@ pub fn peer_endpoints_for_with_observed(
                 origin: origins.remove(c).unwrap_or_else(|| origin_of(c)),
             })
             .collect();
+        let host_info = host_info
+            .get(&device.id)
+            .filter(|info| !info.is_empty())
+            .cloned();
         out.push(PeerEndpoints {
             device_id: device.id.clone(),
             public_key: device.public_key.clone(),
@@ -352,6 +442,7 @@ pub fn peer_endpoints_for_with_observed(
             endpoints,
             punch_suitability: report.punch_suitability,
             candidate_origins,
+            host_info,
         });
     }
     out.sort_by(|a, b| a.device_id.cmp(&b.device_id));
@@ -935,6 +1026,8 @@ mod tests {
             endpoints: vec![lan("192.168.1.2", 51821), public("203.0.113.1", 51821)],
             punch_suitability: None,
             candidate_origins: vec![],
+
+            host_info: None,
         }];
         let json = serde_json::to_string(&list).unwrap();
         assert_eq!(
@@ -1071,5 +1164,70 @@ mod tests {
         let parsed: PeerVersion =
             serde_json::from_str(r#"{"device_id":"dev-b","name":"edge-b"}"#).unwrap();
         assert_eq!(parsed.agent_version, None);
+    }
+
+    #[test]
+    fn peer_endpoints_attaches_host_info_only_to_reporting_peers() {
+        use super::peer_endpoints_for_with_hosts;
+        use crate::{HostInfo, PublishedService};
+        let devices = vec![
+            device("dev-a", "10.240.0.2", DeviceStatus::Active),
+            device("dev-b", "10.240.0.3", DeviceStatus::Active),
+        ];
+        let mut hosts = BTreeMap::new();
+        hosts.insert(
+            DeviceId("dev-a".into()),
+            HostInfo {
+                os: "Windows 11 Pro".into(),
+                os_version: "24H2 (22631)".into(),
+                services: vec![PublishedService {
+                    name: "SSH".into(),
+                    port: 22,
+                    protocol: "tcp".into(),
+                    launch: "ssh".into(),
+                    allow_ips: vec!["10.240.0.0/16".into()],
+                }],
+            },
+        );
+        let mut direct = BTreeMap::new();
+        direct.insert(
+            DeviceId("dev-a".into()),
+            DeviceDirectState {
+                observed_ip: Some("203.0.113.1".parse().unwrap()),
+                report: Some(report(51820, &["192.168.1.2"])),
+                links: Vec::new(),
+            },
+        );
+        direct.insert(
+            DeviceId("dev-b".into()),
+            DeviceDirectState {
+                observed_ip: Some("203.0.113.2".parse().unwrap()),
+                report: Some(report(51820, &["192.168.1.3"])),
+                links: Vec::new(),
+            },
+        );
+        let list = peer_endpoints_for_with_hosts(
+            cidr(OVERLAY),
+            &DeviceId("dev-self".into()),
+            &devices,
+            &direct,
+            &BTreeMap::new(),
+            &hosts,
+        );
+        assert_eq!(list.len(), 2);
+        let a = list
+            .iter()
+            .find(|p| p.device_id == DeviceId("dev-a".into()))
+            .unwrap();
+        let b = list
+            .iter()
+            .find(|p| p.device_id == DeviceId("dev-b".into()))
+            .unwrap();
+        assert_eq!(a.host_info.as_ref().unwrap().os, "Windows 11 Pro");
+        assert_eq!(a.host_info.as_ref().unwrap().services[0].port, 22);
+        assert!(b.host_info.is_none());
+        let json = serde_json::to_string(&list).unwrap();
+        assert!(json.contains("10.240.0.0/16"));
+        assert!(json.contains("Windows 11 Pro"));
     }
 }

@@ -29,6 +29,7 @@ meshlet-api-types = { workspace = true }
 meshlet-local-ipc = { workspace = true }
 meshlet-network = { workspace = true }
 meshlet-domain = { workspace = true }
+meshlet-updater = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
@@ -45,3 +46,4 @@ windows-sys = { workspace = true, features = [
 [dev-dependencies]
 # Mock runtime for the contract tests (MockRuntime is platform-independent, so both the host and cross-check legs compile).
 tauri = { version = "2", features = ["test"] }
+meshlet-config = { workspace = true }

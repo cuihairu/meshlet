@@ -32,6 +32,7 @@ fn agent_config(server_url: &str, state_dir: &std::path::Path) -> AgentConfig {
         },
         ssh_config_sync: meshlet_config::SshConfigSyncConfig::OFF,
         mcp: meshlet_config::McpConfig::OFF,
+        services: meshlet_config::ServicesConfig::OFF,
     }
 }
 

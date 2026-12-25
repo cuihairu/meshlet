@@ -790,6 +790,48 @@ pub(crate) fn rebuild_config(
     out
 }
 
+/// Replace only the `[services]` / `[[services.publish]]` section of agent.toml,
+/// leaving every other section and comment untouched. The service list is
+/// written as an array of tables so `[[services.publish]]` parses cleanly.
+pub(crate) fn replace_services_section(
+    text: &str,
+    services: &[meshlet_api_types::ServicePublishView],
+) -> String {
+    let mut out = String::new();
+    let mut skipping = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            skipping = trimmed == "[services]" || trimmed == "[[services.publish]]";
+            if skipping {
+                continue;
+            }
+        }
+        if skipping {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if !services.is_empty() {
+        out.push('\n');
+        for service in services {
+            out.push_str("[[services.publish]]\n");
+            out.push_str(&format!("name = {}\n", quote(&service.name)));
+            out.push_str(&format!("port = {}\n", service.port));
+            out.push_str(&format!("protocol = {}\n", quote(&service.protocol)));
+            out.push_str(&format!("launch = {}\n", quote(&service.launch)));
+            out.push_str(&format!("enabled = {}\n", service.enabled));
+            let ips: Vec<String> = service.allow_ips.iter().map(|ip| quote(ip)).collect();
+            out.push_str(&format!("allow_ips = [{}]\n", ips.join(", ")));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1555,5 +1597,47 @@ mod tests {
             parse_section_key(&rebuilt, "upgrade", "check_interval_secs"),
             Some("900".into())
         );
+    }
+
+    #[test]
+    fn replacing_services_section_preserves_other_sections() {
+        let existing = "server_url = \"https://hub\"\n\n\
+                        [upgrade]\nenabled = true\ncheck_interval_secs = 900\n\n\
+                        [[services.publish]]\nname = \"SSH\"\nport = 22\n\
+                        enabled = false\nallow_ips = []\n\n\
+                        [tray]\nnotifications = false\n";
+        let updated = replace_services_section(
+            existing,
+            &[meshlet_api_types::ServicePublishView {
+                name: "SSH".into(),
+                port: 22,
+                protocol: "tcp".into(),
+                launch: "ssh".into(),
+                enabled: true,
+                allow_ips: vec!["10.240.0.7".into(), "10.240.0.0/16".into()],
+                listening: true,
+                advertised: true,
+            }],
+        );
+        assert!(updated.contains("server_url = \"https://hub\""));
+        assert!(updated.contains("[upgrade]"));
+        assert!(updated.contains("[tray]"));
+        assert_eq!(updated.matches("[[services.publish]]").count(), 1);
+        assert!(updated.contains("enabled = true"));
+        assert!(updated.contains("allow_ips = [\"10.240.0.7\", \"10.240.0.0/16\"]"));
+        // The round-trip must parse cleanly with the agent's own TOML parser.
+        let parsed = meshlet_config::AgentConfig::from_toml(&updated).unwrap();
+        assert_eq!(parsed.services.publish.len(), 1);
+        assert!(parsed.services.publish[0].enabled);
+        assert_eq!(parsed.services.publish[0].allow_ips.len(), 2);
+    }
+
+    #[test]
+    fn replacing_services_section_with_empty_list_removes_all_entries() {
+        let existing = "server_url = \"https://hub\"\n\
+                        [[services.publish]]\nname = \"SSH\"\nport = 22\n";
+        let updated = replace_services_section(existing, &[]);
+        assert!(!updated.contains("[[services.publish]]"));
+        assert!(updated.contains("server_url"));
     }
 }

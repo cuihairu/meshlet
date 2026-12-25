@@ -64,6 +64,23 @@ impl StatusTier {
     }
 }
 
+/// One structured status line from the agent (machine-readable key + value).
+///
+/// Used to display a compound state sentence as separate, scannable rows
+/// (device/IP, overall state, control channel, data plane, traffic route).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusDetailView {
+    /// Stable key: `device` | `state` | `control` | `data_plane` | `route`.
+    #[serde(default)]
+    pub key: String,
+    /// Machine value (localized by the UI/CLI), or raw text for `device`.
+    #[serde(default)]
+    pub value: String,
+    /// `Some(true)` = healthy, `Some(false)` = fault, `None` = neutral.
+    #[serde(default)]
+    pub ok: Option<bool>,
+}
+
 /// `get_status` — the agent's live status document plus fields the tray adds.
 ///
 /// `state` and `tooltip` come from the agent's live status cache over local IPC,
@@ -79,6 +96,9 @@ pub struct StatusReport {
     /// Human-readable one-liner the tray tooltip shows.
     #[serde(default)]
     pub tooltip: String,
+    /// Structured breakdown of the compound `tooltip` sentence.
+    #[serde(default)]
+    pub details: Vec<StatusDetailView>,
     /// Bucket for this report, derived from `state`.
     pub tier: StatusTier,
     /// Where the reading came from: the agent socket, or files on disk.
@@ -270,6 +290,70 @@ pub struct VersionsSnapshot {
     pub peers: Vec<NodeVersion>,
 }
 
+/// One service advertised by a peer node (wire-compatible with `meshlet_domain::PublishedService`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublishedServiceView {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default = "default_tcp")]
+    pub protocol: String,
+    #[serde(default)]
+    pub launch: String,
+    #[serde(default)]
+    pub allow_ips: Vec<String>,
+}
+
+fn default_tcp() -> String {
+    "tcp".into()
+}
+
+/// Peer OS identity and published services (wire-compatible with `meshlet_domain::HostInfo`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostInfoView {
+    #[serde(default)]
+    pub os: String,
+    #[serde(default)]
+    pub os_version: String,
+    #[serde(default)]
+    pub services: Vec<PublishedServiceView>,
+}
+
+/// One local service registration in the tray's "published services" view.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServicePublishView {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default = "default_tcp")]
+    pub protocol: String,
+    #[serde(default)]
+    pub launch: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub allow_ips: Vec<String>,
+    #[serde(default)]
+    pub listening: bool,
+    #[serde(default)]
+    pub advertised: bool,
+}
+
+/// `host_info` / `refresh_host_info` — local OS identity and published services.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostInfoSnapshotView {
+    #[serde(default)]
+    pub os: String,
+    #[serde(default)]
+    pub os_version: String,
+    #[serde(default)]
+    pub services: Vec<ServicePublishView>,
+    #[serde(default)]
+    pub reported_at_ms: Option<u64>,
+}
+
 /// `get_direct_peers` — one `direct-peers.json` entry: a server-side direct
 /// candidate plus the current link state.
 ///
@@ -303,6 +387,9 @@ pub struct DirectPeerView {
     /// Most recent handshake, Unix seconds. `None` = no handshake yet.
     #[serde(default)]
     pub last_handshake_at: Option<u64>,
+    /// Peer OS / version / published services registered with the hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_info: Option<HostInfoView>,
 }
 
 /// `get_commands` — one CLI command entry.

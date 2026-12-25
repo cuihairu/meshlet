@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 pub mod tray;
 
 pub use tray::{
-    CommandEntry, ConfigView, DirectPeerView, NodeVersion, PeerRow, PeersReport, SshSyncStatusView,
-    StatusReport, StatusSource, StatusTier, VersionsSnapshot,
+    CommandEntry, ConfigView, DirectPeerView, HostInfoSnapshotView, HostInfoView, NodeVersion,
+    PeerRow, PeersReport, PublishedServiceView, ServicePublishView, SshSyncStatusView,
+    StatusDetailView, StatusReport, StatusSource, StatusTier, VersionsSnapshot,
 };
 
 /// Unified error codes (§13.7, openapi.yaml `Error.error.code`).

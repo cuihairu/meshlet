@@ -201,6 +201,26 @@ struct RawAgentConfig {
     dataplane: RawDataplaneConfig,
     ssh_config_sync: Option<RawSshConfigSyncConfig>,
     mcp: Option<RawMcpConfig>,
+    services: Option<RawServicesConfig>,
+}
+
+/// Raw `[[services.publish]]` entry in agent.toml.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawServicePublishConfig {
+    name: Option<String>,
+    port: Option<u16>,
+    protocol: Option<String>,
+    launch: Option<String>,
+    enabled: Option<bool>,
+    allow_ips: Option<Vec<String>>,
+}
+
+/// Raw `[services]` section in agent.toml.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawServicesConfig {
+    publish: Option<Vec<RawServicePublishConfig>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -271,6 +291,61 @@ pub struct AgentConfig {
     /// Local MCP service (`[mcp]`): AI clients query this machine's mesh facts over loopback HTTP.
     /// **Off by default** — the listener does not open unless `enabled = true` is set explicitly (2026-11-08).
     pub mcp: McpConfig,
+    /// Services published to the mesh (`[[services.publish]]`): only when a
+    /// service is enabled AND its local port is actually listening does the
+    /// agent register it with the hub for other nodes. **Off by default.**
+    pub services: ServicesConfig,
+}
+
+/// One service registration in `agent.toml` (`[[services.publish]]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServicePublishConfig {
+    pub name: String,
+    pub port: u16,
+    pub protocol: String,
+    /// Client launch action: `ssh` | `rdp` | `http` | `copy` (empty = infer from name/port).
+    pub launch: String,
+    pub enabled: bool,
+    /// Allowed client IPs / CIDRs; empty = any mesh peer may discover it.
+    pub allow_ips: Vec<String>,
+}
+
+/// Published-service registry (defaults to SSH/RDP pre-registered but off).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServicesConfig {
+    pub publish: Vec<ServicePublishConfig>,
+}
+
+impl Default for ServicesConfig {
+    fn default() -> Self {
+        Self {
+            publish: vec![
+                ServicePublishConfig {
+                    name: "SSH".into(),
+                    port: 22,
+                    protocol: "tcp".into(),
+                    launch: "ssh".into(),
+                    enabled: false,
+                    allow_ips: Vec::new(),
+                },
+                ServicePublishConfig {
+                    name: "RDP".into(),
+                    port: 3389,
+                    protocol: "tcp".into(),
+                    launch: "rdp".into(),
+                    enabled: false,
+                    allow_ips: Vec::new(),
+                },
+            ],
+        }
+    }
+}
+
+impl ServicesConfig {
+    /// Empty registry (no pre-registered entries).
+    pub const OFF: Self = Self {
+        publish: Vec::new(),
+    };
 }
 
 /// Agent-side MCP service switches (off by default: the listener must be opened explicitly).
@@ -771,6 +846,7 @@ impl Default for AgentConfig {
             dataplane: DataplaneConfig::default(),
             ssh_config_sync: SshConfigSyncConfig::OFF,
             mcp: McpConfig::default(),
+            services: ServicesConfig::default(),
         }
     }
 }
@@ -1152,6 +1228,57 @@ impl AgentConfig {
                     port: raw_mcp.port.unwrap_or(default.mcp.port),
                 },
                 None => McpConfig::default(),
+            },
+            services: match raw.services {
+                None => default.services,
+                Some(raw_services) => {
+                    let mut publish = Vec::new();
+                    for entry in raw_services.publish.unwrap_or_default() {
+                        let name = entry.name.unwrap_or_default().trim().to_string();
+                        if name.is_empty() {
+                            return Err(ConfigError::InvalidServices(
+                                "service name must not be empty".into(),
+                            ));
+                        }
+                        let port = entry.port.unwrap_or(0);
+                        if port == 0 {
+                            return Err(ConfigError::InvalidServices(format!(
+                                "service {name}: port must be 1..=65535"
+                            )));
+                        }
+                        let protocol = entry
+                            .protocol
+                            .unwrap_or_else(|| "tcp".into())
+                            .trim()
+                            .to_ascii_lowercase();
+                        if protocol != "tcp" {
+                            return Err(ConfigError::InvalidServices(format!(
+                                "service {name}: unsupported protocol {protocol:?} (tcp only)"
+                            )));
+                        }
+                        let launch = entry.launch.unwrap_or_default().trim().to_ascii_lowercase();
+                        if !matches!(launch.as_str(), "" | "ssh" | "rdp" | "http" | "copy") {
+                            return Err(ConfigError::InvalidServices(format!(
+                                "service {name}: unsupported launch {launch:?}"
+                            )));
+                        }
+                        publish.push(ServicePublishConfig {
+                            name,
+                            port,
+                            protocol,
+                            launch,
+                            enabled: entry.enabled.unwrap_or(false),
+                            allow_ips: entry
+                                .allow_ips
+                                .unwrap_or_default()
+                                .into_iter()
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                                .collect(),
+                        });
+                    }
+                    ServicesConfig { publish }
+                }
             },
         })
     }

@@ -202,6 +202,7 @@ impl CandidateTable {
                     // heartbeat fact, not a face).
                     punch_suitability: peer.punch_suitability,
                     candidate_origins: origins,
+                    host_info: peer.host_info.clone(),
                 }
             })
             .collect()
@@ -294,6 +295,7 @@ mod tests {
             endpoints: endpoints.to_vec(),
             punch_suitability: None,
             candidate_origins: vec![],
+            host_info: None,
         }
     }
 

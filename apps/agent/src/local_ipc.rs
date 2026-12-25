@@ -28,6 +28,7 @@ pub fn start(state_dir: &Path, interface: &str) -> Result<Server, String> {
         StatusCache::default(),
         VersionsCache::default(),
         crate::doctor::DoctorRuntime::new(),
+        crate::host_info::HostInfoCache::default(),
     )
 }
 
@@ -39,6 +40,7 @@ pub(crate) fn start_with_backend(
     status_cache: StatusCache,
     versions_cache: VersionsCache,
     doctor: crate::doctor::DoctorRuntime,
+    host_info_cache: crate::host_info::HostInfoCache,
 ) -> Result<Server, String> {
     let owned = state_dir.to_path_buf();
     meshlet_local_ipc::start_server(state_dir, move |request| {
@@ -48,6 +50,7 @@ pub(crate) fn start_with_backend(
             &status_cache,
             &versions_cache,
             &doctor,
+            &host_info_cache,
             request,
         )
     })
@@ -59,6 +62,7 @@ fn handle(
     status_cache: &StatusCache,
     versions_cache: &VersionsCache,
     doctor: &crate::doctor::DoctorRuntime,
+    host_info_cache: &crate::host_info::HostInfoCache,
     request: Request,
 ) -> Response {
     match request {
@@ -129,6 +133,25 @@ fn handle(
             Ok(value) => Response::success(value),
             Err(error) => Response::failure(error),
         },
+        Request::HostInfo => {
+            let snapshot = host_info_cache.snapshot().unwrap_or_else(|| {
+                let services = crate::host_info::load_services_config(state_dir);
+                crate::host_info::collect(&services).1
+            });
+            match serde_json::to_value(snapshot) {
+                Ok(value) => Response::success(value),
+                Err(error) => Response::failure(format!("encode host info: {error}")),
+            }
+        }
+        Request::RefreshHostInfo => {
+            let services = crate::host_info::load_services_config(state_dir);
+            let (_info, snapshot) = crate::host_info::collect(&services);
+            host_info_cache.set(snapshot.clone());
+            match serde_json::to_value(snapshot) {
+                Ok(value) => Response::success(value),
+                Err(error) => Response::failure(format!("encode host info: {error}")),
+            }
+        }
     }
 }
 
@@ -272,6 +295,7 @@ mod tests {
             &StatusCache::default(),
             &VersionsCache::default(),
             &crate::doctor::DoctorRuntime::default(),
+            &crate::host_info::HostInfoCache::default(),
             Request::Status,
         );
         assert!(response.ok);
@@ -302,6 +326,7 @@ mod tests {
             &cache,
             &VersionsCache::default(),
             &crate::doctor::DoctorRuntime::default(),
+            &crate::host_info::HostInfoCache::default(),
             Request::Status,
         );
         assert!(response.ok);
@@ -334,6 +359,7 @@ mod tests {
             &StatusCache::default(),
             &VersionsCache::default(),
             &crate::doctor::DoctorRuntime::default(),
+            &crate::host_info::HostInfoCache::default(),
             Request::DirectPeers,
         );
         assert!(response.ok);
@@ -349,6 +375,7 @@ mod tests {
             &StatusCache::default(),
             &VersionsCache::default(),
             &crate::doctor::DoctorRuntime::default(),
+            &crate::host_info::HostInfoCache::default(),
             Request::Versions,
         );
         assert!(response.ok);
@@ -370,6 +397,7 @@ mod tests {
             &StatusCache::default(),
             &VersionsCache::default(),
             &crate::doctor::DoctorRuntime::default(),
+            &crate::host_info::HostInfoCache::default(),
             Request::Versions,
         );
         assert_eq!(response.data["self_name"], "alpha");
@@ -399,6 +427,7 @@ mod tests {
             &StatusCache::default(),
             &VersionsCache::default(),
             &crate::doctor::DoctorRuntime::default(),
+            &crate::host_info::HostInfoCache::default(),
             Request::Versions,
         );
         assert!(response.ok);
@@ -420,6 +449,7 @@ mod tests {
             &StatusCache::default(),
             &cache,
             &crate::doctor::DoctorRuntime::default(),
+            &crate::host_info::HostInfoCache::default(),
             Request::Versions,
         );
         assert_eq!(response.data["self_name"], "fresh");
@@ -440,6 +470,7 @@ mod tests {
                 &StatusCache::default(),
                 &VersionsCache::default(),
                 doctor,
+                &crate::host_info::HostInfoCache::default(),
                 request,
             )
         };

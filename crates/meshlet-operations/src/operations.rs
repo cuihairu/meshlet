@@ -3,8 +3,8 @@
 use meshlet_domain::{
     generate_token, token_hash, AliasError, AliasMapping, AliasMappingId, BootstrapToken,
     DataplaneEvidence, DesiredStateStatus, Device, DeviceDirectState, DeviceId, DeviceRegistration,
-    DirectEndpointReport, DirectLinkStatus, Invite, Ipam, Ipv4Cidr, LanRoute, LanRouteId, Network,
-    Platform, ReturnPathMode, RouteMode, Segment, SegmentGrant, SegmentGrantBuilder,
+    DirectEndpointReport, DirectLinkStatus, HostInfo, Invite, Ipam, Ipv4Cidr, LanRoute, LanRouteId,
+    Network, Platform, ReturnPathMode, RouteMode, Segment, SegmentGrant, SegmentGrantBuilder,
     SegmentGrantId, SegmentGrantStatus, SegmentId, SegmentStatus, Timestamp, TranslationMode,
 };
 use meshlet_network::NetworkDiagnostics;
@@ -728,6 +728,21 @@ pub fn record_device_version(
         .filter(|s| !s.is_empty())
     {
         state.device_versions.insert(device_id.clone(), version);
+    }
+}
+
+/// Record one node's OS identity and exposed services (SSH/RDP) from its
+/// heartbeat (in-memory state, handed to other nodes via `PeerEndpoints`).
+/// `None` / empty removes any stale entry so a node that stops exposing a
+/// service is never shown as still exposing it.
+pub fn record_host_info(state: &mut MeshState, device_id: &DeviceId, host_info: Option<HostInfo>) {
+    match host_info {
+        Some(info) if !info.is_empty() => {
+            state.device_host_info.insert(device_id.clone(), info);
+        }
+        _ => {
+            state.device_host_info.remove(device_id);
+        }
     }
 }
 

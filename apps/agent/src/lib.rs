@@ -29,6 +29,7 @@ pub mod direct;
 pub mod direct_rtt;
 pub mod doctor;
 pub mod egress;
+pub mod host_info;
 pub mod instance_lock;
 pub mod lan_discovery;
 pub mod local_ipc;

@@ -451,6 +451,7 @@ mod tests {
             )],
             punch_suitability: None,
             candidate_origins: vec![],
+            host_info: None,
         }
     }
 

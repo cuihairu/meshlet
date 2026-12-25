@@ -50,6 +50,7 @@ impl StatusCache {
             json!({
                 "state": c.status.state.accessible_name(),
                 "tooltip": c.status.tooltip,
+                "details": c.status.details,
                 "updated_at": c.updated_at,
                 "version": env!("CARGO_PKG_VERSION"),
             })

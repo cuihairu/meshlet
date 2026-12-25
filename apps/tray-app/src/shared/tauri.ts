@@ -5,8 +5,11 @@ import type {
   DirectPeerView,
   DoctorRepairOutcome,
   DoctorReport,
+  HostInfoSnapshotView,
+  McpStatusView,
   NetworkDiagnostics,
   PeersReport,
+  ServicePublishView,
   SshSyncStatusView,
   StatusReport,
   VersionsSnapshot,
@@ -32,6 +35,9 @@ export interface Commands {
   get_channel: { args: undefined; result: string };
   /** Channel this binary was built for; the default when `agent.toml` is silent. */
   get_default_channel: { args: undefined; result: string };
+  get_release_channels: { args: undefined; result: string[] };
+  /** OS of this tray binary: `windows` / `linux` / `macos`. */
+  get_host_platform: { args: undefined; result: string };
   /** Build metadata baked into this binary (never stale, unlike versions.json). */
   get_build_info: {
     args: undefined;
@@ -80,6 +86,8 @@ export interface Commands {
   };
   /** Persist `[mcp]` (enabled / port); port 0 = random, applied on restart. */
   set_mcp: { args: { enabled: boolean; port: number }; result: void };
+  /** Live MCP listener state from `mcp.json` + a loopback TCP probe. */
+  get_mcp_status: { args: undefined; result: McpStatusView };
   /**
    * Persist `[upgrade]` schedule (enabled / check_interval_secs ≥ 1);
    * `channel` has its own `set_channel` path.
@@ -99,6 +107,20 @@ export interface Commands {
   get_doctor_report: { args: undefined; result: DoctorReport };
   /** Bounded, idempotent repair request (circuit breaker may defer it). */
   doctor_repair: { args: { code: string }; result: DoctorRepairOutcome };
+  /** Local OS identity + published services from the agent's in-memory cache. */
+  get_host_info: { args: undefined; result: HostInfoSnapshotView };
+  /** Re-read `[[services.publish]]` in agent.toml and refresh the agent snapshot. */
+  refresh_host_info: { args: undefined; result: HostInfoSnapshotView };
+  /** Persist `[[services.publish]]` and refresh the agent snapshot. */
+  save_published_services: {
+    args: { services: ServicePublishView[] };
+    result: HostInfoSnapshotView;
+  };
+  /** Launch the client tool for an allowed peer service. */
+  launch_service: {
+    args: { overlayIp: string; name: string; launch: string; port: number };
+    result: void;
+  };
   get_autostart: { args: undefined; result: boolean };
   set_autostart: { args: { enabled: boolean }; result: void };
   open_log_dir: { args: undefined; result: void };

@@ -94,10 +94,19 @@ pub(crate) fn get_status_blocking() -> meshlet_api_types::StatusReport {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    // Structured rows come only from a live agent; a stale disk cache falls
+    // back to the single offline tooltip so old details are never shown live.
+    let details: Vec<meshlet_api_types::StatusDetailView> = if agent_running {
+        serde_json::from_value(value.get("details").cloned().unwrap_or_default())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     meshlet_api_types::StatusReport {
         tier: StatusTier::from_state(&state),
         state,
         tooltip,
+        details,
         source,
         agent_running,
     }
@@ -290,10 +299,39 @@ pub(crate) fn save_config(
     std::fs::write(config_path, content).map_err(|error| error.to_string())
 }
 
+/// OS this tray binary runs on (`windows` / `linux` / `macos`), so the settings
+/// UI can hide controls that only apply to another platform.
+#[tauri::command]
+pub(crate) fn get_host_platform() -> &'static str {
+    std::env::consts::OS
+}
+
 /// Channel this build belongs to, used as the default when the file says nothing.
 #[tauri::command]
 pub(crate) fn get_default_channel() -> String {
     crate::config_io::default_channel().to_string()
+}
+
+/// Release channels understood by this build, as declared by the updater core.
+///
+/// The settings UI renders a `<select>` from this list rather than assuming a
+/// two-state toggle: adding a channel to `ReleaseChannel::ALL` automatically
+/// extends the dropdown. A channel present in `agent.toml` but unknown to this
+/// binary is appended verbatim so the UI never hides what is actually configured.
+#[tauri::command]
+pub(crate) fn get_release_channels() -> Vec<String> {
+    use meshlet_updater::ReleaseChannel;
+    let mut list: Vec<String> = ReleaseChannel::ALL
+        .iter()
+        .map(|c| c.as_str().to_string())
+        .collect();
+    let configured = crate::config_io::channel_from_toml(
+        &std::fs::read_to_string(meshlet_config_path()).unwrap_or_default(),
+    );
+    if !list.contains(&configured) && !configured.is_empty() {
+        list.push(configured);
+    }
+    list
 }
 
 /// Build metadata baked into this binary at compile time.
@@ -331,9 +369,14 @@ pub(crate) fn get_build_info() -> BuildInfo {
 /// running on its previous settings with only a log line to show for it.
 #[tauri::command]
 pub(crate) fn set_channel(channel: String) -> Result<(), String> {
-    if channel != "stable" && channel != "dev" {
+    if meshlet_updater::ReleaseChannel::parse(&channel).is_none() {
         return Err(format!(
-            "channel must be \"stable\" or \"dev\", got {channel:?}"
+            "unknown release channel {channel:?}; supported channels: {}",
+            meshlet_updater::ReleaseChannel::ALL
+                .iter()
+                .map(|c| c.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
     }
     let config_path = meshlet_config_path();
@@ -551,6 +594,94 @@ pub(crate) fn set_egress(active_backup: Vec<String>, metered: Vec<String>) -> Re
         },
     );
     std::fs::write(meshlet_config_path(), content).map_err(|error| error.to_string())
+}
+
+/// Live MCP listener status, derived from the agent's handoff file `{state_dir}/mcp.json`
+/// plus an actual loopback TCP probe. Config alone only says what was requested;
+/// the handoff file is written only after `TcpListener::bind` succeeded, and the
+/// probe catches a stale file left behind by a crashed agent.
+#[derive(serde::Serialize)]
+pub(crate) struct McpStatusView {
+    pub running: bool,
+    /// MCP is loopback-only by design (`127.0.0.1`).
+    pub listen_ip: String,
+    /// Real bound port from `mcp.json`, `None` when no handoff exists.
+    pub port: Option<u16>,
+    pub url: Option<String>,
+    pub pid: Option<u32>,
+    pub configured_enabled: bool,
+    pub configured_port: u16,
+    /// Human-readable reason when `running == false`: `disabled`, `not_restarted`,
+    /// `no_handoff` or `port_not_listening`.
+    pub reason: &'static str,
+}
+
+fn loopback_listening(port: u16) -> bool {
+    use std::net::{TcpStream, ToSocketAddrs};
+    let Ok(mut addrs) = ("127.0.0.1", port).to_socket_addrs() else {
+        return false;
+    };
+    let Some(addr) = addrs.next() else {
+        return false;
+    };
+    TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(300)).is_ok()
+}
+
+#[tauri::command]
+pub(crate) fn get_mcp_status() -> McpStatusView {
+    let config = crate::config_io::parse_agent_toml(
+        &std::fs::read_to_string(meshlet_config_path()).unwrap_or_default(),
+    );
+    let configured_enabled = config.get("mcp_enabled").is_some_and(|v| v == "true");
+    let configured_port = config
+        .get("mcp_port")
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(0);
+
+    let state_dir = crate::config_io::meshlet_state_dir();
+    let handoff: Option<(String, u16, u32)> = if state_dir.is_empty() {
+        None
+    } else {
+        std::fs::read_to_string(std::path::Path::new(&state_dir).join("mcp.json"))
+            .ok()
+            .and_then(|text| {
+                let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+                Some((
+                    value.get("url")?.as_str()?.to_string(),
+                    value.get("port")?.as_u64()? as u16,
+                    value.get("pid")?.as_u64()? as u32,
+                ))
+            })
+    };
+
+    let (url, port, pid) = match handoff {
+        Some((url, port, pid)) => (Some(url), Some(port), Some(pid)),
+        None => (None, None, None),
+    };
+    let running = port.is_some_and(loopback_listening);
+    let reason = if running {
+        "ok"
+    } else if !configured_enabled {
+        "disabled"
+    } else if port.is_none() {
+        "not_restarted"
+    } else {
+        "port_not_listening"
+    };
+    McpStatusView {
+        running,
+        listen_ip: if running {
+            "127.0.0.1".into()
+        } else {
+            "—".into()
+        },
+        port,
+        url,
+        pid,
+        configured_enabled,
+        configured_port,
+        reason,
+    }
 }
 
 /// Persist the local MCP service switches to `agent.toml` `[mcp]`.
@@ -786,6 +917,186 @@ fn read_versions_from(state_dir: &std::path::Path) -> Option<meshlet_api_types::
     std::fs::read_to_string(state_dir.join("versions.json"))
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
+}
+
+/// Local OS identity and published services (in-memory agent snapshot).
+#[tauri::command]
+pub(crate) async fn get_host_info() -> Result<meshlet_api_types::HostInfoSnapshotView, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let value = meshlet_local_ipc::call(&state_dir(), Request::HostInfo)
+            .map_err(|error| format!("host info unavailable: {error}"))?;
+        serde_json::from_value(value).map_err(|error| format!("decode host info: {error}"))
+    })
+    .await
+    .unwrap_or_else(|error| Err(format!("host info task failed: {error}")))
+}
+
+/// Re-read `[[services.publish]]` from agent.toml and refresh the local snapshot.
+#[tauri::command]
+pub(crate) async fn refresh_host_info() -> Result<meshlet_api_types::HostInfoSnapshotView, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let value = meshlet_local_ipc::call(&state_dir(), Request::RefreshHostInfo)
+            .map_err(|error| format!("host info unavailable: {error}"))?;
+        serde_json::from_value(value).map_err(|error| format!("decode host info: {error}"))
+    })
+    .await
+    .unwrap_or_else(|error| Err(format!("host info task failed: {error}")))
+}
+
+/// Save the local `[[services.publish]]` registry and refresh the agent snapshot.
+#[tauri::command]
+pub(crate) async fn save_published_services(
+    services: Vec<meshlet_api_types::ServicePublishView>,
+) -> Result<meshlet_api_types::HostInfoSnapshotView, String> {
+    for s in &services {
+        if s.name.trim().is_empty() || s.name.len() > 64 {
+            return Err("service name must be 1..=64 characters".into());
+        }
+        if s.port == 0 {
+            return Err(format!("service {}: port must be 1..=65535", s.name));
+        }
+        if s.protocol != "tcp" {
+            return Err(format!("service {}: only tcp is supported", s.name));
+        }
+        if !matches!(s.launch.as_str(), "" | "ssh" | "rdp" | "http" | "copy") {
+            return Err(format!(
+                "service {}: unsupported launch {}",
+                s.name, s.launch
+            ));
+        }
+        for ip in &s.allow_ips {
+            let allowed = ip.split_once('/').map(|(base, prefix)| {
+                base.parse::<std::net::Ipv4Addr>().is_ok()
+                    && prefix.parse::<u32>().is_ok_and(|p| p <= 32)
+            }) == Some(true)
+                || ip.parse::<std::net::Ipv4Addr>().is_ok();
+            if !allowed {
+                return Err(format!(
+                    "service {}: allow_ips entry {ip:?} must be an IPv4 address or CIDR",
+                    s.name
+                ));
+            }
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = meshlet_config_path();
+        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+        if existing.is_empty() {
+            return Err(
+                "agent.toml not found; start the agent once before publishing services".into(),
+            );
+        }
+        let content = crate::config_io::replace_services_section(&existing, &services);
+        std::fs::write(&path, content).map_err(|error| error.to_string())?;
+        let value = meshlet_local_ipc::call(&state_dir(), Request::RefreshHostInfo)
+            .map_err(|error| format!("config saved, but agent refresh failed: {error}"))?;
+        serde_json::from_value(value).map_err(|error| format!("decode host info: {error}"))
+    })
+    .await
+    .unwrap_or_else(|error| Err(format!("save services task failed: {error}")))
+}
+
+/// Sanitise a device name into the Hub-distributed SSH host alias (`m-<name>`).
+fn ssh_alias_for(name: &str) -> Option<String> {
+    let cleaned = name
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect::<String>();
+    (!cleaned.is_empty()).then(|| format!("m-{cleaned}"))
+}
+
+/// Launch the client tool for an allowed peer service. `overlay_ip` is strictly
+/// validated as IPv4 and no shell string from the peer is ever executed.
+#[tauri::command]
+pub(crate) async fn launch_service(
+    overlay_ip: String,
+    name: String,
+    launch: String,
+    port: u16,
+) -> Result<(), String> {
+    let ip = overlay_ip
+        .trim()
+        .parse::<std::net::Ipv4Addr>()
+        .map_err(|_| format!("invalid overlay IP {overlay_ip:?}"))?;
+    if port == 0 {
+        return Err("invalid service port".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || match launch.as_str() {
+        "ssh" => {
+            let target = ssh_alias_for(&name).unwrap_or_else(|| ip.to_string());
+            #[cfg(windows)]
+            {
+                let wt = std::process::Command::new("wt.exe")
+                    .args(["new-tab", "--title", &format!("SSH {name}"), "ssh", &target])
+                    .spawn();
+                if wt.is_ok() {
+                    return Ok(());
+                }
+                std::process::Command::new("cmd.exe")
+                    .args(["/c", "start", "", "ssh", &target])
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| format!("open terminal: {e}"))
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = target;
+                Err("SSH terminal launch is supported on Windows only".into())
+            }
+        }
+        "rdp" => {
+            #[cfg(windows)]
+            {
+                std::process::Command::new("mstsc.exe")
+                    .arg(format!("/v:{ip}"))
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| format!("open Remote Desktop: {e}"))
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = ip;
+                Err("RDP launch is supported on Windows only".into())
+            }
+        }
+        "http" => {
+            let url = format!("http://{ip}:{port}");
+            #[cfg(windows)]
+            {
+                std::process::Command::new("cmd.exe")
+                    .args(["/c", "start", "", &url])
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| format!("open browser: {e}"))
+            }
+            #[cfg(target_os = "macos")]
+            {
+                std::process::Command::new("open")
+                    .arg(&url)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| format!("open browser: {e}"))
+            }
+            #[cfg(target_os = "linux")]
+            {
+                std::process::Command::new("xdg-open")
+                    .arg(&url)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| format!("open browser: {e}"))
+            }
+            #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+            {
+                let _ = url;
+                Err("opening a browser is unsupported on this platform".into())
+            }
+        }
+        other => Err(format!("unsupported launch action {other:?}")),
+    })
+    .await
+    .unwrap_or_else(|error| Err(format!("launch task failed: {error}")))
 }
 
 #[cfg(test)]

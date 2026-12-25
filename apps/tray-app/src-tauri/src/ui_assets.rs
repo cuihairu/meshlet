@@ -24,8 +24,16 @@ mod tests {
         let contract: &[(&str, &[&str])] = &[
             (
                 "StatusReport",
-                &["state", "tooltip", "tier", "source", "agent_running"],
+                &[
+                    "state",
+                    "tooltip",
+                    "details",
+                    "tier",
+                    "source",
+                    "agent_running",
+                ],
             ),
+            ("StatusDetailView", &["key", "value", "ok"]),
             (
                 "ConfigView",
                 &[
@@ -84,7 +92,30 @@ mod tests {
                     "rtt_source",
                     "endpoint",
                     "last_handshake_at",
+                    "host_info",
                 ],
+            ),
+            (
+                "PublishedServiceView",
+                &["name", "port", "protocol", "launch", "allow_ips"],
+            ),
+            ("HostInfoView", &["os", "os_version", "services"]),
+            (
+                "ServicePublishView",
+                &[
+                    "name",
+                    "port",
+                    "protocol",
+                    "launch",
+                    "enabled",
+                    "allow_ips",
+                    "listening",
+                    "advertised",
+                ],
+            ),
+            (
+                "HostInfoSnapshotView",
+                &["os", "os_version", "services", "reported_at_ms"],
             ),
             (
                 "VersionsSnapshot",

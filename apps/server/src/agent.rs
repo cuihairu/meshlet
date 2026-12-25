@@ -19,7 +19,7 @@ use axum::Json;
 use meshlet_api_types::{ErrorCode, ErrorResponse};
 use meshlet_domain::{
     generate_token, token_hash, DataplaneEvidence, DeviceId, DirectEndpointReport,
-    DirectLinkStatus, PeerEndpoints, Timestamp,
+    DirectLinkStatus, HostInfo, PeerEndpoints, Timestamp,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
@@ -337,6 +337,11 @@ pub struct HeartbeatRequest {
     /// to the other nodes of the network in the heartbeat response.
     #[serde(default)]
     pub agent_version: Option<String>,
+    /// The node's OS identity and exposed remote-access services (SSH/RDP),
+    /// registered in the hub's in-memory state and handed to other nodes with
+    /// `PeerEndpoints`. Absent = legacy agent / not reported yet.
+    #[serde(default)]
+    pub host_info: Option<HostInfo>,
     /// NET-DIAG-4: the agent's offline netcheck ledger backlog (verdicts that
     /// accumulated while the machine could not reach the hub, oldest first).
     /// Each row is appended to the aggregation ledger with its ORIGINAL
@@ -455,6 +460,7 @@ pub(crate) async fn heartbeat_handler(
                 service::record_device_hostname(&mut guard, &device_id, req.hostname.clone());
                 // Agent build version (in-memory state): handed back to the other nodes below.
                 service::record_device_version(&mut guard, &device_id, req.agent_version.clone());
+                service::record_host_info(&mut guard, &device_id, req.host_info.clone());
                 let peers = meshlet_domain::peer_versions_for(
                     &device_id,
                     guard.registry.devices(),
@@ -815,12 +821,13 @@ pub(crate) async fn peers_endpoints_handler(
     // candidate evidence. A failed/absent reading degrades to heartbeat-only
     // candidates (logged, distribution never fails on missing evidence).
     let observed = observed_peer_endpoints(&state, &network_id);
-    let peers = meshlet_domain::peer_endpoints_for_with_observed(
+    let peers = meshlet_domain::peer_endpoints_for_with_hosts(
         source_segment.cidr,
         &device_id,
         guard.registry.devices(),
         &guard.direct_states,
         &observed,
+        &guard.device_host_info,
     );
     Ok(Json(peers))
 }
@@ -869,12 +876,13 @@ pub(crate) async fn agent_peers_endpoints_handler(
     };
     // P1 打洞引擎弱 ①: same real-endpoint merge as [`peers_endpoints_handler`].
     let observed = observed_peer_endpoints(&state, &network_id);
-    let peers = meshlet_domain::peer_endpoints_for_with_observed(
+    let peers = meshlet_domain::peer_endpoints_for_with_hosts(
         source_segment.cidr,
         &device_id,
         guard.registry.devices(),
         &guard.direct_states,
         &observed,
+        &guard.device_host_info,
     );
     Ok(Json(peers))
 }

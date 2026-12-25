@@ -24,6 +24,11 @@ pub enum ReleaseChannel {
 }
 
 impl ReleaseChannel {
+    /// Every channel this build recognises. UI selectors must render this list
+    /// instead of hard-coding a two-option toggle, so adding a channel to the
+    /// core automatically propagates to the tray dropdown.
+    pub const ALL: &'static [ReleaseChannel] = &[ReleaseChannel::Stable, ReleaseChannel::Dev];
+
     /// Parse a config/TOML string ("stable" / "dev"); unknown values are `None`
     /// so the caller can reject them with a validation error.
     pub fn parse(value: &str) -> Option<Self> {
