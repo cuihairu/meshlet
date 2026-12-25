@@ -49,6 +49,12 @@ lands in session 0 (icon invisible) — run from a logon session, or use a
 console-session scheduled task, for real-machine walks.
 Data-plane apply is rejected until real-machine acceptance passes — the agent
 registers with the hub, heartbeats and reports status only.
+Legacy convergence: the retired MSI leg installed into `C:\Program Files\Meshlet`
+and registered `MeshletTray` / `MeshletUpgrade` scheduled tasks that could keep
+launching a stale tray or reinstall the MSI over this install. Those hooks are
+disabled/retargeted here so `%LOCALAPPDATA%\meshlet` is the single install root.
+Configuration/keys: a fresh install writes `agent.toml` and lets the agent
+generate `agent.key` on first boot (bootstrap.rs); upgrades preserve both.
 #>
 param(
     [string]$Version = 'nightly',
@@ -127,6 +133,49 @@ function Stop-InstalledProcess([string]$Name) {
         Start-Sleep -Milliseconds 250
     } while ((Get-Date) -lt $deadline)
     Fail "could not stop the running $Name process"
+}
+
+function Disable-LegacyScheduledTask([string]$Name) {
+    $existing = schtasks /Query /TN $Name /FO LIST 2>$null
+    $queryCode = $LASTEXITCODE
+    $global:LASTEXITCODE = 0
+    if ($queryCode -ne 0 -or -not $existing) { return $false }
+    schtasks /Change /TN $Name /DISABLE 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "could not disable legacy scheduled task '$Name' (exit $LASTEXITCODE); disable it manually in Task Scheduler"
+    }
+    $global:LASTEXITCODE = 0
+    return $true
+}
+
+function Converge-LegacyInstall {
+    # The retired MSI leg installed into C:\Program Files\Meshlet and left
+    # scheduled tasks behind. Keep one install root: %LOCALAPPDATA%\meshlet.
+    $legacyExes = @(
+        'C:\Program Files\Meshlet\meshlet-tray.exe',
+        'C:\Program Files\Meshlet\meshlet-tray-host.exe'
+    )
+    $taskInfo = (schtasks /Query /TN MeshletTray /FO LIST /V 2>$null) -join "`n"
+    $queryCode = $LASTEXITCODE
+    $global:LASTEXITCODE = 0
+    if ($queryCode -eq 0 -and $taskInfo) {
+        if ($legacyExes | Where-Object { $taskInfo -match [regex]::Escape($_) }) {
+            Write-Host 'Retargeting legacy MeshletTray scheduled task to the per-user install...'
+            schtasks /Change /TN MeshletTray /TR "`"$trayExe`"" 2>$null | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning 'could not retarget MeshletTray; disabling it instead'
+                Disable-LegacyScheduledTask 'MeshletTray' | Out-Null
+            }
+            $global:LASTEXITCODE = 0
+        }
+    }
+    # MeshletUpgrade re-ran msiexec against meshlet-nightly.msi; meshlet-tray
+    # launched the retired tray host. Neither belongs to the official layout.
+    foreach ($legacy in 'MeshletUpgrade', 'meshlet-tray', 'MeshletTrayHost') {
+        if (Disable-LegacyScheduledTask $legacy) {
+            Write-Host "Disabled legacy scheduled task: $legacy"
+        }
+    }
 }
 
 # --- Validate new-install parameters before touching anything ---
@@ -213,19 +262,20 @@ if ($configExists) {
     Write-Host "Preserving existing configuration: $configPath"
 }
 else {
+    # Pre-generate with WireGuard for Windows' wg.exe when available, matching
+    # the Linux installer. Otherwise meshlet-agent generates agent.key itself
+    # on first boot (apps/agent/src/bootstrap.rs::register), so this is not an
+    # error and must not block installation.
     $wg = Get-Command 'wg.exe' -ErrorAction SilentlyContinue
     if (-not $wg) {
         $candidate = Join-Path $env:ProgramFiles 'WireGuard\wg.exe'
         if (Test-Path $candidate) { $wg = $candidate }
     }
     if ($wg -and -not (Test-Path $keyPath)) {
-        # WireGuard for Windows ships wg.exe; generate the key with it, matching
-        # the Linux installer's `wg genkey > file` behavior.
         & $wg genkey | Set-Content -Path $keyPath -Encoding ascii
     }
-    elseif (-not $wg) {
-        Write-Warning ('wg.exe not found (install WireGuard for Windows); skipping key ' +
-            "generation - create $keyPath before enabling the data plane")
+    elseif (-not (Test-Path $keyPath)) {
+        Write-Host 'agent.key absent; meshlet-agent will generate it on first boot.'
     }
     $config = @(
         "server_url = $(ConvertTo-TomlString $ServerUrl)"
@@ -287,6 +337,9 @@ else {
     Set-ItemProperty -Path $runKey -Name 'meshlet' -Value $trayCmd
 }
 
+# --- Retire legacy MSI scheduled-task hooks ---
+Converge-LegacyInstall
+
 # --- Start now if it is not already running ---
 if (-not $NoStart -and -not $serviceHostsAgent -and -not (Get-Process -Name 'meshlet-agent' -ErrorAction SilentlyContinue)) {
     Start-Process -FilePath $agentExe `
@@ -298,8 +351,12 @@ if (-not $NoStartTray -and -not (Get-Process -Name 'meshlet-tray' -ErrorAction S
     Start-Process -FilePath $trayExe
 }
 
+if (-not (Test-Path -LiteralPath $configPath)) {
+    Fail "installation finished without a configuration file: $configPath"
+}
 Write-Host "Installed Meshlet $Version (agent) into $installDir"
-Write-Host "Configuration: $configPath"
+$keyState = if (Test-Path -LiteralPath $keyPath) { 'present' } else { 'generated by agent on first boot' }
+Write-Host "Configuration: $configPath (agent.key: $keyState)"
 if ($NoStart) { Write-Host 'Autostart disabled (-NoStart); the agent was not started.' }
 else { Write-Host 'Agent and tray autostart registered for the current user.' }
 if ($NoStartTray) { Write-Host 'The tray app was not started (-NoStartTray); logon autostart remains registered.' }
