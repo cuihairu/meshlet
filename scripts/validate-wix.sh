@@ -26,6 +26,7 @@ import re, sys, os.path
 root, wxs = sys.argv[1], sys.argv[2]
 text = open(wxs).read()
 srcs = re.findall(r'(?:Source|SourceFile)=[\'"]([^"\']+)[\'"]', text)
+srcs += re.findall(r'<WixVariable[^>]*Value=[\'"]([^"\']+)[\'"]', text)
 scanned = missing = 0
 for src in srcs:
     if "$(" in src:
@@ -41,6 +42,26 @@ if missing:
 if scanned == 0:
     print("no non-variable sources found; check the regex")
     sys.exit(1)
+
+# WiX v3 WixUI bitmaps have fixed dimensions; candle/light reject wrong sizes.
+import struct
+assets = os.path.join(root, "apps/cli/wix/assets")
+for name, (w, h) in {
+    "WixUIBannerBmp.bmp": (493, 58),
+    "WixUIDialogBmp.bmp": (493, 312),
+    "WixUIExclamationIco.ico": (32, 32),
+    "WixUIInfoIco.ico": (32, 32),
+}.items():
+    p = os.path.join(assets, name)
+    data = open(p, "rb").read()
+    if name.endswith(".bmp"):
+        got = (struct.unpack_from("<I", data, 18)[0], struct.unpack_from("<I", data, 22)[0])
+    else:
+        got = (data[6], data[7])
+    if got != (w, h):
+        print(f"BAD branding asset dimensions: {name} {got} != {(w, h)}")
+        sys.exit(1)
+print("wix branding asset dimensions OK")
 PY
 
 # --- 2. wixl dry run -------------------------------------------------------

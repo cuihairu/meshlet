@@ -57,8 +57,17 @@
 
     <MediaTemplate EmbedCab='yes' />
 
+    <!-- Custom Meshlet branding: the WixUI dialog/banner bitmaps must be
+         493x312 and 493x58 respectively. Regenerate with
+         scripts/gen-msi-brand-assets.py (pass the verify flag). -->
     <Icon Id='MeshletIco' SourceFile='assets/icons/meshlet.ico' />
     <Property Id='ARPPRODUCTICON' Value='MeshletIco' />
+    <Property Id='WIXUI_INSTALLDIR' Value='INSTALLDIR' />
+    <WixVariable Id='WixUIBannerBmp' Value='apps/cli/wix/assets/WixUIBannerBmp.bmp' />
+    <WixVariable Id='WixUIDialogBmp' Value='apps/cli/wix/assets/WixUIDialogBmp.bmp' />
+    <WixVariable Id='WixUIExclamationIco' Value='apps/cli/wix/assets/WixUIExclamationIco.ico' />
+    <WixVariable Id='WixUIInfoIco' Value='apps/cli/wix/assets/WixUIInfoIco.ico' />
+    <UIRef Id='WixUI_InstallDir' />
 
     <Directory Id='TARGETDIR' Name='SourceDir'>
       <Directory Id='ProgramFiles64Folder'>
@@ -107,12 +116,14 @@
                   Name='Meshlet CLI'
                   Description='Meshlet command line client'
                   Target='[INSTALLDIR]meshlet-cli.exe'
-                  WorkingDirectory='INSTALLDIR' />
+                  WorkingDirectory='INSTALLDIR'
+                  Icon='MeshletIco' />
         <Shortcut Id='MeshletTrayShortcut'
                   Name='Meshlet Tray'
                   Description='Meshlet tray and settings panel'
                   Target='[INSTALLDIR]meshlet-tray.exe'
-                  WorkingDirectory='INSTALLDIR' />
+                  WorkingDirectory='INSTALLDIR'
+                  Icon='MeshletIco' />
         <Shortcut Id='MeshletUninstallShortcut'
                   Name='Uninstall Meshlet'
                   Description='Uninstall Meshlet'
