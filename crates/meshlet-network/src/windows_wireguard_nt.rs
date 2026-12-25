@@ -562,6 +562,30 @@ pub struct NtAdapterSnapshot {
 /// used by troubleshooting and the on-machine PoC).
 pub const NT_DLL_ENV: &str = "MESHLET_WIREGUARD_NT_DLL";
 
+/// Pinned upstream WireGuardNT SDK release
+/// (<https://download.wireguard.com/wireguard-nt/>). SDK 1.1's
+/// `WireGuardCreateAdapter(Name, TunnelType, Guid)` is **not** ABI-compatible
+/// with `wireguard-nt` crate 0.5.0's `Adapter::create(pool, name, guid)`;
+/// `NtDllAbi` handles both. Update this constant + the hash below together
+/// whenever the upstream SDK releases a new version.
+pub const NT_SDK_VERSION: &str = "1.1";
+
+/// SHA-256 of official `wireguard-nt-1.1.zip / bin/amd64/wireguard.dll`
+/// (built 2026-05-07, Authenticode signer WireGuard LLC).
+pub const NT_DLL_SHA256_AMD64: &str =
+    "b1b85e072c45d81358be29d94c599dc76652f912be8c0f0a41e2d5d89a6461d3";
+
+/// Lowercase hex SHA-256 of an arbitrary byte slice (DLL contract checks).
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
 /// `C:\ProgramData\meshlet\wireguard.dll` — the fixed location in the
 /// deploy staging layout.
 const NT_DLL_PROGRAMDATA: &str = r"C:\ProgramData\meshlet\wireguard.dll";
@@ -587,6 +611,54 @@ pub fn nt_dll_candidates(
     }
     candidates.push(std::path::PathBuf::from(NT_DLL_PROGRAMDATA));
     candidates
+}
+
+// ---------------------------------------------------------------------------
+// wireguard.dll ABI detection.
+//
+// `wireguard-nt 0.5.0` (crate) targets the legacy <=0.7 C ABI:
+//   WireGuardCreateAdapter(Pool, Name, Guid)
+// Newer wireguard-nt DLLs (the one shipped in WireGuard for Windows since
+// 2024, and the one staged here) changed the first two arguments:
+//   WireGuardCreateAdapter(Name, TunnelType, Guid)
+// and `WireGuardOpenAdapter(Name)` matches `DEVPKEY_WireGuard_Name` written
+// by `NciSetAdapterName(Name)` (the first argument of the new ABI), while
+// the OS InterfaceDescription becomes `"<TunnelType> Tunnel"` (the second
+// argument). Passing them in the crate's legacy order writes
+// `DEVPKEY_WireGuard_Name = "WireGuard"` and
+// `InterfaceDescription = "wg-mlt-<handle> Tunnel"`, so every subsequent
+// `Adapter::open("wg-mlt-<handle>")` fails with
+// `ERROR_NOT_FOUND (1168)` / "Failed to find matching adapter name" — even
+// though the adapter is up and the data plane works.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NtDllAbi {
+    /// `WireGuardCreateAdapter(Pool, Name, Guid)` (wireguard-nt <= 0.7).
+    LegacyPoolFirst,
+    /// `WireGuardCreateAdapter(Name, TunnelType, Guid)` (newer DLLs).
+    ModernNameFirst,
+}
+
+/// Pure detection from the DLL image's UTF-16LE diagnostic strings.
+/// Legacy ABI logs "Failed to take %s pool mutex"; modern ABI logs
+/// "Failed to set adapter name \"%s\"" when `NciSetAdapterName` fails.
+pub fn detect_nt_dll_abi(image: &[u8]) -> NtDllAbi {
+    let contains_utf16 = |text: &str| {
+        let needle: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        image
+            .windows(needle.len())
+            .any(|window| window == needle.as_slice())
+    };
+    if contains_utf16("Failed to take %s pool mutex") {
+        NtDllAbi::LegacyPoolFirst
+    } else if contains_utf16("Failed to set adapter name \"%s\"")
+        || contains_utf16("Failed to find matching adapter name")
+    {
+        NtDllAbi::ModernNameFirst
+    } else {
+        NtDllAbi::LegacyPoolFirst
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -684,13 +756,14 @@ mod exec {
     //! tests).
 
     use super::{
-        nt_apply_spec, nt_dll_candidates, NtAdapterSnapshot, NtApplySpec, NtPeerSnapshot, BASE64,
-        NT_DLL_ENV,
+        nt_apply_spec, nt_dll_candidates, NtAdapterSnapshot, NtApplySpec, NtDllAbi, NtPeerSnapshot,
+        BASE64, NT_DLL_ENV,
     };
     use crate::NetworkError;
     use base64::Engine;
     use meshlet_domain::Ipv4Cidr;
     use std::collections::{BTreeMap, HashMap};
+    use std::os::windows::ffi::OsStrExt;
     use std::path::PathBuf;
     use std::sync::Mutex;
 
@@ -766,24 +839,94 @@ mod exec {
     }
 
     /// Open-or-create: try `Adapter::open` first (an idempotent open for
-    /// an already-existing adapter), and fall back to `Adapter::create`
-    /// (a random GUID within the pool) on failure.
+    /// an already-existing adapter), and fall back to creating one with
+    /// the ABI of the loaded `wireguard.dll`.
+    ///
+    /// The modern DLL's `WireGuardCreateAdapter(Name, TunnelType, Guid)`
+    /// takes the adapter name **first**; `wireguard-nt 0.5.0`'s
+    /// `Adapter::create(pool, name, guid)` takes the pool first. Calling the
+    /// raw export directly for the modern ABI is what makes
+    /// `DEVPKEY_WireGuard_Name == adapter_name`, so `Adapter::open` (and
+    /// therefore every subsequent `get_config` / `set_peer` read-back)
+    /// succeeds instead of failing with `ERROR_NOT_FOUND (1168)`.
     fn nt_open_or_create(
         wireguard: &wireguard_nt::Wireguard,
         adapter_name: &str,
+        abi: NtDllAbi,
     ) -> Result<wireguard_nt::Adapter, NetworkError> {
         match wireguard_nt::Adapter::open(wireguard, adapter_name) {
             Ok(adapter) => {
                 tracing::debug!(adapter = adapter_name, "nt: opened existing adapter");
-                Ok(adapter)
+                return Ok(adapter);
             }
-            Err(_) => {
-                // Startup-disconnect tracing: a create here means the
-                // adapter did not survive (process restart drops it), so
-                // this line marks the cold-rebuild path in the log.
-                tracing::info!(adapter = adapter_name, "nt: adapter not present, creating");
-                wireguard_nt::Adapter::create(wireguard, NT_ADAPTER_POOL, adapter_name, None)
-                    .map_err(|e| nt_map_err(&format!("open or create adapter {adapter_name}"), e))
+            Err(_) => {}
+        }
+        // Startup-disconnect tracing: a create here means the adapter did
+        // not survive (or carries a stale DEVPKEY name from an older DLL),
+        // so this line marks the cold-rebuild path in the log.
+        tracing::info!(
+            adapter = adapter_name,
+            ?abi,
+            "nt: adapter not present, creating"
+        );
+        if abi == NtDllAbi::ModernNameFirst {
+            let name_wide: Vec<u16> = std::ffi::OsStr::new(adapter_name)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let type_wide: Vec<u16> = std::ffi::OsStr::new(NT_ADAPTER_POOL)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let guid = RawGuid::for_name(adapter_name);
+            // SAFETY: `wireguard.WireGuardCreateAdapter` is the exported
+            // function pointer from the loaded wireguard.dll; both strings
+            // are NUL-terminated UTF-16 and `guid` is a valid 16-byte GUID.
+            // The returned handle is intentionally kept open (not passed to
+            // WireGuardCloseAdapter) so the adapter survives; `Adapter::open`
+            // below acquires the crate-managed handle held for process life.
+            let handle = unsafe {
+                (wireguard.WireGuardCreateAdapter)(
+                    name_wide.as_ptr(),
+                    type_wide.as_ptr(),
+                    &guid as *const RawGuid as *const _,
+                )
+            };
+            if handle.is_null() {
+                let err = std::io::Error::last_os_error();
+                return Err(if err.kind() == std::io::ErrorKind::PermissionDenied {
+                    NetworkError::InsufficientPrivileges(format!(
+                        "create nt adapter {adapter_name}: {err}"
+                    ))
+                } else {
+                    NetworkError::Io(format!("create nt adapter {adapter_name}: {err}"))
+                });
+            }
+            return wireguard_nt::Adapter::open(wireguard, adapter_name)
+                .map_err(|e| nt_map_err(&format!("open created adapter {adapter_name}"), e));
+        }
+        wireguard_nt::Adapter::create(wireguard, NT_ADAPTER_POOL, adapter_name, None)
+            .map_err(|e| nt_map_err(&format!("open or create adapter {adapter_name}"), e))
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct RawGuid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    impl RawGuid {
+        /// Deterministic, adapter-scoped GUID (FNV-1a of the adapter name).
+        fn for_name(name: &str) -> Self {
+            let h = super::fnv1a32(name.as_bytes());
+            Self {
+                data1: h,
+                data2: (h >> 16) as u16,
+                data3: (h ^ 0x5a5a) as u16,
+                data4: [0x80, 0, 0, 0, 0, 0, 0, 0x40],
             }
         }
     }
@@ -801,6 +944,7 @@ mod exec {
     pub struct NtRuntime {
         wireguard: wireguard_nt::Wireguard,
         dll_path: PathBuf,
+        abi: NtDllAbi,
         /// Adapter name -> persistent handle. apply reuses a held handle
         /// (`Adapter` is not Clone, and reopening a second handle only to
         /// Drop it would manufacture churn).
@@ -833,9 +977,14 @@ mod exec {
             // discipline), loaded the same way as the PoC.
             let wireguard = unsafe { wireguard_nt::load_from_path(&dll_path) }
                 .map_err(|e| NetworkError::Io(format!("load wireguard.dll: {e}")))?;
+            let abi = std::fs::read(&dll_path)
+                .map(|image| super::detect_nt_dll_abi(&image))
+                .unwrap_or(NtDllAbi::LegacyPoolFirst);
+            tracing::info!(dll = %dll_path.display(), ?abi, "nt: wireguard.dll ABI detected");
             Ok(Self {
                 wireguard,
                 dll_path,
+                abi,
                 adapters: Mutex::new(HashMap::new()),
             })
         }
@@ -843,6 +992,24 @@ mod exec {
         /// The dll path actually loaded (for diagnostics).
         pub fn dll_path(&self) -> &std::path::Path {
             &self.dll_path
+        }
+
+        /// The detected `WireGuardCreateAdapter` argument order (diagnostics).
+        pub fn abi(&self) -> NtDllAbi {
+            self.abi
+        }
+
+        /// Run `f` on the persistent adapter handle held for `adapter_name`.
+        /// Callers prefer this over reopening by name: it works even when an
+        /// older DLL wrote a mismatched `DEVPKEY_WireGuard_Name` on the
+        /// adapter (which makes `Adapter::open` fail with 1168).
+        pub fn with_held_adapter<R>(
+            &self,
+            adapter_name: &str,
+            f: impl FnOnce(&wireguard_nt::Adapter) -> R,
+        ) -> Option<R> {
+            let adapters = self.adapters.lock().unwrap_or_else(|p| p.into_inner());
+            adapters.get(adapter_name).map(f)
         }
 
         /// Apply the plan: open-or-create -> `set_config` (replaces the
@@ -864,7 +1031,7 @@ mod exec {
             let adapter = match adapters.get_mut(&plan.adapter_name) {
                 Some(held) => held,
                 None => {
-                    let created = nt_open_or_create(&self.wireguard, &plan.adapter_name)?;
+                    let created = nt_open_or_create(&self.wireguard, &plan.adapter_name, self.abi)?;
                     adapters.insert(plan.adapter_name.clone(), created);
                     adapters
                         .get_mut(&plan.adapter_name)
@@ -1120,6 +1287,40 @@ mod tests {
             endpoint: endpoint.map(str::to_string),
             persistent_keepalive_secs: Some(25),
         }
+    }
+
+    #[test]
+    fn detect_dll_abi_from_diagnostic_strings() {
+        let utf16 = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        let mut modern = utf16("Failed to set adapter name \"%s\"WireGuardOpenAdapterFailed to find matching adapter name");
+        modern.extend_from_slice(&utf16("SWD\\WireGuard"));
+        assert_eq!(detect_nt_dll_abi(&modern), NtDllAbi::ModernNameFirst);
+        let mut legacy = utf16("Failed to take %s pool mutexNamespaceTakePoolMutex");
+        legacy.extend_from_slice(&utf16("WireGuardCreateAdapter"));
+        assert_eq!(detect_nt_dll_abi(&legacy), NtDllAbi::LegacyPoolFirst);
+        assert_eq!(detect_nt_dll_abi(&[]), NtDllAbi::LegacyPoolFirst);
+    }
+
+    /// Real-machine contract: the staged wireguard.dll must be the pinned
+    /// WireGuardNT SDK 1.1 build and must carry the modern ABI. If upstream
+    /// ships a new SDK, this test fails loudly so `NT_SDK_VERSION`,
+    /// `NT_DLL_SHA256_AMD64` and `NtDllAbi` are reviewed together.
+    #[cfg(windows)]
+    #[test]
+    fn staged_dll_matches_pinned_sdk_version_and_hash() {
+        let Some(path) = crate::windows_wireguard_nt::exec::nt_dll_path() else {
+            eprintln!("wireguard.dll not staged; skipping pinned-hash check");
+            return;
+        };
+        let image = std::fs::read(&path).expect("read staged wireguard.dll");
+        assert_eq!(
+            sha256_hex(&image),
+            NT_DLL_SHA256_AMD64,
+            "staged wireguard.dll ({}) is not the pinned WireGuardNT SDK {NT_SDK_VERSION}; \
+             review NT_SDK_VERSION / NT_DLL_SHA256_AMD64 / NtDllAbi before upgrading",
+            path.display()
+        );
+        assert_eq!(detect_nt_dll_abi(&image), NtDllAbi::ModernNameFirst);
     }
 
     #[test]

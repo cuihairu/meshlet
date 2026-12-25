@@ -1,0 +1,62 @@
+name: WireGuardNT SDK watch
+
+# Guards against the 2026-12-25 failure mode: upstream WireGuardNT SDK 1.1
+# changed WireGuardCreateAdapter's argument order while the vendored Rust
+# crate stayed at 0.5.0, producing `open adapter ... 1168` on every read/write.
+# Weekly check + ABI contract tests so an upstream bump never goes unnoticed.
+
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  contract-tests:
+    name: ABI contract tests / windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2.9.3
+      - name: ABI detection + pinned SDK contract
+        run: |
+          cargo test -p meshlet-network --lib detect_dll_abi
+          cargo test -p meshlet-network --test nt_abi_contract
+
+  check-upstream:
+    name: Check upstream SDK and crate versions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Compare pinned vs upstream versions
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          PINNED=$(grep -oP 'pub const NT_SDK_VERSION: &str = "\K[0-9.]+' crates/meshlet-network/src/windows_wireguard_nt.rs)
+          echo "Pinned WireGuardNT SDK: $PINNED"
+          PAGE=$(curl -fsSL https://download.wireguard.com/wireguard-nt/)
+          UPSTREAM=$(printf '%s\n' "$PAGE" | grep -oP 'wireguard-nt-\K[0-9]+\.[0-9]+(?=\.zip)' | sort -V | tail -n 1)
+          echo "Upstream WireGuardNT SDK: $UPSTREAM"
+          CRATE=$(curl -fsSL https://crates.io/api/v1/crates/wireguard-nt | python3 -c 'import json,sys; print(json.load(sys.stdin)["crate"]["max_version"])')
+          echo "Upstream wireguard-nt crate: $CRATE"
+          echo "Vendored wireguard-nt crate: $(grep -m1 '^version' vendor/wireguard-nt/Cargo.toml)"
+          if [ "$UPSTREAM" != "$PINNED" ]; then
+            BODY="WireGuardNT SDK upstream is **$UPSTREAM**, while meshlet pins **$PINNED**.
+            Also check the vendored \`wireguard-nt\` crate against crates.io **$CRATE**.
+
+            Checklist before upgrading:
+            - [ ] Download \`wireguard-nt-$UPSTREAM.zip\`, verify Authenticode signer (WireGuard LLC) and SHA-256.
+            - [ ] Update \`NT_SDK_VERSION\` and \`NT_DLL_SHA256_AMD64\` in \`crates/meshlet-network/src/windows_wireguard_nt.rs\`.
+            - [ ] Confirm \`detect_nt_dll_abi\` / \`NtDllAbi\` matches the new \`WireGuardCreateAdapter\` signature.
+            - [ ] Run \`cargo test -p meshlet-network --test nt_abi_contract\`.
+            - [ ] On a Windows machine with the agent running: \`cargo test -p meshlet-network --test nt_abi_contract -- --ignored\`.
+            - [ ] Check \`meshlet-cli status\` reports tunnel up and handshake ages readable (no 1168)."
+            gh issue create --title "WireGuardNT SDK update available: $PINNED -> $UPSTREAM" --body "$BODY" || true
+          else
+            echo "WireGuardNT SDK is up to date ($PINNED)."
+          fi

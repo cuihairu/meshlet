@@ -136,6 +136,31 @@ impl WindowsNetworkBackend {
             .map_err(|error| NetworkError::Io(format!("read tunnel config: {error}")))
     }
 
+    /// Run `f` on the driver adapter for this backend, preferring the
+    /// persistent handle held by `NtRuntime` over reopening by name.
+    ///
+    /// Why: with a modern `wireguard.dll` and an adapter created by an old
+    /// `wireguard-nt 0.5.0` binary, `DEVPKEY_WireGuard_Name` is `"WireGuard"`
+    /// while its description is `"wg-mlt-<handle> Tunnel"`, so
+    /// `Adapter::open("wg-mlt-<handle>")` fails with
+    /// `open adapter: 找不到元素 (1168)` even though the held handle works
+    /// fine (and `wg_peer_diagnostics_sync` already uses it). Routing every
+    /// read/write through the held handle makes handshake ages, peer
+    /// endpoint reads and direct-peer pushes immune to that mismatch.
+    fn with_nt_adapter<R>(
+        &self,
+        f: impl Fn(&wireguard_nt::Adapter) -> Result<R, NetworkError>,
+    ) -> Result<R, NetworkError> {
+        if let Some(nt) = &self.nt {
+            let adapter_name = nt_adapter_name(&nt_adapter_handle(&self.interface))?;
+            if let Some(result) = nt.with_held_adapter(&adapter_name, &f) {
+                return result;
+            }
+        }
+        let adapter = self.nt_session()?;
+        f(&adapter)
+    }
+
     /// Drift probe: read back the peers actually in effect from the
     /// wireguard-nt driver (`get_config`, no `wg.exe`). Always return empty
     /// when it cannot be read (dll missing / adapter absent / not elevated /
@@ -143,10 +168,7 @@ impl WindowsNetworkBackend {
     /// expectations" and prefers reinstalling to converge; never pretend to
     /// be consistent just because a reading is missing.
     pub(super) fn read_tunnel_peers(&self, _tunnel_name: &str) -> Vec<PeerObserved> {
-        let Ok(adapter) = self.nt_session() else {
-            return Vec::new();
-        };
-        let Ok(config) = Self::nt_config(&adapter) else {
+        let Ok(config) = self.with_nt_adapter(Self::nt_config) else {
             return Vec::new();
         };
         config
@@ -171,8 +193,7 @@ impl WindowsNetworkBackend {
     /// line (the former `wg.exe show dump` columns 2/3). Unreadable → `None`
     /// (missing evidence is never judged).
     pub(super) fn read_tunnel_identity(&self) -> Option<(String, u16)> {
-        let adapter = self.nt_session().ok()?;
-        let config = Self::nt_config(&adapter).ok()?;
+        let config = self.with_nt_adapter(Self::nt_config).ok()?;
         Some((BASE64.encode(config.public_key), config.listen_port))
     }
 
@@ -200,8 +221,7 @@ impl WindowsNetworkBackend {
     pub fn handshake_ages_sync(
         &self,
     ) -> Result<std::collections::BTreeMap<String, u64>, NetworkError> {
-        let adapter = self.nt_session()?;
-        let config = Self::nt_config(&adapter)?;
+        let config = self.with_nt_adapter(Self::nt_config)?;
         let now = std::time::SystemTime::now();
         Ok(config
             .peers
@@ -227,8 +247,7 @@ impl WindowsNetworkBackend {
     pub fn peer_endpoints_sync(
         &self,
     ) -> Result<std::collections::BTreeMap<String, std::net::SocketAddrV4>, NetworkError> {
-        let adapter = self.nt_session()?;
-        let config = Self::nt_config(&adapter)?;
+        let config = self.with_nt_adapter(Self::nt_config)?;
         Ok(config
             .peers
             .iter()
@@ -282,10 +301,11 @@ impl WindowsNetworkBackend {
                 "persistent keepalive {persistent_keepalive_secs} exceeds u16 range"
             ))
         })?;
-        let adapter = self.nt_session()?;
-        adapter
-            .set_peer(&key, endpoint.into(), &allowed, Some(keepalive))
-            .map_err(|error| crate::windows_wireguard_nt::nt_map_err("set peer", error))
+        self.with_nt_adapter(|adapter| {
+            adapter
+                .set_peer(&key, endpoint.into(), &allowed, Some(keepalive))
+                .map_err(|error| crate::windows_wireguard_nt::nt_map_err("set peer", error))
+        })
     }
 
     /// P2P direct connect peer removal (fall back to hub, §12):
@@ -294,10 +314,11 @@ impl WindowsNetworkBackend {
     /// same semantics as `wg set peer <key> remove`).
     pub fn remove_peer_sync(&self, public_key: &str) -> Result<(), NetworkError> {
         let key = nt_public_key(public_key)?;
-        let adapter = self.nt_session()?;
-        adapter
-            .remove_peer(&key)
-            .map_err(|error| crate::windows_wireguard_nt::nt_map_err("remove peer", error))
+        self.with_nt_adapter(|adapter| {
+            adapter
+                .remove_peer(&key)
+                .map_err(|error| crate::windows_wireguard_nt::nt_map_err("remove peer", error))
+        })
     }
 
     /// SEL-002 direct connect endpoint roaming:
@@ -310,10 +331,13 @@ impl WindowsNetworkBackend {
         endpoint: std::net::SocketAddrV4,
     ) -> Result<(), NetworkError> {
         let key = nt_public_key(public_key)?;
-        let adapter = self.nt_session()?;
-        adapter
-            .set_peer_endpoint(&key, endpoint.into())
-            .map_err(|error| crate::windows_wireguard_nt::nt_map_err("set peer endpoint", error))
+        self.with_nt_adapter(|adapter| {
+            adapter
+                .set_peer_endpoint(&key, endpoint.into())
+                .map_err(|error| {
+                    crate::windows_wireguard_nt::nt_map_err("set peer endpoint", error)
+                })
+        })
     }
 }
 
