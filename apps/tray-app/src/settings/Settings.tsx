@@ -38,7 +38,7 @@ const t = dictionary({
     egressH2: 'Multi-egress failover', egressActive: 'Uplink priority (interface names, comma-separated)', egressMetered: 'Metered uplinks (comma-separated)', egressHint: 'Priority-ordered uplinks: the first is primary, the rest are backups; each name must carry its own default route, and every metered name must appear in the priority list. Leave both empty to leave the system default routes untouched (feature off). Restart the agent to apply.',
     trayH2: 'Desktop integration', trayNotify: 'Desktop notifications', traySni: 'StatusNotifierItem (Linux)', trayHint: 'Both are explicit opt-ins; by default the agent publishes no local popups. Restart the agent to apply.',
     doctorTitle: 'Built-in doctor', doctorHealthy: 'Healthy', doctorDegraded: 'Degraded', doctorLoading: 'Running host checks...', doctorFailed: 'Doctor check failed: ', doctorSummary: 'data plane: {dp} · stats handle: {stats} · checks: {checks} · breaker trips: {trips}', doctorRepair: 'Repair', doctorAccepted: 'Repair accepted: {code}', doctorRejected: 'Repair deferred: ',
-    svcTitle: 'Published services (this node)', svcHost: 'This node OS', svcReported: 'Last reported to Hub', svcHint: 'Listening TCP services (SSH, RDP, web ports, custom services) are discovered automatically. Just switch on Publish and optionally restrict allow_ips (exact IPv4 or CIDR; empty = every mesh peer). No port entry needed.', svcName: 'Name', svcPort: 'Port', svcProtocol: 'Protocol', svcLaunch: 'Launch', svcAllowIps: 'allow_ips', svcAllowPlaceholder: 'e.g. 10.240.0.7, 10.240.0.0/16', svcEnable: 'Publish', svcRemove: 'Remove', svcAdd: 'Add service', svcSave: 'Save & refresh', svcRediscover: 'Rediscover', svcSaved: 'Services saved and refreshed with the agent', svcSaveFailed: 'Save failed: ', svcInvalid: 'Invalid service: ', svcNoServices: 'No listening services discovered yet. Start SSH / RDP or another TCP service, then click Rediscover.', svcOsUnknown: 'Unknown OS', svcNeverReported: 'Not reported yet', svcAdvertised: 'advertised', svcListeningOn: 'listening (off)', svcNotListening: 'not listening', svcLaunchAuto: 'auto', svcLaunchSsh: 'SSH terminal', svcLaunchRdp: 'Remote Desktop', svcLaunchHttp: 'Browser (HTTP)', svcLaunchCopy: 'Copy IP:port', svcLaunchFailed: 'Open failed: ', svcNoPeerAccess: 'Blocked by allow_ips', svcNewName: 'new-service', svcUnavailable: 'Host info unavailable: ', svcRefreshFailed: 'Refresh failed: ',
+    svcTitle: 'Published services (this node)', svcHost: 'This node OS', svcReported: 'Last reported to Hub', svcHint: 'Listening TCP services (SSH, RDP, web ports, custom services) are discovered automatically. Just switch on Publish and optionally restrict allow_ips (exact IPv4 or CIDR; empty = every mesh peer). No port entry needed.', svcName: 'Name', svcPort: 'Port', svcProtocol: 'Protocol', svcLaunch: 'Launch', svcAllowIps: 'allow_ips', svcAllowPlaceholder: 'e.g. 10.240.0.7, 10.240.0.0/16', svcEnable: 'Publish', svcRemove: 'Remove', svcAdd: 'Add service', svcSave: 'Save & refresh', svcRediscover: 'Rediscover', svcSaved: 'Services saved and refreshed with the agent', svcSaveFailed: 'Save failed: ', svcInvalid: 'Invalid service: ', svcNoServices: 'No listening services discovered yet. Start SSH / RDP or another TCP service, then click Rediscover.', svcOsUnknown: 'Unknown OS', svcNeverReported: 'Not reported yet', svcAdvertised: 'advertised', svcListeningOn: 'listening (off)', svcNotListening: 'not listening', svcLaunchAuto: 'auto', svcLaunchSsh: 'SSH terminal', svcLaunchRdp: 'Remote Desktop', svcLaunchHttp: 'Browser (HTTP)', svcLaunchCopy: 'Copy IP:port', svcLaunchFailed: 'Open failed: ', svcNoPeerAccess: 'Blocked by allow_ips', svcNewName: 'new-service', svcUnavailable: 'Host info unavailable: ', svcRefreshFailed: 'Refresh failed: ', svcCountHint: 'Click to expand available services', svcExpandTitle: 'Services on {name}', svcExpandEmpty: 'No accessible services published by this peer', svcExpandBlocked: '{n} service(s) blocked by allow_ips', svcOpenLocal: 'This node’s services', svcLaunchKind: 'Open via',
   },
   zh: {
     title: 'Meshlet 设置', tabs: { conn: '连接', direct: '直连', svc: '本机服务', diag: '诊断', cmd: '命令', gen: '常规' },
@@ -54,7 +54,7 @@ const t = dictionary({
     egressH2: '多出口主备', egressActive: '上行优先级（接口名，逗号分隔）', egressMetered: '计费上行（逗号分隔）', egressHint: '按优先级排列上行：第一个为主用，其余为备用；每个名字需自带默认路由，且计费项必须出现在优先级列表中。两者都留空则不改动系统默认路由（功能关闭）。重启 agent 生效。',
     trayH2: '桌面集成', trayNotify: '桌面通知', traySni: 'StatusNotifierItem（Linux）', trayHint: '两项均为显式开启；默认 agent 不弹本地通知。重启 agent 生效。',
     doctorTitle: '内置健康检查', doctorHealthy: '健康', doctorDegraded: '存在异常', doctorLoading: '正在执行宿主检查...', doctorFailed: '健康检查失败: ', doctorSummary: '数据面: {dp} · 统计句柄: {stats} · 检查轮次: {checks} · 熔断次数: {trips}', doctorRepair: '一键修复', doctorAccepted: '已提交幂等修复: {code}', doctorRejected: '修复被拒绝/熔断: ',
-    svcTitle: '本机公开的服务', svcHost: '本机系统', svcReported: '最近上报到 Hub', svcHint: '自动发现本机正在监听的 TCP 服务（SSH、RDP、常见 Web 端口及其他对外服务）。只需打开发布开关，按需限制 allow_ips（精确 IPv4 或 CIDR；留空表示所有 mesh 节点可见），无需填写端口。', svcName: '服务名', svcPort: '端口', svcProtocol: '协议', svcLaunch: '打开方式', svcAllowIps: '允许 IP', svcAllowPlaceholder: '例如 10.240.0.7, 10.240.0.0/16', svcEnable: '发布', svcRemove: '删除', svcAdd: '添加服务', svcSave: '保存并刷新', svcRediscover: '重新发现', svcSaved: '服务已保存并同步到 agent', svcSaveFailed: '保存失败: ', svcInvalid: '服务配置无效: ', svcNoServices: '暂未发现正在监听的服务。启动 SSH / RDP 或其他 TCP 服务后点击「重新发现」。', svcOsUnknown: '未知系统', svcNeverReported: '尚未上报', svcAdvertised: '已发布', svcListeningOn: '监听中（未发布）', svcNotListening: '未监听', svcLaunchAuto: '自动识别', svcLaunchSsh: 'SSH 终端', svcLaunchRdp: '远程桌面', svcLaunchHttp: '浏览器（HTTP）', svcLaunchCopy: '复制 IP:端口', svcLaunchFailed: '打开失败: ', svcNoPeerAccess: '当前 IP 不在 allow_ips 中', svcNewName: '新服务', svcUnavailable: '无法读取本机服务: ', svcRefreshFailed: '刷新失败: ',
+    svcTitle: '本机公开的服务', svcHost: '本机系统', svcReported: '最近上报到 Hub', svcHint: '自动发现本机正在监听的 TCP 服务（SSH、RDP、常见 Web 端口及其他对外服务）。只需打开发布开关，按需限制 allow_ips（精确 IPv4 或 CIDR；留空表示所有 mesh 节点可见），无需填写端口。', svcName: '服务名', svcPort: '端口', svcProtocol: '协议', svcLaunch: '打开方式', svcAllowIps: '允许 IP', svcAllowPlaceholder: '例如 10.240.0.7, 10.240.0.0/16', svcEnable: '发布', svcRemove: '删除', svcAdd: '添加服务', svcSave: '保存并刷新', svcRediscover: '重新发现', svcSaved: '服务已保存并同步到 agent', svcSaveFailed: '保存失败: ', svcInvalid: '服务配置无效: ', svcNoServices: '暂未发现正在监听的服务。启动 SSH / RDP 或其他 TCP 服务后点击「重新发现」。', svcOsUnknown: '未知系统', svcNeverReported: '尚未上报', svcAdvertised: '已发布', svcListeningOn: '监听中（未发布）', svcNotListening: '未监听', svcLaunchAuto: '自动识别', svcLaunchSsh: 'SSH 终端', svcLaunchRdp: '远程桌面', svcLaunchHttp: '浏览器（HTTP）', svcLaunchCopy: '复制 IP:端口', svcLaunchFailed: '打开失败: ', svcNoPeerAccess: '当前 IP 不在 allow_ips 中', svcNewName: '新服务', svcUnavailable: '无法读取本机服务: ', svcRefreshFailed: '刷新失败: ', svcCountHint: '点击展开可访问的服务', svcExpandTitle: '{name} 已开启的服务', svcExpandEmpty: '该对端暂无可访问的服务', svcExpandBlocked: '有 {n} 个服务因 allow_ips 不可访问', svcOpenLocal: '查看本机服务', svcLaunchKind: '打开方式',
   },
 });
 
@@ -90,6 +90,8 @@ export function Settings() {
   const [peerError, setPeerError] = useState('');
   const peersInFlight = useRef(false);
   const [direct, setDirect] = useState<DirectPeerView[]>([]);
+  // Only one peer's service drawer is open at a time so the direct table stays compact.
+  const [expandedPeer, setExpandedPeer] = useState<string | null>(null);
   const [diag, setDiag] = useState<NetworkDiagnostics | null>(null);
   const [versions, setVersions] = useState<VersionsSnapshot | null>(null);
   const [channel, setChannel] = useState('');
@@ -607,10 +609,14 @@ export function Settings() {
         {[...(peerSnapshot?.peers ?? [])].sort((a, b) => b.last_handshake - a.last_handshake).map((peer, i) => <div key={`${peer.endpoint}-${i}`} className="peer-card"><div className="peer-header"><span className={`peer-dot ${peer.connected ? 'on' : 'off'}`}/><span>{peer.endpoint || '—'}</span></div><div className="peer-detail">{peer.allowed_ips} · {peer.public_key}</div><div className="peer-detail">{text.lastHandshake}: {time(peer.last_handshake, lang, text)} · ↓{bytes(peer.rx_bytes)} ↑{bytes(peer.tx_bytes)}</div></div>)}
       </div></section>}
 
-    {zone === 'direct' && <section className="zone"><h2>{text.directTitle}</h2><div className="card">{direct.length === 0 ? <><div className="muted">{text.noDirect}</div><p className="direct-hint">{text.directHint}</p></> : <><p className="direct-summary">{text.directSummary.replace('{total}', String(direct.length)).replace('{direct}', String(directCount)).replace('{pending}', String(pendingCount))}</p><table><thead><tr>{text.directCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{[...direct].sort((a, b) => Number(b.last_handshake_at ?? 0) - Number(a.last_handshake_at ?? 0)).map((peer, i) => {
+    {zone === 'direct' && <section className="zone"><h2>{text.directTitle}</h2><div className="card">{direct.length === 0 ? <><div className="muted">{text.noDirect}</div><p className="direct-hint">{text.directHint}</p></> : <><p className="direct-summary">{text.directSummary.replace('{total}', String(direct.length)).replace('{direct}', String(directCount)).replace('{pending}', String(pendingCount))}</p><table><thead><tr>{text.directCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{[...direct].sort((a, b) => Number(b.last_handshake_at ?? 0) - Number(a.last_handshake_at ?? 0)).flatMap((peer, i) => {
       const host = peer.host_info;
-      const allowedServices = (host?.services ?? []).filter((svc) => ipAllowed(svc.allow_ips, wgIf?.ipv4));
-      return <tr key={`${peer.device_id}-${i}`}>
+      const allServices = host?.services ?? [];
+      const allowedServices = allServices.filter((svc) => ipAllowed(svc.allow_ips, wgIf?.ipv4));
+      const blocked = allServices.length - allowedServices.length;
+      const key = `${peer.device_id}-${peer.virtual_ipv4}-${i}`;
+      const expanded = expandedPeer === key;
+      const rows: React.ReactNode[] = [<tr key={key}>
         <td><CopyValue value={peer.name} onCopy={copy} hint={text.copyHint}/></td>
         <td><CopyValue value={peer.virtual_ipv4} onCopy={copy} hint={text.copyHint}/></td>
         <td><CopyValue value={peer.endpoint} onCopy={copy} hint={text.copyHint}/></td>
@@ -618,8 +624,21 @@ export function Settings() {
         <td>{peer.rtt_ms == null ? '—' : `${peer.rtt_ms} ms`} <span className="muted">({rttReason(peer.rtt_source, text)})</span></td>
         <td title={text.handshakeHint}>{peer.last_handshake_at == null && (peer.mode === 'hub_relay' || peer.mode === 'relay') ? text.relayedHandshake : time(peer.last_handshake_at, lang, text)}</td>
         <td>{host ? <>{host.os || text.svcOsUnknown}{host.os_version && <div className="muted">{host.os_version}</div>}</> : '—'}</td>
-        <td><div className="svc-icons">{allowedServices.map((svc, j) => <button type="button" key={`${svc.name}-${svc.port}-${j}`} className="svc-chip" title={`${svc.name} · ${svc.protocol.toUpperCase()} ${svc.port} · ${svc.launch || inferLaunch(svc.name, svc.port)}`} onClick={() => void openPeerService(peer.name, peer.virtual_ipv4, svc)}>{serviceGlyph(svc.launch, svc.name, svc.port)}</button>)}{host && (host.services ?? []).length > allowedServices.length && <span className="muted" title={text.svcNoPeerAccess}>🔒</span>}{!host && '—'}</div></td>
-      </tr>;
+        <td>{host ? <button type="button" className={`svc-count${expanded ? ' open' : ''}`} aria-expanded={expanded} title={text.svcCountHint} onClick={() => setExpandedPeer(expanded ? null : key)}>{allowedServices.length}{blocked > 0 && <span className="svc-lock" title={text.svcNoPeerAccess}>🔒</span>}</button> : '—'}</td>
+      </tr>];
+      if (expanded) rows.push(<tr key={`${key}-svc`} className="svc-expand-row"><td colSpan={text.directCols.length}>
+        <div className="svc-expand-body">
+          <div className="svc-expand-head"><span>{text.svcExpandTitle.replace('{name}', peer.name)}</span><button type="button" className="btn-mini" onClick={() => activate('svc')}>{text.svcOpenLocal}</button></div>
+          {allowedServices.length === 0 ? <div className="muted">{text.svcExpandEmpty}{blocked > 0 && <> · {text.svcExpandBlocked.replace('{n}', String(blocked))}</>}</div> : <div className="svc-expand-list">
+            {allowedServices.map((svc, j) => {
+              const kind = svc.launch || inferLaunch(svc.name, svc.port);
+              return <button type="button" key={`${svc.name}-${svc.port}-${j}`} className="svc-chip" title={`${svc.name} · ${svc.protocol.toUpperCase()} ${svc.port} · ${launchLabel(kind, text)}`} onClick={() => void openPeerService(peer.name, peer.virtual_ipv4, svc)}>{serviceGlyph(svc.launch, svc.name, svc.port)}<span className="svc-chip-meta">{svc.protocol.toUpperCase()} {svc.port}</span><span className="svc-chip-kind">{launchLabel(kind, text)}</span></button>;
+            })}
+            {blocked > 0 && <span className="muted svc-blocked-note">🔒 {text.svcExpandBlocked.replace('{n}', String(blocked))}</span>}
+          </div>}
+        </div>
+      </td></tr>);
+      return rows;
     })}</tbody></table><p className="direct-hint">{text.directHint}</p></>}</div></section>}
 
     {zone === 'svc' && <section className="zone"><h2>{text.svcTitle}</h2>
@@ -815,6 +834,14 @@ function serviceGlyph(launch: string, name: string, port: number): React.ReactNo
   if (kind === 'rdp') return <><span className="svc-glyph">▣</span>RDP</>;
   if (kind === 'http') return <><span className="svc-glyph">◎</span>HTTP</>;
   return <><span className="svc-glyph">⧉</span>{name.length > 10 ? `${name.slice(0, 10)}…` : name}</>;
+}
+
+function launchLabel(kind: string, t: Texts): string {
+  if (kind === 'ssh') return t.svcLaunchSsh;
+  if (kind === 'rdp') return t.svcLaunchRdp;
+  if (kind === 'http') return t.svcLaunchHttp;
+  if (kind === 'copy') return t.svcLaunchCopy;
+  return t.svcLaunchAuto;
 }
 
 function KV({ label, value }: { label: string; value: string }) { return <div className="kv"><span className="k">{label}</span><span className="v">{value}</span></div>; }
