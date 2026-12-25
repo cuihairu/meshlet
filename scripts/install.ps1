@@ -53,8 +53,10 @@ Legacy convergence: the retired MSI leg installed into `C:\Program Files\Meshlet
 and registered `MeshletTray` / `MeshletUpgrade` scheduled tasks that could keep
 launching a stale tray or reinstall the MSI over this install. Those hooks are
 disabled/retargeted here so `%LOCALAPPDATA%\meshlet` is the single install root.
-Configuration/keys: a fresh install writes `agent.toml` and lets the agent
-generate `agent.key` on first boot (bootstrap.rs); upgrades preserve both.
+Configuration/keys: a fresh install calls `meshlet-agent --init-config` with
+launch parameters so the agent renders and validates its own `agent.toml`
+(meshlet-config); the agent generates `agent.key` on first boot
+(bootstrap.rs). Upgrades preserve both.
 #>
 param(
     [string]$Version = 'nightly',
@@ -87,13 +89,6 @@ $trayExe = Join-Path $installDir 'meshlet-tray.exe'
 
 function Fail([string]$Message) {
     throw "meshlet installer: $Message"
-}
-
-function ConvertTo-TomlString([string]$Value) {
-    if ($Value -match '[\r\n]') { Fail 'configuration values must be a single line' }
-    $escaped = $Value -replace '\\', '\\'
-    $escaped = $escaped -replace '"', '\"'
-    return '"' + $escaped + '"'
 }
 
 function Select-Checksum([string]$ChecksumFile, [string]$Name) {
@@ -257,15 +252,15 @@ finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
 
-# --- Configuration and key: generate once, then preserve across upgrades ---
+# --- Configuration and key: the agent generates its own agent.toml ---
+# Installers pass launch parameters only; meshlet-config owns the TOML schema,
+# defaults and validation via `meshlet-agent --init-config`. No script writes TOML.
 if ($configExists) {
     Write-Host "Preserving existing configuration: $configPath"
 }
 else {
-    # Pre-generate with WireGuard for Windows' wg.exe when available, matching
-    # the Linux installer. Otherwise meshlet-agent generates agent.key itself
-    # on first boot (apps/agent/src/bootstrap.rs::register), so this is not an
-    # error and must not block installation.
+    # Pre-generate agent.key with WireGuard for Windows' wg.exe when available;
+    # otherwise meshlet-agent generates it on first boot (bootstrap.rs::register).
     $wg = Get-Command 'wg.exe' -ErrorAction SilentlyContinue
     if (-not $wg) {
         $candidate = Join-Path $env:ProgramFiles 'WireGuard\wg.exe'
@@ -277,28 +272,12 @@ else {
     elseif (-not (Test-Path $keyPath)) {
         Write-Host 'agent.key absent; meshlet-agent will generate it on first boot.'
     }
-    $config = @(
-        "server_url = $(ConvertTo-TomlString $ServerUrl)"
-        "state_dir = $(ConvertTo-TomlString $stateDir)"
-        "bootstrap_token = $(ConvertTo-TomlString $BootstrapToken)"
-        "device_name = $(ConvertTo-TomlString $DeviceName)"
-        ''
-        '[dataplane]'
-        'enabled = true'
-        "interface = $(ConvertTo-TomlString $Interface)"
-        "private_key_file = $(ConvertTo-TomlString $keyPath)"
-        "hub_endpoint = $(ConvertTo-TomlString $HubEndpoint)"
-        'poll_interval_secs = 30'
-        ''
-        '[upgrade]'
-        'enabled = true'
-        'check_interval_secs = 3600'
-        "channel = '$channel'"
-        if ($ServerUrl) {
-            "index_url = $(ConvertTo-TomlString ($ServerUrl.TrimEnd('/') + '/api/v1/release-index'))"
-        }
-    ) -join [Environment]::NewLine
-    Set-Content -Path $configPath -Value $config -Encoding ascii
+    $initLine = '--init-config "{0}" --server-url "{1}" --state-dir "{2}" --bootstrap-token "{3}" --device-name "{4}" --hub-endpoint "{5}" --private-key-file "{6}" --interface "{7}" --channel "{8}"' -f `
+        $configPath, $ServerUrl, $stateDir, $BootstrapToken, $DeviceName, $HubEndpoint, $keyPath, $Interface, $channel
+    $initProc = Start-Process -FilePath $agentExe -ArgumentList $initLine -Wait -PassThru
+    if ($initProc.ExitCode -ne 0) {
+        Fail "meshlet-agent --init-config failed (exit $($initProc.ExitCode))"
+    }
 }
 
 # --- PATH (user scope, idempotent) ---

@@ -39,7 +39,30 @@ fn main() -> std::process::ExitCode {
                 println!("meshlet-agent {}", meshlet_domain::build_version());
                 println!();
                 println!("Usage: meshlet-agent [--service] [agent.toml]");
+                println!("       meshlet-agent --init-config <path> --server-url <url> --state-dir <dir> [options]");
                 return std::process::ExitCode::SUCCESS;
+            }
+            // The agent generates and owns its own config file; installers pass
+            // launch parameters only and never write TOML themselves.
+            "--init-config" => {
+                use meshlet_agent::init_config::{init_config, parse_init_args, InitOutcome};
+                let argv: Vec<String> = std::env::args().skip(1).collect();
+                return match parse_init_args(&argv)
+                    .and_then(|(path, opts)| init_config(&path, &opts))
+                {
+                    Ok(outcome) => {
+                        let action = match outcome {
+                            InitOutcome::Created => "created",
+                            InitOutcome::Preserved => "preserved existing",
+                        };
+                        println!("meshlet-agent: {action} agent config");
+                        std::process::ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("meshlet-agent: {e}");
+                        std::process::ExitCode::FAILURE
+                    }
+                };
             }
             _ => {}
         }
