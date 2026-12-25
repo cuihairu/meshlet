@@ -74,6 +74,11 @@ jobs:
             packaging/openwrt/usr/lib/lua/luci/model/cbi/meshlet.lua
           # Offline wxs gate for the Windows MSI (see apps/cli/wix/main.wxs).
           scripts/validate-wix.sh
+          # Bundled MSI docs and branding must be reproducible from their
+          # sources; fail if the committed artifacts drifted from the generators.
+          python3 scripts/gen-msi-brand-assets.py --verify
+          python3 scripts/gen-msi-docs.py --verify
+          git diff --exit-code -- apps/cli/wix/assets apps/cli/wix/docs
           if command -v pwsh >/dev/null; then
             # shellcheck disable=SC2016  # $f/$_ are PowerShell variables, not shell
             pwsh -NoProfile -Command '
