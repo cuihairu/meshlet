@@ -5,6 +5,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Tauri 2 production mode: on Windows serves embedded frontend assets through
+# `http://tauri.localhost` (custom protocol) instead of `devUrl` (http://localhost:1420).
+# `cargo tauri build` enables this automatically; plain `cargo build --release` does not.
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
