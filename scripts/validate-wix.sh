@@ -63,6 +63,22 @@ for name, (w, h) in {
         sys.exit(1)
 print("wix branding asset dimensions OK")
 
+# MSI runs the agent's own init-config at InstallFinalize to generate
+# C:\ProgramData\meshlet\agent.toml; guard that contract against regressions.
+for must in (
+    "Id='MeshletInitConfig'",
+    "--init-config",
+    "After='InstallFinalize'",
+    "[MESHLET_SERVER_URL]",
+    "[MESHLET_BOOTSTRAP_TOKEN]",
+    "Id='MeshletProgramDataFolder'",
+    "Id='MeshletStateDir'",
+):
+    if must not in text:
+        print(f"MISSING wxs init-config contract: {must}")
+        sys.exit(1)
+print("wxs init-config custom action OK")
+
 # WiX v3's standard UI draws black Tahoma Title/Description text over these
 # rectangles of the two WixUI bitmaps. If custom artwork makes any pixel there
 # dark, both the native title and our branding become unreadable — the exact
@@ -113,6 +129,11 @@ sed "s|\$(var.CargoTargetBinDir)\\\\|$stub/bin/|g" "$wxs" > "$stub/main.wxs"
 # stripped from the dry run. The real candle/light run on Windows CI
 # validates those elements — cargo-wix passes -ext WixUtilExtension always.
 sed -i "/util:CloseApplication/d" "$stub/main.wxs"
+# wixl also lacks util:PermissionEx and exe CustomActions; strip them from the
+# dry run (candle/light on Windows CI validates the real manifest).
+sed -i "/util:PermissionEx/d" "$stub/main.wxs"
+sed -i "/<CustomAction /d" "$stub/main.wxs"
+sed -i "/<InstallExecuteSequence>/,/<\/InstallExecuteSequence>/d" "$stub/main.wxs"
 
 # wixl and cargo-wix must agree on the version define: cargo-wix injects
 # `-dVersion=` (not `CargoPackageVersion`), so the wxs uses `$(var.Version)`.

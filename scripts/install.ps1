@@ -199,9 +199,18 @@ Assert-Administrator
 
 # --- Determine fresh vs upgrade vs legacy migration before touching anything ---
 $configExists = Test-Path -LiteralPath $configPath
+# An MSI install generates a bootstrap-ready agent.toml with no credentials.
+# Treat it as incomplete so `install.ps1 -BootstrapToken ...` can finish the
+# registration through `meshlet-agent --init-config` instead of preserving it.
+$configIsSkeleton = $false
+if ($configExists) {
+    $existingText = Get-Content -Raw -LiteralPath $configPath
+    $configIsSkeleton = $existingText -notmatch '(?m)^\s*(bootstrap_token|device_token)\s*='
+}
+$replaceSkeleton = $configIsSkeleton -and [bool]$BootstrapToken
 $legacyConfig = Join-Path $legacyDir 'agent.toml'
 $migratingPerUser = (-not $configExists) -and (Test-Path -LiteralPath $legacyConfig)
-if (-not $configExists -and -not $migratingPerUser) {
+if (((-not $configExists) -and -not $migratingPerUser) -or $replaceSkeleton) {
     if (-not $ServerUrl) { Fail '-ServerUrl was passed empty; omit it to use the default hub' }
     if ($ServerUrl -notmatch '^https?://') { Fail '-ServerUrl must use http:// or https://' }
     if (-not $HubEndpoint) { Fail 'a new agent install requires -HubEndpoint' }
@@ -291,11 +300,15 @@ if ($migratingPerUser) {
     $initLine = '--init-config "{0}" --state-dir "{1}" --private-key-file "{2}" --relocate-existing' -f `
         $configPath, $stateDir, $keyPath
 }
-elseif ($configExists) {
+elseif ($configExists -and -not $replaceSkeleton) {
     Write-Host "Preserving existing configuration: $configPath"
     $initLine = $null
 }
 else {
+    if ($replaceSkeleton) {
+        Write-Host "Completing bootstrap-ready skeleton: $configPath"
+        Remove-Item -LiteralPath $configPath -Force
+    }
     $wg = Get-Command 'wg.exe' -ErrorAction SilentlyContinue
     if (-not $wg) {
         $candidate = Join-Path $env:ProgramFiles 'WireGuard\wg.exe'

@@ -58,21 +58,48 @@ Administrators/SYSTEM 开放写权限、对 Users 开放读权限。tray 设置�
 
 ## 3. 安装方式
 
-两种方式安装到**完全相同**的目录与服务入口，可任选其一；不要混用。
+两种方式安装到**完全相同**的二进制目录（`C:\Program Files\Meshlet`）与配置入口
+（`C:\ProgramData\meshlet\agent.toml`），不要混用；服务注册见下文。
 
 ### 3.1 MSI 安装包（`meshlet-nightly-windows-x86_64.msi`）
 
 - `perMachine` 安装，双击即从 UAC 提权，安装到 `C:\Program Files\Meshlet`；
 - 带 Meshlet 自定义安装界面（品牌 banner/dialog 与图标，由
   `scripts/gen-msi-brand-assets.py` 生成）；
+- 创建 `C:\ProgramData\meshlet` 与 `C:\ProgramData\meshlet\state` 并设置 ACL
+  （Admin/SYSTEM 完全控制，Users 对前者只读、对 `state` 可写）；
 - 创建开始菜单快捷方式（Meshlet CLI / Meshlet Tray / Meshlet Documentation /
   Uninstall Meshlet）；
 - 随包安装文档到 `C:\Program Files\Meshlet\docs\`：
   `windows-install-and-permissions.html`（双击浏览器可读，开始菜单快捷方式指向它）、
   `windows-install-and-permissions.md`（本文源码）、`README.zh.md`、`LICENSE`；
-- **当前限制**：MSI 尚未在安装末尾调用 `meshlet-agent --init-config`，首次安装后
-  需要以管理员身份执行一次 `install.ps1`（无参数即可补齐配置与服务），或按 §4
-  手动调用 agent 生成配置。
+- **安装末尾自动生成配置**：MSI 在 `InstallFinalize` 后调用
+  `meshlet-agent.exe --init-config`（由 agent 代码生成 TOML，安装器不手写），
+  首次安装生成 `C:\ProgramData\meshlet\agent.toml` 的待引导骨架（默认
+  `server_url = "https://meshlet.cuihairu.site"`、`channel = "dev"`），
+  升级/修复安装幂等并保留已有配置。
+
+一次性完成引导可在安装时通过公开属性传参（注意：令牌会出现在 `msiexec`
+命令行与安装日志中，仅建议在受控终端使用）：
+
+```powershell
+msiexec /i meshlet-nightly-windows-x86_64.msi /qn `
+  MESHLET_SERVER_URL=https://meshlet.example.com `
+  MESHLET_CHANNEL=dev `
+  MESHLET_HUB_ENDPOINT=203.0.113.10:51820 `
+  MESHLET_BOOTSTRAP_TOKEN=<TOKEN> MESHLET_DEVICE_NAME=home-windows
+```
+
+可用属性：`MESHLET_SERVER_URL`、`MESHLET_CHANNEL`、`MESHLET_HUB_ENDPOINT`、
+`MESHLET_BOOTSTRAP_TOKEN`、`MESHLET_DEVICE_TOKEN`、`MESHLET_DEVICE_NAME`。
+若双击安装生成的是无凭据骨架，之后以管理员运行
+`.\install.ps1 -BootstrapToken <TOKEN> -DeviceName <名称>`（可同时指定
+`-ServerUrl` / `-HubEndpoint`）即可补全凭据：脚本识别骨架配置文件，仍交由 agent
+的 `--init-config` 生成最终 TOML。
+
+**服务入口**：MSI 当前只负责二进制、ACL、配置生成与快捷方式，不注册
+`MeshletAgent` 服务或 tray 自启动；装完后以管理员执行一次 `install.ps1`
+（无参数即可保留现有配置并补齐服务与自启）。
 
 卸载：控制面板「程序和功能」→ Meshlet → 卸载，或
 `msiexec /x <ProductCode>`。卸载不会删除 `C:\ProgramData\meshlet` 中的配置与密钥，

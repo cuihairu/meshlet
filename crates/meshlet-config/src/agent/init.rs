@@ -12,8 +12,11 @@ use crate::ConfigError;
 /// Parameters for generating an initial agent configuration.
 ///
 /// Credentials (`bootstrap_token` / `device_token`) are accepted as parameters
-/// so the installer never has to know the TOML layout. At least one credential
-/// is required; `device_token` takes precedence when the agent resolves it.
+/// so the installer never has to know the TOML layout. They are optional: an MSI
+/// double-click install has no bootstrap token yet and still needs a valid
+/// `agent.toml` on disk, so `--init-config` writes a bootstrap-ready skeleton
+/// that the agent can consume once a token is supplied from the tray or CLI.
+/// `device_token` takes precedence when the agent resolves it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentInitOptions {
     pub server_url: Option<String>,
@@ -54,11 +57,6 @@ pub fn render_agent_toml(opts: &AgentInitOptions) -> Result<String, ConfigError>
         .ok_or_else(|| ConfigError::MissingField("server_url".into()))?;
     let state_dir =
         non_empty(&opts.state_dir).ok_or_else(|| ConfigError::MissingField("state_dir".into()))?;
-    if non_empty(&opts.bootstrap_token).is_none() && non_empty(&opts.device_token).is_none() {
-        return Err(ConfigError::MissingField(
-            "bootstrap_token or device_token".into(),
-        ));
-    }
 
     let mut root = Table::new();
     insert_string(&mut root, "server_url", server_url);
@@ -196,14 +194,24 @@ mod tests {
     }
 
     #[test]
-    fn rejects_missing_credentials_and_cleartext_without_opt_in() {
-        let err = render_agent_toml(&AgentInitOptions {
-            server_url: Some("https://meshlet.example.com".into()),
-            state_dir: Some("/tmp/meshlet/state".into()),
+    fn renders_unbootstrapped_skeleton_and_rejects_cleartext_without_opt_in() {
+        // MSI installs have no bootstrap token yet; the generated skeleton must
+        // still be a valid agent.toml waiting for credentials.
+        let text = render_agent_toml(&AgentInitOptions {
+            server_url: Some("https://meshlet.cuihairu.site".into()),
+            state_dir: Some(r"C:\ProgramData\meshlet\state".into()),
+            private_key_file: Some(r"C:\ProgramData\meshlet\agent.key".into()),
+            channel: Some("dev".into()),
             ..Default::default()
         })
-        .unwrap_err();
-        assert!(matches!(err, ConfigError::MissingField(_)));
+        .expect("render skeleton");
+        let cfg = AgentConfig::from_toml(&text).expect("reload skeleton");
+        assert_eq!(cfg.server_url, "https://meshlet.cuihairu.site");
+        assert_eq!(cfg.state_dir, r"C:\ProgramData\meshlet\state");
+        assert_eq!(cfg.bootstrap_token, None);
+        assert_eq!(cfg.device_token, None);
+        assert!(text.contains("[dataplane]"));
+        assert!(text.contains("[upgrade]"));
 
         let err = render_agent_toml(&AgentInitOptions {
             server_url: Some("http://106.14.216.177:8080".into()),

@@ -74,16 +74,26 @@ footer { max-width: 920px; margin: 20px auto 0; color: #6c8092; font-size: 12px;
 <ul><li><code>C:\ProgramData\meshlet</code>：<code>agent.toml</code>、<code>agent.key</code>、<code>state\</code></li></ul>
 <p>（local-agent handoff、named pipe、日志、tray 语言与设置文件）。</p>
 <h2>3. 安装方式</h2>
-<p>两种方式安装到<strong>完全相同</strong>的目录与服务入口，可任选其一；不要混用。</p>
+<p>两种方式安装到<strong>完全相同</strong>的二进制目录（<code>C:\Program Files\Meshlet</code>）与配置入口 （<code>C:\ProgramData\meshlet\agent.toml</code>），不要混用；服务注册见下文。</p>
 <h3>3.1 MSI 安装包（<code>meshlet-nightly-windows-x86_64.msi</code>）</h3>
 <ul><li><code>perMachine</code> 安装，双击即从 UAC 提权，安装到 <code>C:\Program Files\Meshlet</code>；</li><li>带 Meshlet 自定义安装界面（品牌 banner/dialog 与图标，由</li></ul>
 <p><code>scripts/gen-msi-brand-assets.py</code> 生成）；</p>
+<ul><li>创建 <code>C:\ProgramData\meshlet</code> 与 <code>C:\ProgramData\meshlet\state</code> 并设置 ACL</li></ul>
+<p>（Admin/SYSTEM 完全控制，Users 对前者只读、对 <code>state</code> 可写）；</p>
 <ul><li>创建开始菜单快捷方式（Meshlet CLI / Meshlet Tray / Meshlet Documentation /</li></ul>
 <p>Uninstall Meshlet）；</p>
 <ul><li>随包安装文档到 <code>C:\Program Files\Meshlet\docs\</code>：</li></ul>
 <p><code>windows-install-and-permissions.html</code>（双击浏览器可读，开始菜单快捷方式指向它）、 <code>windows-install-and-permissions.md</code>（本文源码）、<code>README.zh.md</code>、<code>LICENSE</code>；</p>
-<ul><li><strong>当前限制</strong>：MSI 尚未在安装末尾调用 <code>meshlet-agent --init-config</code>，首次安装后</li></ul>
-<p>需要以管理员身份执行一次 <code>install.ps1</code>（无参数即可补齐配置与服务），或按 §4 手动调用 agent 生成配置。</p>
+<ul><li><strong>安装末尾自动生成配置</strong>：MSI 在 <code>InstallFinalize</code> 后调用</li></ul>
+<p><code>meshlet-agent.exe --init-config</code>（由 agent 代码生成 TOML，安装器不手写）， 首次安装生成 <code>C:\ProgramData\meshlet\agent.toml</code> 的待引导骨架（默认 <code>server_url = &quot;https://meshlet.cuihairu.site&quot;</code>、<code>channel = &quot;dev&quot;</code>）， 升级/修复安装幂等并保留已有配置。</p>
+<p>一次性完成引导可在安装时通过公开属性传参（注意：令牌会出现在 <code>msiexec</code> 命令行与安装日志中，仅建议在受控终端使用）：</p>
+<pre><code>msiexec /i meshlet-nightly-windows-x86_64.msi /qn `
+  MESHLET_SERVER_URL=https://meshlet.example.com `
+  MESHLET_CHANNEL=dev `
+  MESHLET_HUB_ENDPOINT=203.0.113.10:51820 `
+  MESHLET_BOOTSTRAP_TOKEN=&lt;TOKEN&gt; MESHLET_DEVICE_NAME=home-windows</code></pre>
+<p>可用属性：<code>MESHLET_SERVER_URL</code>、<code>MESHLET_CHANNEL</code>、<code>MESHLET_HUB_ENDPOINT</code>、 <code>MESHLET_BOOTSTRAP_TOKEN</code>、<code>MESHLET_DEVICE_TOKEN</code>、<code>MESHLET_DEVICE_NAME</code>。 若双击安装生成的是无凭据骨架，之后以管理员运行 <code>.\install.ps1 -BootstrapToken &lt;TOKEN&gt; -DeviceName &lt;名称&gt;</code>（可同时指定 <code>-ServerUrl</code> / <code>-HubEndpoint</code>）即可补全凭据：脚本识别骨架配置文件，仍交由 agent 的 <code>--init-config</code> 生成最终 TOML。</p>
+<p><strong>服务入口</strong>：MSI 当前只负责二进制、ACL、配置生成与快捷方式，不注册 <code>MeshletAgent</code> 服务或 tray 自启动；装完后以管理员执行一次 <code>install.ps1</code> （无参数即可保留现有配置并补齐服务与自启）。</p>
 <p>卸载：控制面板「程序和功能」→ Meshlet → 卸载，或 <code>msiexec /x &lt;ProductCode&gt;</code>。卸载不会删除 <code>C:\ProgramData\meshlet</code> 中的配置与密钥， 需要彻底清理时由管理员手动删除。</p>
 <h3>3.2 一键安装脚本（<code>install.ps1</code>，推荐）</h3>
 <p>在<strong>管理员 PowerShell</strong> 中运行：</p>

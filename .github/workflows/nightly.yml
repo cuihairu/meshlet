@@ -195,6 +195,39 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item $msis[0].FullName dist\meshlet-nightly-windows-x86_64.msi -Force
           Get-Item dist\meshlet-nightly-windows-x86_64.msi | Select-Object Name, Length
+      - name: Verify MSI generates agent.toml on install
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = (Resolve-Path 'dist\meshlet-nightly-windows-x86_64.msi').Path
+          $log = Join-Path $env:RUNNER_TEMP 'meshlet-msi-install.log'
+          $proc = Start-Process -FilePath 'msiexec.exe' `
+            -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart', '/L*v', "`"$log`"") `
+            -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            if (Test-Path $log) { Get-Content $log -Tail 80 }
+            throw "msiexec /i failed with exit code $($proc.ExitCode)"
+          }
+          $dataDir = Join-Path $env:ProgramData 'meshlet'
+          $configPath = Join-Path $dataDir 'agent.toml'
+          if (-not (Test-Path -LiteralPath $configPath)) {
+            throw "MSI did not generate $configPath via meshlet-agent --init-config"
+          }
+          $config = Get-Content -Raw -LiteralPath $configPath
+          $stateDir = ((Join-Path $dataDir 'state') -replace '\\', '\\')
+          $keyPath = ((Join-Path $dataDir 'agent.key') -replace '\\', '\\')
+          foreach ($needle in 'server_url = "https://meshlet.cuihairu.site"', "state_dir = `"$stateDir`"", "private_key_file = `"$keyPath`"", '[dataplane]', '[upgrade]', 'channel = "dev"') {
+            if (-not $config.Contains($needle)) { throw "MSI-generated agent.toml is missing '$needle'" }
+          }
+          if ($config.Contains('[MESHLET_')) { throw 'unexpanded MSI property in agent.toml' }
+          if ($config.Contains('bootstrap_token') -or $config.Contains('device_token')) {
+            throw 'unexpected credential in default MSI-generated agent.toml'
+          }
+          foreach ($dir in $dataDir, (Join-Path $dataDir 'state')) {
+            $acl = (icacls $dir | Out-String)
+            if ($acl -notmatch 'BUILTIN\\Users') { throw "missing Users ACL on $dir" }
+          }
+          Write-Output 'MSI init-config generated a valid per-machine agent.toml'
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: nightly-windows
