@@ -52,6 +52,59 @@ pub(crate) fn mark_popup_revealed() {
     *POPUP_REVEALED_AT.lock().unwrap() = Some(Instant::now());
 }
 
+/// Settings page liveness. The React entry point reports `settings_page_ready`
+/// immediately after `mount()` and repeats it on its 5s poll. If a `settings`
+/// WebviewWindow exists but has never reported ready, or stops reporting for
+/// longer than `SETTINGS_READY_TTL`, its WebView2 renderer is wedged/blank —
+/// revealing the same window again can never recover it. Destroy and rebuild.
+const SETTINGS_READY_TTL: Duration = Duration::from_secs(30);
+/// Grace period after building a window before its first ready report arrives.
+const SETTINGS_BUILD_GRACE: Duration = Duration::from_secs(4);
+static SETTINGS_PAGE_READY_AT: Mutex<Option<Instant>> = Mutex::new(None);
+static SETTINGS_WINDOW_BUILT_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Pure decision: must an existing settings window be destroyed and rebuilt?
+/// Freshly built windows get a grace window so a slow first JS load does not
+/// trigger a rebuild loop; after that, no ready heartbeat means a dead renderer.
+pub(crate) fn settings_window_should_rebuild(
+    last_ready: Option<Instant>,
+    built_at: Instant,
+    now: Instant,
+    ttl: Duration,
+    grace: Duration,
+) -> bool {
+    if now.saturating_duration_since(built_at) < grace {
+        return false;
+    }
+    match last_ready {
+        None => true,
+        Some(at) => now.saturating_duration_since(at) >= ttl,
+    }
+}
+
+pub(crate) fn mark_settings_page_ready() {
+    *SETTINGS_PAGE_READY_AT.lock().unwrap() = Some(Instant::now());
+}
+
+pub(crate) fn mark_settings_page_failed(message: &str) {
+    log_diag(&format!("settings page error: {message}"));
+    // Force the next open to rebuild instead of showing a blank page.
+    *SETTINGS_PAGE_READY_AT.lock().unwrap() = None;
+}
+
+pub(crate) fn settings_window_unhealthy_now() -> bool {
+    let now = Instant::now();
+    let built_at = SETTINGS_WINDOW_BUILT_AT.lock().unwrap().unwrap_or(now);
+    let last_ready = *SETTINGS_PAGE_READY_AT.lock().unwrap();
+    settings_window_should_rebuild(
+        last_ready,
+        built_at,
+        now,
+        SETTINGS_READY_TTL,
+        SETTINGS_BUILD_GRACE,
+    )
+}
+
 /// Runtime wrapper: evaluate the current focus-loss decision against the live
 /// reveal timestamp and the fixed guard window.
 pub(crate) fn popup_focus_lost_now() -> bool {
@@ -200,15 +253,62 @@ pub(crate) fn reveal_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>)
     }
     let _ = window.show();
     let _ = window.set_focus();
+    // Windows foreground lock: a tray-originated set_focus() is often ignored
+    // while another maximized window (e.g. the IDE) holds the foreground, so
+    // "Open Settings" looks like it did nothing. Briefly toggling TOPMOST →
+    // NOTOPMOST raises the window above the current one without leaving it
+    // permanently on top.
+    #[cfg(target_os = "windows")]
+    if let Ok(hwnd) = window.hwnd() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+        };
+        unsafe {
+            SetWindowPos(
+                hwnd.0 as _,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+            SetWindowPos(
+                hwnd.0 as _,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE,
+            );
+        }
+    }
 }
 
-/// Show (or focus) the settings panel — used by the context menu's "Open Settings" item; behavior is
-/// unchanged: always bring the window to the front.
+/// Show (or rebuild + focus) the settings panel — used by the context menu's
+/// "Open Settings" item. A window whose WebView2 renderer stopped reporting
+/// ready is destroyed and rebuilt here: revealing it again only ever shows the
+/// same blank canvas (the recurring "Settings won't display" failure).
 pub(crate) fn open_settings_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(window) = app.get_webview_window("settings") {
+        if settings_window_unhealthy_now() {
+            rebuild_settings_window(app, window);
+            return;
+        }
         reveal_window(&window);
         return;
     }
+    build_settings_window(app);
+}
+
+fn rebuild_settings_window<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
+) {
+    log_diag("settings window unhealthy: destroying and rebuilding");
+    *SETTINGS_PAGE_READY_AT.lock().unwrap() = None;
+    let _ = window.destroy();
     build_settings_window(app);
 }
 
@@ -225,6 +325,10 @@ pub(crate) fn settings_toggle_should_hide(is_visible: bool, is_minimized: bool) 
 /// "toggle" rather than a "pop-up", which is the mainstream Windows tray interaction convention.
 pub(crate) fn toggle_settings_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("settings") {
+        if settings_window_unhealthy_now() {
+            rebuild_settings_window(app, window);
+            return;
+        }
         let visible = window.is_visible().unwrap_or(false);
         let minimized = window.is_minimized().unwrap_or(false);
         if settings_toggle_should_hide(visible, minimized) {
@@ -238,9 +342,26 @@ pub(crate) fn toggle_settings_window(app: &tauri::AppHandle) {
 }
 
 fn build_settings_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if build_settings_window_once(app) {
+        return;
+    }
+    // WebView2 creation can fail transiently (COM server startup race, a
+    // briefly injected DLL, or a nested WM_COPYDATA message stack). Retry once
+    // on the next main-loop turn instead of leaving Settings permanently dead.
+    let handle = app.clone();
+    let retry_handle = handle.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1200));
+        let _ = handle.run_on_main_thread(move || {
+            build_settings_window_once(&retry_handle);
+        });
+    });
+}
+
+fn build_settings_window_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
     // Creation failures are no longer swallowed silently: window-creation races or WebView faults
     // leave at least one diagnostic line (the previous `let _ =` made "clicking Open Settings does nothing" untraceable).
-    if let Err(error) = tauri::WebviewWindowBuilder::new(
+    match tauri::WebviewWindowBuilder::new(
         app,
         "settings",
         tauri::WebviewUrl::App("index.html".into()),
@@ -258,8 +379,16 @@ fn build_settings_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     .background_color(DARK_BACKGROUND)
     .build()
     {
-        eprintln!("meshlet-tray: build settings window failed: {error}");
-        log_diag(&format!("build settings window failed: {error}"));
+        Ok(_) => {
+            *SETTINGS_WINDOW_BUILT_AT.lock().unwrap() = Some(Instant::now());
+            *SETTINGS_PAGE_READY_AT.lock().unwrap() = None;
+            true
+        }
+        Err(error) => {
+            eprintln!("meshlet-tray: build settings window failed: {error}");
+            log_diag(&format!("build settings window failed: {error}"));
+            false
+        }
     }
 }
 
@@ -314,6 +443,45 @@ mod tests {
     #[test]
     fn toggle_hides_only_visible_unminimized_window() {
         assert!(settings_toggle_should_hide(true, false));
+    }
+
+    #[test]
+    fn settings_window_rebuilds_only_when_renderer_is_wedged() {
+        let built = Instant::now();
+        let grace = Duration::from_secs(4);
+        let ttl = Duration::from_secs(30);
+        // Still inside the first-load grace: never rebuild mid-mount.
+        assert!(!settings_window_should_rebuild(
+            None,
+            built,
+            built + Duration::from_secs(2),
+            ttl,
+            grace
+        ));
+        // Never reported ready (blank WebView2 canvas): rebuild after grace.
+        assert!(settings_window_should_rebuild(
+            None,
+            built,
+            built + Duration::from_secs(10),
+            ttl,
+            grace
+        ));
+        // Fresh heartbeat: keep the live window.
+        assert!(!settings_window_should_rebuild(
+            Some(built + Duration::from_secs(9)),
+            built,
+            built + Duration::from_secs(10),
+            ttl,
+            grace
+        ));
+        // Heartbeat stopped (renderer died): rebuild.
+        assert!(settings_window_should_rebuild(
+            Some(built + Duration::from_secs(5)),
+            built,
+            built + Duration::from_secs(40),
+            ttl,
+            grace
+        ));
     }
 
     #[test]

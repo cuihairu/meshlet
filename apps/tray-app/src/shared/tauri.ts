@@ -127,6 +127,10 @@ export interface Commands {
   dismiss_window: { args: undefined; result: void };
   take_pending_goto: { args: undefined; result: string | null };
   open_settings_at: { args: { zone: string }; result: void };
+  /** Settings page liveness heartbeat; absence lets the tray rebuild a blank window. */
+  settings_page_ready: { args: undefined; result: void };
+  /** Uncaught page error: logged and invalidates the liveness heartbeat. */
+  settings_page_failed: { args: { message: string }; result: void };
   set_tray_lang: { args: { lang: string }; result: void };
   exit_guard_status: { args: undefined; result: boolean };
   set_exit_guard: { args: { current: string | null; new: string }; result: void };

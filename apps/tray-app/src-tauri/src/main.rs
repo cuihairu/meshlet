@@ -76,6 +76,8 @@ fn main() {
             commands::dismiss_window,
             commands::take_pending_goto,
             commands::open_settings_at,
+            commands::settings_page_ready,
+            commands::settings_page_failed,
             commands::exit_guard_status,
             commands::set_exit_guard,
             commands::clear_exit_guard,

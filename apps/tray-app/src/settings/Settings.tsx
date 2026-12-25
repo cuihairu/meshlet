@@ -380,6 +380,9 @@ export function Settings() {
   useEffect(() => {
     if (!ipcReady) return;
     const timer = window.setInterval(() => {
+      // Liveness heartbeat: if the renderer dies or the DOM never mounts,
+      // the tray stops seeing this and rebuilds the window on next open.
+      void invoke('settings_page_ready').catch(() => undefined);
       void refresh();
       if (zone === 'diag') { void loadDiag(); void loadDoctor(); }
       if (zone === 'direct') void loadDirect();

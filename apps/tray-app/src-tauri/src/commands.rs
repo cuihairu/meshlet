@@ -1467,6 +1467,21 @@ pub(crate) fn open_settings_at(app: tauri::AppHandle, zone: String) -> Result<()
     Ok(())
 }
 
+/// React entry point reports this right after mount() and on each 5s poll;
+/// absence of the heartbeat means the WebView2 renderer is blank/wedged and
+/// the next Settings open must destroy and rebuild the window.
+#[tauri::command]
+pub(crate) fn settings_page_ready() {
+    crate::windows::mark_settings_page_ready();
+}
+
+/// Uncaught page/render error: log it and invalidate the ready heartbeat so
+/// the user gets a fresh window on the next open instead of a permanent blank.
+#[tauri::command]
+pub(crate) fn settings_page_failed(message: String) {
+    crate::windows::mark_settings_page_failed(&message);
+}
+
 #[tauri::command]
 pub(crate) fn set_tray_lang(app: tauri::AppHandle, lang: String) -> Result<(), String> {
     if lang != "zh" && lang != "en" {
