@@ -205,6 +205,7 @@ export default defineConfig({
           ] }],
           '/zh/guide/': [{ text: '指南', items: [
             { text: '安装指南', link: '/zh/guide/install' },
+            { text: 'Windows 安装与权限', link: '/zh/guide/windows-install-and-permissions' },
             { text: '外部调用方指南', link: '/zh/guide/external-caller' },
             { text: '真机走查', link: '/zh/guide/walkthrough' },
             { text: '配置效果', link: '/zh/guide/toggles' },

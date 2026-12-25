@@ -7,7 +7,7 @@ use meshlet_updater::ReleaseChannel;
 use serde::Deserialize;
 
 mod init;
-pub use init::{render_agent_toml, AgentInitOptions};
+pub use init::{render_agent_toml, render_relocated_toml, AgentInitOptions};
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]

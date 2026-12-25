@@ -30,6 +30,10 @@ pub struct AgentInitOptions {
     /// Override the release index URL; defaults to `<server_url>/api/v1/release-index`.
     pub index_url: Option<String>,
     pub allow_insecure_http: bool,
+    /// When an existing config is present, relocate its `state_dir` and
+    /// `dataplane.private_key_file` to the per-machine layout instead of
+    /// leaving it untouched. All other fields (including credentials) survive.
+    pub relocate_existing: bool,
 }
 
 fn non_empty(value: &Option<String>) -> Option<&str> {
@@ -114,6 +118,36 @@ pub fn render_agent_toml(opts: &AgentInitOptions) -> Result<String, ConfigError>
     Ok(text)
 }
 
+/// Relocate path fields of an existing `agent.toml` to a new install layout.
+///
+/// Used when migrating a legacy per-user install to the per-machine layout:
+/// every other field (credentials, device name, hub endpoint, published
+/// services, upgrade channel) is preserved verbatim, and the result is
+/// self-checked through [`AgentConfig::from_toml`] before it is returned.
+pub fn render_relocated_toml(
+    existing: &str,
+    state_dir: Option<&str>,
+    private_key_file: Option<&str>,
+) -> Result<String, ConfigError> {
+    let mut root = existing
+        .parse::<Table>()
+        .map_err(|e| ConfigError::Parse(e.to_string()))?;
+    if let Some(dir) = state_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        insert_string(&mut root, "state_dir", dir);
+    }
+    if let Some(key) = private_key_file.map(str::trim).filter(|s| !s.is_empty()) {
+        let dataplane = root
+            .entry("dataplane")
+            .or_insert_with(|| Value::Table(Table::new()))
+            .as_table_mut()
+            .ok_or_else(|| ConfigError::Parse("dataplane must be a table".into()))?;
+        insert_string(dataplane, "private_key_file", key);
+    }
+    let text = toml::to_string_pretty(&root).map_err(|e| ConfigError::Parse(e.to_string()))?;
+    AgentConfig::from_toml(&text)?;
+    Ok(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,5 +226,32 @@ mod tests {
         .expect("render");
         let cfg = AgentConfig::from_toml(&text).expect("reload");
         assert_eq!(cfg.bootstrap_token.as_deref(), Some(r#"a\b"c"#));
+    }
+
+    #[test]
+    fn relocates_paths_while_preserving_credentials() {
+        let original = render_agent_toml(&AgentInitOptions {
+            server_url: Some("https://meshlet.example.com".into()),
+            state_dir: Some(r"C:\Users\admin\AppData\Local\meshlet\state".into()),
+            device_token: Some("keep-this-token".into()),
+            device_name: Some("openclaw-win".into()),
+            private_key_file: Some(r"C:\Users\admin\AppData\Local\meshlet\agent.key".into()),
+            ..Default::default()
+        })
+        .expect("render");
+        let moved = render_relocated_toml(
+            &original,
+            Some(r"C:\ProgramData\meshlet\state"),
+            Some(r"C:\ProgramData\meshlet\agent.key"),
+        )
+        .expect("relocate");
+        let cfg = AgentConfig::from_toml(&moved).expect("reload");
+        assert_eq!(cfg.device_token.as_deref(), Some("keep-this-token"));
+        assert_eq!(cfg.device_name.as_deref(), Some("openclaw-win"));
+        assert_eq!(cfg.state_dir, r"C:\ProgramData\meshlet\state");
+        assert_eq!(
+            cfg.dataplane.private_key_file.as_deref(),
+            Some(r"C:\ProgramData\meshlet\agent.key")
+        );
     }
 }

@@ -1,50 +1,57 @@
-//! Local state/config paths and agent TOML read/write.
+//! Machine-wide state/config paths and agent TOML read/write.
 
-/// Resolve the per-user local app-data directory.
+/// Resolve the machine-wide ProgramData directory on Windows.
 ///
-/// Uses `dirs::data_local_dir()`, which on Windows calls
-/// `SHGetKnownFolderPath(FOLDERID_LocalAppData)`. That is the OS's own answer to
-/// "where does this user's local data live", so it stays correct in launch
-/// contexts where `%LOCALAPPDATA%` is missing — a shell without it, a service, a
-/// stripped-down launcher. Reading the variable directly makes the path depend on
-/// whoever spawned the process; Tauri resolves its own `data_local_dir` the same
-/// way for the same reason.
+/// Meshlet installs per-machine: the SCM runs `MeshletAgent` as LocalSystem,
+/// WireGuardNT creates a machine-wide adapter, and the node identity
+/// (`agent.toml`, `agent.key`, `state\`) must be shared across Windows accounts.
+/// `%LOCALAPPDATA%` would be both wrong (two accounts -> two identities) and
+/// unsafe (a normal user could replace an executable/KEY executed by SYSTEM).
 ///
-/// It deliberately does **not** fall back to a shared path such as
-/// `C:/Users/Public`. That is machine-wide and world-readable, so a per-user state
-/// directory resolved there finds nothing the agent wrote and quietly creates an
-/// empty look-alike that every account shares. That fallback is exactly how the
-/// version board showed em dashes while the real `versions.json` sat under the
-/// real profile: the tray resolved `C:/Users/Public/meshlet/state`, created it,
-/// and read from there.
-///
-/// Returns `None` when the OS cannot name the directory; callers then treat the
-/// path as unavailable instead of inventing one.
+/// We read `%PROGRAMDATA%` rather than `dirs::data_dir()`, because on Windows
+/// `dirs::data_dir()` is `%APPDATA%` (per-user Roaming), not ProgramData.
+/// `C:\ProgramData` is the documented fallback when the variable is absent.
+/// Non-Windows builds keep the local data dir so host-side tests still work.
+pub(crate) fn machine_data_dir() -> Option<String> {
+    #[cfg(windows)]
+    {
+        Some(
+            std::env::var("PROGRAMDATA")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| r"C:\ProgramData".to_string()),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        dirs::data_local_dir().map(|path| path.to_string_lossy().into_owned())
+    }
+}
+
+/// Kept for callers that explicitly need the per-user local app-data directory.
+#[allow(dead_code)]
 pub(crate) fn local_app_data() -> Option<String> {
     dirs::data_local_dir().map(|path| path.to_string_lossy().into_owned())
 }
 
-/// Local Meshlet state dir: `<local app data>/meshlet/state`.
+/// Meshlet state dir on Windows: `C:\ProgramData\meshlet\state`.
 ///
-/// `scripts/install.ps1` writes the agent's `state_dir` to the same place (it
-/// composes the path from `%LOCALAPPDATA%`), so the two agree on a normal install.
-/// This side goes through the OS known folder instead of the variable, which keeps
-/// them agreeing even when the variable is missing from the tray's environment.
-///
-/// Empty when the per-user directory cannot be resolved: every reader already
-/// treats an unreadable path as "no data", which is the honest answer.
+/// `scripts/install.ps1` passes the same path as `state_dir` to
+/// `meshlet-agent --init-config`, so the tray's local IPC socket and handoff
+/// file resolve to the same endpoint the LocalSystem agent created.
+/// Empty when the OS cannot name ProgramData (every reader treats an empty path
+/// as "no data" instead of inventing a per-user look-alike).
 pub(crate) fn meshlet_state_dir() -> String {
-    local_app_data()
-        .map(|local| state_dir_from_local(&local))
+    machine_data_dir()
+        .map(|data| state_dir_from_local(&data))
         .unwrap_or_default()
 }
 
-/// Local agent config path: `<local app data>/meshlet/agent.toml` (the installer
-/// `scripts/install.ps1` writes the config there; the frontend must read and write
-/// the same path, or tray settings would diverge from the agent's actual config).
+/// Machine-wide agent config path: `C:\ProgramData\meshlet\agent.toml`.
 pub(crate) fn meshlet_config_path() -> String {
-    local_app_data()
-        .map(|local| config_path_from_local(&local))
+    machine_data_dir()
+        .map(|data| config_path_from_local(&data))
         .unwrap_or_default()
 }
 
@@ -838,18 +845,29 @@ mod tests {
 
     #[test]
     fn state_dir_matches_install_script_convention() {
-        let got = state_dir_from_local(r"C:\Users\bob\AppData\Local");
-        assert!(got.contains("meshlet"));
-        assert!(got.contains("state"));
-        assert!(got.starts_with(r"C:\Users\bob\AppData\Local"));
+        let got = state_dir_from_local(r"C:\ProgramData");
+        assert_eq!(got, r"C:\ProgramData\meshlet\state");
     }
 
     #[test]
     fn config_path_matches_install_script_convention() {
-        let got = config_path_from_local(r"C:\Users\bob\AppData\Local");
-        assert!(got.contains("meshlet"));
-        assert!(got.contains("agent.toml"));
-        assert!(got.starts_with(r"C:\Users\bob\AppData\Local"));
+        let got = config_path_from_local(r"C:\ProgramData");
+        assert_eq!(got, r"C:\ProgramData\meshlet\agent.toml");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn machine_paths_use_program_data_not_local_app_data() {
+        let state = meshlet_state_dir();
+        let config = meshlet_config_path();
+        assert!(
+            state.to_lowercase().contains(r"\programdata\meshlet\state"),
+            "state dir must be machine-wide: {state}"
+        );
+        assert!(
+            config.to_lowercase().contains(r"\programdata\meshlet\agent.toml"),
+            "config path must be machine-wide: {config}"
+        );
     }
 
     /// The per-user directory must never resolve into a shared location.

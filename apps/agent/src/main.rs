@@ -54,6 +54,7 @@ fn main() -> std::process::ExitCode {
                         let action = match outcome {
                             InitOutcome::Created => "created",
                             InitOutcome::Preserved => "preserved existing",
+                            InitOutcome::Relocated => "relocated existing paths",
                         };
                         println!("meshlet-agent: {action} agent config");
                         std::process::ExitCode::SUCCESS

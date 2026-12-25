@@ -1,5 +1,12 @@
 # Windows Agent 托管方式（唯一化决策）
 
+> **2026-12-25 更新**：Windows 安装范围已统一为 per-machine
+> （`C:\Program Files\Meshlet` + `C:\ProgramData\meshlet`），`%LOCALAPPDATA%` 布局
+> 不再支持。目录、ACL、安装步骤与权限说明以
+> [Windows 安装与权限](./windows-install-and-permissions.md) 为准；本文关于
+> `%LOCALAPPDATA%\meshlet\state` 的示例路径已过时，仅保留 SCM 服务与 IPC ACL
+> 的设计依据。
+
 > 2026-12-03 审核沉淀（建议 #5）。目标：明确**唯一推荐**的 Windows agent 托管方式，
 > 避免 HKCU Run / 计划任务 / SCM 服务三种方式并存互相打架；并给出 LocalSystem 下
 > tray ↔ agent 本地 IPC 的 ACL 真机验收清单。
