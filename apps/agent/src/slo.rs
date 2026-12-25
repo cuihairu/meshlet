@@ -352,6 +352,10 @@ pub struct SloSnapshot {
     /// gate defers) and active-face provenance mix. `None` = not reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub punch: Option<PunchEvidenceSummary>,
+    /// Built-in host doctor summary (data-plane vs stats-handle split,
+    /// diagnostic codes, bounded repair counters). `None` on legacy producers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doctor: Option<crate::doctor::DoctorSummary>,
 }
 
 /// P1 ③: one bounded view of the hole-punch engine's health for the SLO
@@ -712,6 +716,8 @@ pub struct SloInput<'a> {
     pub egress: Option<crate::egress::EgressEvidence>,
     /// P1 ③: unified punch-transaction evidence summary (`None` = not collected).
     pub punch: Option<PunchEvidenceSummary>,
+    /// Built-in host doctor summary (`None` = not collected yet).
+    pub doctor: Option<crate::doctor::DoctorSummary>,
 }
 
 /// Derive the full SLO snapshot from the resolved state sources. Pure: no IO, no clocks —
@@ -776,6 +782,7 @@ pub fn collect_snapshot(input: &SloInput) -> SloSnapshot {
         nat: input.nat.clone(),
         egress: input.egress.clone(),
         punch: input.punch.clone(),
+        doctor: input.doctor.clone(),
     }
 }
 
@@ -1109,6 +1116,7 @@ mod tests {
             nat: None,
             egress: None,
             punch: None,
+            doctor: None,
         }
     }
 

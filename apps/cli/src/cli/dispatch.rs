@@ -1,4 +1,5 @@
 use crate::cli::agent_diag::{cmd_agent_diag, cmd_agent_doctor};
+use crate::cli::doctor::cmd_doctor;
 use crate::cli::join::cmd_join;
 use crate::cli::local_state::{cmd_config, cmd_info, cmd_networks, cmd_peers, cmd_status};
 use crate::cli::netcheck::cmd_agent_netcheck;
@@ -81,6 +82,7 @@ pub(crate) fn dispatch(args: Vec<String>) {
         "networks" => cmd_networks(),
         "join" => cmd_join(args.get(1).map(String::as_str)),
         "config" => cmd_config(),
+        "doctor" => cmd_doctor(&args[1..]),
         "update" => crate::cli::update::cmd_update(&args[1..]),
         "release-sign" => crate::cli::release_sign::cmd_release_sign(&args[1..]),
         "version" | "--version" | "-V" => {

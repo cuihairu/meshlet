@@ -335,6 +335,11 @@ pub struct Agent {
     /// snapshot reports. Observation only — a ledger/snapshot write failure
     /// logs and never disturbs the data-plane loop.
     slo: crate::slo::SloRuntime,
+    /// Built-in host doctor: in-memory diagnostics + bounded repair circuit.
+    doctor: crate::doctor::DoctorRuntime,
+    /// High-water mark of `slo.counters().apply_failures_total` already
+    /// observed by the doctor, so one failure counts once.
+    doctor_last_apply_failures: u64,
 }
 
 impl Agent {
@@ -704,6 +709,73 @@ impl Agent {
             ssh_sync_warned_system_profile_home: false,
             mcp_server,
             slo,
+            doctor: crate::doctor::DoctorRuntime::new(),
+            doctor_last_apply_failures: 0,
+        }
+    }
+
+    /// Shared handle to the in-memory doctor, used by the local IPC service.
+    pub(crate) fn doctor_runtime(&self) -> crate::doctor::DoctorRuntime {
+        self.doctor.clone()
+    }
+
+    /// Run one doctor observation round and, when a critical auto-repairable
+    /// code is active and the circuit breaker is closed, request the bounded
+    /// idempotent repair. Nothing is written to disk by the doctor itself.
+    pub(crate) fn observe_doctor(&mut self) {
+        use crate::doctor::{DoctorInput, InterfaceObservation, RepairKind, Severity};
+
+        let now_ms = crate::slo::now_ms();
+        let counters = self.slo.counters();
+        let apply_failure = if counters.apply_failures_total > self.doctor_last_apply_failures {
+            self.doctor_last_apply_failures = counters.apply_failures_total;
+            Some("kernel apply failed; see meshlet-agent.log".to_string())
+        } else {
+            None
+        };
+        let backend = self.local_ipc_backend();
+        let interfaces: Vec<InterfaceObservation> = match backend.diagnostics_sync() {
+            Ok(diag) => diag
+                .interfaces
+                .into_iter()
+                .map(|i| InterfaceObservation {
+                    name: i.name,
+                    oper_state: i.state,
+                    ipv4: (!i.ipv4.is_empty())
+                        .then(|| format!("{}/{}", i.ipv4, i.prefix.unwrap_or(0))),
+                })
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        // Independent stats-handle check: distinguishes a broken peer-stats
+        // reader (e.g. 1168 / access denied) from a healthy data plane.
+        let stats_handle_error = backend
+            .wg_peer_diagnostics_sync()
+            .err()
+            .map(|e| e.to_string());
+        let state_dir = Path::new(&self.state_dir);
+        let socket_present = meshlet_local_ipc::handoff_path(state_dir).exists()
+            && meshlet_local_ipc::socket_path(state_dir).exists();
+        let report = self.doctor.observe(DoctorInput {
+            now_ms,
+            interface: self.dataplane.interface.clone(),
+            interfaces,
+            apply_failure,
+            stats_handle_error,
+            socket_present,
+            control_plane_failures: counters.plan_fetch_failures_total.min(u32::MAX as u64) as u32,
+            ui_diagnostics: Vec::new(),
+        });
+        if let Some(code) = report.diagnostics.iter().find_map(|d| {
+            (d.severity == Severity::Critical
+                && d.repair
+                    .as_ref()
+                    .is_some_and(|r| r.auto_repairable && r.kind == RepairKind::ReconcileTunnel))
+            .then_some(d.code.clone())
+        }) {
+            if let Err(error) = self.doctor.request_repair(&code) {
+                tracing::warn!(error = %error, code = %code, "doctor repair request failed");
+            }
         }
     }
 
@@ -821,6 +893,14 @@ impl Agent {
                 Err(e) => {
                     tracing::warn!(error = %e, retry_in_secs = backoff.as_secs(), "agent tick failed");
                 }
+            }
+            // Built-in doctor: classify this round, then consume at most one
+            // bounded idempotent repair request (circuit breaker caps repeats).
+            self.observe_doctor();
+            if self.doctor.take_repair_request() {
+                tracing::info!("doctor: running bounded reconcile repair");
+                let ok = self.tick().is_ok();
+                self.doctor.note_repair_result(ok);
             }
             // NET-STAB-01: publish the SLO snapshot once per round, whether the
             // tick succeeded or not — a control-plane outage must stay visible in

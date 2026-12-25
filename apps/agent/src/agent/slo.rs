@@ -116,6 +116,11 @@ impl super::Agent {
             nat,
             egress,
             punch,
+            doctor: self
+                .doctor
+                .report()
+                .as_ref()
+                .map(crate::doctor::DoctorSummary::from),
         };
         let snapshot = slo::collect_snapshot(&input);
         if let Err(e) = slo::write_snapshot(Path::new(&self.state_dir), &snapshot) {

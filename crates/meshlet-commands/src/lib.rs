@@ -79,6 +79,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         args: &[],
     },
     CommandSpec {
+        name: "doctor",
+        group: GROUP_DIAGNOSTICS,
+        summary: "Built-in host doctor (checks + bounded repair [--repair <code>])",
+        args: &["[--repair]"],
+    },
+    CommandSpec {
         name: "agent netcheck",
         group: GROUP_DIAGNOSTICS,
         summary: "One-command fault-location check (probes + findings + SQLite ledger)",

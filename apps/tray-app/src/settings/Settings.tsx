@@ -5,6 +5,7 @@ import type {
   CommandEntry,
   ConfigView,
   DirectPeerView,
+  DoctorReport,
   DirectMode,
   NetworkDiagnostics,
   PeersReport,
@@ -31,6 +32,7 @@ const t = dictionary({
     dcH2: 'Direct connect (P2P)', dcEnabled: 'Enable direct connect', dcPort: 'Listen port (UDP)', dcLan: 'LAN neighbour discovery', dcHint: 'Lets peers reach each other without the hub; the listen port must be allowed through the firewall. LAN discovery finds same-L2 neighbours by UDP broadcast — turn it on on every node of the segment. Restart the agent to apply.', dcInvalidPort: 'Listen port must be 1–65535',
     egressH2: 'Multi-egress failover', egressActive: 'Uplink priority (interface names, comma-separated)', egressMetered: 'Metered uplinks (comma-separated)', egressHint: 'Priority-ordered uplinks: the first is primary, the rest are backups; each name must carry its own default route, and every metered name must appear in the priority list. Leave both empty to leave the system default routes untouched (feature off). Restart the agent to apply.',
     trayH2: 'Desktop integration', trayNotify: 'Desktop notifications', traySni: 'StatusNotifierItem (Linux)', trayHint: 'Both are explicit opt-ins; by default the agent publishes no local popups. Restart the agent to apply.',
+    doctorTitle: 'Built-in doctor', doctorHealthy: 'Healthy', doctorDegraded: 'Degraded', doctorLoading: 'Running host checks...', doctorFailed: 'Doctor check failed: ', doctorSummary: 'data plane: {dp} · stats handle: {stats} · checks: {checks} · breaker trips: {trips}', doctorRepair: 'Repair', doctorAccepted: 'Repair accepted: {code}', doctorRejected: 'Repair deferred: ',
   },
   zh: {
     title: 'Meshlet 设置', tabs: { conn: '连接', direct: '直连', diag: '诊断', cmd: '命令', gen: '常规' },
@@ -45,6 +47,7 @@ const t = dictionary({
     dcH2: '直连（P2P）', dcEnabled: '开启直连', dcPort: '监听端口（UDP）', dcLan: '局域网邻居发现', dcHint: '让对端无需经过 hub 互联；监听端口需放行防火墙。邻居发现通过 UDP 广播找同网段节点——网段内每台节点都要开启。重启 agent 生效。', dcInvalidPort: '监听端口必须为 1–65535',
     egressH2: '多出口主备', egressActive: '上行优先级（接口名，逗号分隔）', egressMetered: '计费上行（逗号分隔）', egressHint: '按优先级排列上行：第一个为主用，其余为备用；每个名字需自带默认路由，且计费项必须出现在优先级列表中。两者都留空则不改动系统默认路由（功能关闭）。重启 agent 生效。',
     trayH2: '桌面集成', trayNotify: '桌面通知', traySni: 'StatusNotifierItem（Linux）', trayHint: '两项均为显式开启；默认 agent 不弹本地通知。重启 agent 生效。',
+    doctorTitle: '内置健康检查', doctorHealthy: '健康', doctorDegraded: '存在异常', doctorLoading: '正在执行宿主检查...', doctorFailed: '健康检查失败: ', doctorSummary: '数据面: {dp} · 统计句柄: {stats} · 检查轮次: {checks} · 熔断次数: {trips}', doctorRepair: '一键修复', doctorAccepted: '已提交幂等修复: {code}', doctorRejected: '修复被拒绝/熔断: ',
   },
 });
 
@@ -131,6 +134,9 @@ export function Settings() {
   const [commands, setCommands] = useState<CommandEntry[]>([]);
   const [message, setMessage] = useState<Message>(null);
   const [diagMessage, setDiagMessage] = useState<string>(text.diagLoading);
+  const [doctor, setDoctor] = useState<DoctorReport | null>(null);
+  const [doctorMsg, setDoctorMsg] = useState('');
+  const [repairing, setRepairing] = useState('');
   /** `diagMessage` is an error, not a pending read (drives the banner palette). */
   const [diagFailed, setDiagFailed] = useState(false);
   const [readError, setReadError] = useState('');
@@ -207,6 +213,28 @@ export function Settings() {
   // the whole diagnostics block for a one-line banner and back every 5s, which
   // reads as a full page reload even though only one state changed.
   const hasDiag = useRef(false);
+  const loadDoctor = useCallback(async () => {
+    try {
+      setDoctor(await invoke('get_doctor_report'));
+      setDoctorMsg('');
+    } catch (error) {
+      setDoctorMsg(`${text.doctorFailed}${String(error)}`);
+    }
+  }, [text.doctorFailed]);
+  const runRepair = async (code: string) => {
+    setRepairing(code);
+    try {
+      const outcome = await invoke('doctor_repair', { code });
+      setDoctorMsg(outcome.accepted
+        ? text.doctorAccepted.replace('{code}', code)
+        : `${text.doctorRejected}${outcome.reason}`);
+      await loadDoctor();
+    } catch (error) {
+      setDoctorMsg(`${text.doctorFailed}${String(error)}`);
+    } finally {
+      setRepairing('');
+    }
+  };
   const loadDiag = useCallback(async () => {
     if (diagInFlight.current) return;
     diagInFlight.current = true;
@@ -268,6 +296,7 @@ export function Settings() {
           void loadConfig();
           void loadSshStatus();
           void loadDiag();
+          void loadDoctor();
           void loadDirect();
           void loadCommands();
           void invoke('get_autostart').then(setAutostart).catch(() => setAutostart(false));
@@ -283,15 +312,15 @@ export function Settings() {
     };
     poll();
     return () => { active = false; window.clearTimeout(timer); };
-  }, [refresh, loadConfig, loadSshStatus, loadDiag, loadDirect, loadCommands, text.ipcMissing]);
+  }, [refresh, loadConfig, loadSshStatus, loadDiag, loadDoctor, loadDirect, loadCommands, text.ipcMissing]);
   useEffect(() => {
     if (!ipcReady) return;
     const timer = window.setInterval(() => {
       void refresh();
-      if (zone === 'diag') void loadDiag();
+      if (zone === 'diag') { void loadDiag(); void loadDoctor(); }
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [ipcReady, refresh, loadDiag, zone]);
+  }, [ipcReady, refresh, loadDiag, loadDoctor, zone]);
   useEffect(() => {
     const w = window as Window & { __gotoZone?: (value: string) => void };
     w.__gotoZone = (value) => {
@@ -504,6 +533,7 @@ export function Settings() {
 
     {zone === 'direct' && <section className="zone"><h2>{text.directTitle}</h2><div className="card">{direct.length === 0 ? <><div className="muted">{text.noDirect}</div><p className="direct-hint">{text.directHint}</p></> : <><p className="direct-summary">{text.directSummary.replace('{total}', String(direct.length)).replace('{direct}', String(directCount)).replace('{pending}', String(pendingCount))}</p><table><thead><tr>{text.directCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{[...direct].sort((a, b) => Number(b.last_handshake_at ?? 0) - Number(a.last_handshake_at ?? 0)).map((peer, i) => <tr key={`${peer.device_id}-${i}`}><td><CopyValue value={peer.name} onCopy={copy} hint={text.copyHint}/></td><td><CopyValue value={peer.virtual_ipv4} onCopy={copy} hint={text.copyHint}/></td><td><CopyValue value={peer.endpoint} onCopy={copy} hint={text.copyHint}/></td><td><span className={peer.mode === 'direct' || peer.mode === 'p2p_direct' ? 'mode-direct' : peer.mode === 'direct_pending' ? 'mode-pending' : 'mode-relay'}>{mode(peer.mode, text)}</span></td><td>{peer.rtt_ms == null ? '—' : `${peer.rtt_ms} ms`} <span className="muted">({rttReason(peer.rtt_source, text)})</span></td><td title={text.handshakeHint}>{time(peer.last_handshake_at, lang, text)}</td></tr>)}</tbody></table><p className="direct-hint">{text.directHint}</p></>}</div></section>}
 
+    {zone === 'diag' && <section className="zone"><h2 id="doctor-anchor">{text.doctorTitle}</h2><div className="card">{doctor ? <><div className="row"><span className={`status-dot ${doctor.healthy ? 'online' : 'error'}`}/><span>{doctor.healthy ? text.doctorHealthy : text.doctorDegraded}</span></div><div className="muted">{text.doctorSummary.replace('{dp}', doctor.data_plane_reachable ? 'up' : 'down').replace('{stats}', doctor.stats_handle_available ? 'ok' : 'unavailable').replace('{checks}', String(doctor.counters.checks_total)).replace('{trips}', String(doctor.counters.circuit_breaker_trips))}</div>{doctor.diagnostics.map((d, i) => <div className="doctor-row" key={`${d.code}-${i}`}><div className="row"><span className={`doctor-sev sev-${d.severity}`}>{d.severity}</span><span className="mono">{d.code}</span><span>{d.title}</span>{d.repair?.auto_repairable && <button type="button" className="btn-mini" disabled={repairing === d.code} onClick={() => void runRepair(d.code)}>{text.doctorRepair}</button>}</div>{Object.entries(d.evidence || {}).map(([k, v]) => <div className="muted mono" key={k}>{k}: {v}</div>)}{d.repair && <div className="muted">{d.repair.description}</div>}</div>)}</> : <div className="msg pending">{text.doctorLoading}</div>}{doctorMsg && <div className="msg pending" role="status">{doctorMsg}</div>}</div></section>}
     {zone === 'diag' && <section className="zone">{diagMessage && <div className={`msg ${diagFailed ? 'err' : 'pending'}`} role="status">{diagMessage}</div>}{diag ? <><h2 id="routes-anchor">{text.routes}</h2><div className="card"><pre>{diag.route_table?.length ? diag.route_table.join('\n') : text.notCollected}</pre></div><h2 id="ifaces-anchor">{text.ifaces}</h2><div className="card"><table><thead><tr>{text.diagCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{ifaceList.length ? ifaceList.map((item, i) => <tr key={`${item.name}-${i}`}><td className="mono">{item.name || '—'}</td><td className="mono">{item.ipv4 ? `${item.ipv4}${item.prefix != null ? `/${item.prefix}` : ''}` : '—'}</td><td>{item.state || '—'}</td><td>{item.mtu ?? '?'}</td><td>{item.description || '—' || '—'}</td></tr>) : <tr><td colSpan={5} className="muted">{text.notCollected}</td></tr>}</tbody></table></div><h2 id="wg-anchor">{text.wg}</h2><div className="card"><table><thead><tr>{text.wgCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{diag.wg?.length ? diag.wg.map((peer, i) => <tr key={`${peer.endpoint}-${i}`}><td className="mono">{peer.endpoint || '—' || '—'}</td><td className="mono">{peer.allowed_ips || '—' || '—'}</td><td>{time(peer.last_handshake, lang, text)}</td><td className="mono">↓{bytes(peer.rx_bytes)} ↑{bytes(peer.tx_bytes)}</td></tr>) : <tr><td colSpan={4} className="muted">{text.noPeersWg}</td></tr>}</tbody></table></div></> : <div className="msg pending">{text.diagLoading}</div>}</section>}
 
     {zone === 'cmd' && <section className="zone">{readError && <div className="error-text">{readError}</div>}{groups.map(({ group, items }) => <div className="cmd-group" key={group}><h2>{text.groupLabels[group as keyof typeof text.groupLabels] ?? group}</h2><div className="card">{items.map((cmd) => { const args = cmd.args?.join(' ') ?? ''; const line = `meshlet ${cmd.name}${args ? ` ${args}` : ''}`; return <div className="cmd-row" key={cmd.name}><span className="cmd-name">{cmd.name}{args ? ` ${args}` : ''}</span><span className="cmd-summary">{cmd.summary}</span><button className="btn-mini" onClick={() => void copy(line)}>{text.copy}</button></div>; })}</div></div>)}</section>}

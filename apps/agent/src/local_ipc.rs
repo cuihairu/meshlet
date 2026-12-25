@@ -27,20 +27,29 @@ pub fn start(state_dir: &Path, interface: &str) -> Result<Server, String> {
         SystemBackend::new().with_interface(interface),
         StatusCache::default(),
         VersionsCache::default(),
+        crate::doctor::DoctorRuntime::new(),
     )
 }
 
 /// Start IPC with the Agent's backend (including its shared WireGuardNT
-/// runtime), live tray status cache and live build-version cache.
+/// runtime), live tray status cache, build-version cache and doctor runtime.
 pub(crate) fn start_with_backend(
     state_dir: &Path,
     backend: SystemBackend,
     status_cache: StatusCache,
     versions_cache: VersionsCache,
+    doctor: crate::doctor::DoctorRuntime,
 ) -> Result<Server, String> {
     let owned = state_dir.to_path_buf();
     meshlet_local_ipc::start_server(state_dir, move |request| {
-        handle(&owned, &backend, &status_cache, &versions_cache, request)
+        handle(
+            &owned,
+            &backend,
+            &status_cache,
+            &versions_cache,
+            &doctor,
+            request,
+        )
     })
 }
 
@@ -49,6 +58,7 @@ fn handle(
     backend: &SystemBackend,
     status_cache: &StatusCache,
     versions_cache: &VersionsCache,
+    doctor: &crate::doctor::DoctorRuntime,
     request: Request,
 ) -> Response {
     match request {
@@ -96,6 +106,22 @@ fn handle(
                 Err(error) => Response::failure(format!("encode doctor report: {error}")),
             }
         }
+        // Built-in host doctor: in-memory report from the agent's latest round.
+        Request::DoctorCheck => match doctor.report() {
+            Some(report) => match serde_json::to_value(&report) {
+                Ok(value) => Response::success(value),
+                Err(error) => Response::failure(format!("encode doctor check: {error}")),
+            },
+            None => Response::failure("doctor has not completed a check yet".to_string()),
+        },
+        // Bounded, idempotent repair request (never runs arbitrary commands).
+        Request::DoctorRepair { code } => match doctor.request_repair(&code) {
+            Ok(outcome) => match serde_json::to_value(&outcome) {
+                Ok(value) => Response::success(value),
+                Err(error) => Response::failure(format!("encode doctor repair: {error}")),
+            },
+            Err(error) => Response::failure(error),
+        },
         // Full netcheck pipeline (snapshot + gateway/public/DNS probes +
         // classify) run here so the CLI never spawns ping/wg/sc itself — it
         // only asks the agent over IPC and prints the verdict.
@@ -245,6 +271,7 @@ mod tests {
             &SystemBackend::new().with_interface("wg-meshlet"),
             &StatusCache::default(),
             &VersionsCache::default(),
+            &crate::doctor::DoctorRuntime::default(),
             Request::Status,
         );
         assert!(response.ok);
@@ -274,6 +301,7 @@ mod tests {
             &SystemBackend::new().with_interface("wg-meshlet"),
             &cache,
             &VersionsCache::default(),
+            &crate::doctor::DoctorRuntime::default(),
             Request::Status,
         );
         assert!(response.ok);
@@ -305,6 +333,7 @@ mod tests {
             &SystemBackend::new().with_interface("wg-meshlet"),
             &StatusCache::default(),
             &VersionsCache::default(),
+            &crate::doctor::DoctorRuntime::default(),
             Request::DirectPeers,
         );
         assert!(response.ok);
@@ -319,6 +348,7 @@ mod tests {
             &SystemBackend::new().with_interface("wg-meshlet"),
             &StatusCache::default(),
             &VersionsCache::default(),
+            &crate::doctor::DoctorRuntime::default(),
             Request::Versions,
         );
         assert!(response.ok);
@@ -339,6 +369,7 @@ mod tests {
             &SystemBackend::new().with_interface("wg-meshlet"),
             &StatusCache::default(),
             &VersionsCache::default(),
+            &crate::doctor::DoctorRuntime::default(),
             Request::Versions,
         );
         assert_eq!(response.data["self_name"], "alpha");
@@ -367,6 +398,7 @@ mod tests {
             &SystemBackend::new().with_interface("wg-meshlet"),
             &StatusCache::default(),
             &VersionsCache::default(),
+            &crate::doctor::DoctorRuntime::default(),
             Request::Versions,
         );
         assert!(response.ok);
@@ -387,9 +419,58 @@ mod tests {
             &SystemBackend::new().with_interface("wg-meshlet"),
             &StatusCache::default(),
             &cache,
+            &crate::doctor::DoctorRuntime::default(),
             Request::Versions,
         );
         assert_eq!(response.data["self_name"], "fresh");
         assert_eq!(response.data["updated_at"], "t2");
+    }
+
+    #[test]
+    fn doctor_check_and_repair_ride_the_shared_in_memory_runtime() {
+        use crate::doctor::{DoctorInput, DoctorRuntime, InterfaceObservation};
+
+        let dir = state_dir();
+        let doctor = DoctorRuntime::default();
+        let backend = SystemBackend::new().with_interface("wg-meshlet");
+        let check = |doctor: &DoctorRuntime, request: Request| {
+            handle(
+                &dir,
+                &backend,
+                &StatusCache::default(),
+                &VersionsCache::default(),
+                doctor,
+                request,
+            )
+        };
+        assert!(!check(&doctor, Request::DoctorCheck).ok);
+
+        doctor.observe(DoctorInput {
+            now_ms: crate::slo::now_ms(),
+            interface: "wg-mlt-wg-mdc44".to_string(),
+            interfaces: vec![InterfaceObservation {
+                name: "wg-mlt-wg-mdc44".to_string(),
+                oper_state: "connected".to_string(),
+                ipv4: Some("10.240.0.8/16".to_string()),
+            }],
+            apply_failure: None,
+            stats_handle_error: Some("open adapter: 1168".to_string()),
+            socket_present: true,
+            control_plane_failures: 0,
+            ui_diagnostics: Vec::new(),
+        });
+        let report = check(&doctor, Request::DoctorCheck);
+        assert!(report.ok);
+        assert_eq!(report.data["data_plane_reachable"], true);
+        assert_eq!(report.data["stats_handle_available"], false);
+
+        let repair = check(
+            &doctor,
+            Request::DoctorRepair {
+                code: "UNKNOWN_CODE".to_string(),
+            },
+        );
+        assert!(repair.ok);
+        assert_eq!(repair.data["accepted"], false);
     }
 }

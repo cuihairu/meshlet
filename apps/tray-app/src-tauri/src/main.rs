@@ -60,6 +60,8 @@ fn main() {
             commands::get_tunnel_backend,
             commands::get_commands,
             commands::get_diag,
+            commands::get_doctor_report,
+            commands::doctor_repair,
             commands::get_autostart,
             commands::set_autostart,
             commands::open_log_dir,

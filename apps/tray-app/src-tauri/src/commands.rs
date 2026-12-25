@@ -12,7 +12,7 @@ use crate::config_io::{meshlet_config_path, rebuild_config, RebuildExtras};
 use crate::config_io::meshlet_state_dir;
 use crate::state::goto_zone_js;
 use meshlet_local_ipc::Request;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::path::PathBuf;
 use tauri::Manager;
 
@@ -886,6 +886,63 @@ pub(crate) async fn get_diag() -> Result<meshlet_network::NetworkDiagnostics, St
         meshlet_network::SystemBackend::new()
             .diagnostics_sync()
             .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Built-in host doctor report from the agent's in-memory runtime, plus this
+/// tray process's own asset/protocol self-check. No doctor snapshot is written
+/// to disk — the socket is the single authoritative surface.
+#[tauri::command]
+pub(crate) async fn get_doctor_report() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(get_doctor_report_blocking)
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+pub(crate) fn get_doctor_report_blocking() -> Result<Value, String> {
+    let mut report = ask_agent(Request::DoctorCheck)
+        .ok_or_else(|| "本地 agent 不可用，无法获取健康检查报告".to_string())?;
+    let protocol_broken = cfg!(all(windows, not(feature = "custom-protocol")));
+    let ui_diag = json!({
+        "code": "UI_ASSET_OR_PROTOCOL_MISMATCH",
+        "severity": if protocol_broken { "critical" } else { "ok" },
+        "title": if protocol_broken {
+            "tray 未启用 custom-protocol（生产页面会落回 localhost 开发地址）"
+        } else {
+            "tray 内嵌资源与协议正常"
+        },
+        "evidence": {
+            "custom_protocol": cfg!(feature = "custom-protocol"),
+            "platform": std::env::consts::OS
+        },
+        "repair": if protocol_broken {
+            Some(json!({
+                "kind": "none",
+                "auto_repairable": false,
+                "description": "重新安装启用 custom-protocol 的正式版 meshlet-tray.exe"
+            }))
+        } else {
+            None
+        }
+    });
+    if let Some(diagnostics) = report["diagnostics"].as_array_mut() {
+        diagnostics.push(ui_diag);
+        if protocol_broken {
+            report["healthy"] = Value::Bool(false);
+        }
+    }
+    Ok(report)
+}
+
+/// Bounded idempotent repair request; the agent's doctor circuit breaker
+/// decides whether to accept or defer it.
+#[tauri::command]
+pub(crate) async fn doctor_repair(code: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        meshlet_local_ipc::call(&state_dir(), Request::DoctorRepair { code })
+            .map_err(|error| format!("修复请求失败: {error}"))
     })
     .await
     .map_err(|error| error.to_string())?

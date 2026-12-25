@@ -3,6 +3,8 @@ import type {
   CommandEntry,
   ConfigView,
   DirectPeerView,
+  DoctorRepairOutcome,
+  DoctorReport,
   NetworkDiagnostics,
   PeersReport,
   SshSyncStatusView,
@@ -93,6 +95,10 @@ export interface Commands {
   };
   get_commands: { args: undefined; result: CommandEntry[] };
   get_diag: { args: undefined; result: NetworkDiagnostics };
+  /** In-memory doctor report from the agent plus the tray's own self-check. */
+  get_doctor_report: { args: undefined; result: DoctorReport };
+  /** Bounded, idempotent repair request (circuit breaker may defer it). */
+  doctor_repair: { args: { code: string }; result: DoctorRepairOutcome };
   get_autostart: { args: undefined; result: boolean };
   set_autostart: { args: { enabled: boolean }; result: void };
   open_log_dir: { args: undefined; result: void };

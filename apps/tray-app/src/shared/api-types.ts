@@ -314,3 +314,46 @@ export interface NetCheckVerdict {
   score: number;
   findings: NetCheckFinding[];
 }
+
+/** Built-in host doctor (in-memory report; no doctor.json snapshot). */
+export type DoctorSeverity = 'ok' | 'info' | 'warning' | 'critical';
+export type DoctorRepairKind = 'reconcile_tunnel' | 'backoff_and_wait' | 'none';
+
+export interface DoctorRepairHint {
+  kind: DoctorRepairKind;
+  auto_repairable: boolean;
+  description: string;
+}
+
+export interface DoctorDiagnostic {
+  code: string;
+  severity: DoctorSeverity;
+  title: string;
+  evidence: Record<string, string>;
+  repair?: DoctorRepairHint;
+}
+
+export interface DoctorCounters {
+  checks_total: number;
+  repairs_attempted: number;
+  repairs_succeeded: number;
+  circuit_breaker_trips: number;
+  consecutive_apply_failures: number;
+  last_apply_failure_ms: number | null;
+}
+
+export interface DoctorReport {
+  generated_at_ms: number;
+  healthy: boolean;
+  data_plane_reachable: boolean;
+  stats_handle_available: boolean;
+  diagnostics: DoctorDiagnostic[];
+  counters: DoctorCounters;
+}
+
+export interface DoctorRepairOutcome {
+  accepted: boolean;
+  code: string;
+  reason: string;
+  retry_after_secs: number;
+}

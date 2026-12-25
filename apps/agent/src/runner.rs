@@ -122,7 +122,7 @@ pub fn run<F: FnOnce()>(
 
     let config = resolve_device_token(config)?;
     let private_key = read_private_key(&config.dataplane)?;
-    let agent = match Agent::new(config, private_key) {
+    let mut agent = match Agent::new(config, private_key) {
         Ok(agent) => agent,
         Err(e) => {
             tracing::error!(error = %e, "agent startup failed");
@@ -130,11 +130,15 @@ pub fn run<F: FnOnce()>(
         }
     };
 
+    // Pre-warm the in-memory doctor before the IPC endpoint opens so the
+    // first `doctor_check` / tray health panel has a real report.
+    agent.observe_doctor();
     let _local_ipc = log_local_ipc_start(crate::local_ipc::start_with_backend(
         &state_dir,
         agent.local_ipc_backend(),
         agent.status_cache(),
         agent.versions_cache(),
+        agent.doctor_runtime(),
     ));
     on_ready();
     match shutdown {

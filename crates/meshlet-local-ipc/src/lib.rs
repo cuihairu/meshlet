@@ -45,6 +45,10 @@ pub enum Request {
     Config,
     /// Coexistence health check report (`meshlet-network::doctor::DoctorReport`).
     Doctor,
+    /// Built-in host doctor report (`meshlet-agent::doctor::DoctorReport`).
+    DoctorCheck,
+    /// Ask the agent to perform a bounded, idempotent repair for a diagnostic code.
+    DoctorRepair { code: String },
     /// Full netcheck pipeline executed by the agent: snapshot + gateway/public/
     /// DNS probes + classification, returning a `NetCheckVerdict`. Probing runs
     /// in the agent so the CLI never spawns `ping`/`wg`/`sc` itself.
@@ -62,6 +66,8 @@ impl Request {
             Request::Diagnostics => "diagnostics",
             Request::Config => "config",
             Request::Doctor => "doctor",
+            Request::DoctorCheck => "doctor_check",
+            Request::DoctorRepair { .. } => "doctor_repair",
             Request::Netcheck => "netcheck",
         }
     }
