@@ -71,7 +71,9 @@
 
     <Directory Id='TARGETDIR' Name='SourceDir'>
       <Directory Id='ProgramFiles64Folder'>
-        <Directory Id='INSTALLDIR' Name='Meshlet' />
+        <Directory Id='INSTALLDIR' Name='Meshlet'>
+          <Directory Id='MeshletDocsFolder' Name='docs' />
+        </Directory>
       </Directory>
       <Directory Id='ProgramMenuFolder'>
         <Directory Id='MeshletProgramsFolder' Name='Meshlet' />
@@ -110,6 +112,23 @@
       </Component>
     </DirectoryRef>
 
+    <!-- Bundled documentation: readable HTML copy (Start Menu shortcut target),
+         the canonical Markdown source, Chinese README and project license.
+         Regenerate the HTML with scripts/gen-msi-docs.py (verify flag). -->
+    <DirectoryRef Id='MeshletDocsFolder'>
+      <Component Id='MeshletDocs' Guid='873e6232-f00a-422f-bce2-607f3afa63f4'>
+        <File Id='MeshletPermissionsGuideHtml'
+              Name='windows-install-and-permissions.html'
+              Source='apps/cli/wix/docs/windows-install-and-permissions.html'
+              KeyPath='yes' />
+        <File Id='MeshletPermissionsGuideMd'
+              Name='windows-install-and-permissions.md'
+              Source='docs/zh/guide/windows-install-and-permissions.md' />
+        <File Id='MeshletReadmeZh' Name='README.zh.md' Source='README.zh.md' />
+        <File Id='MeshletLicense' Name='LICENSE' Source='LICENSE' />
+      </Component>
+    </DirectoryRef>
+
     <DirectoryRef Id='MeshletProgramsFolder'>
       <Component Id='MeshletShortcuts' Guid='dd601c95-bc31-44f8-ba86-6485f1c3f32e'>
         <Shortcut Id='MeshletCliShortcut'
@@ -123,6 +142,11 @@
                   Description='Meshlet tray and settings panel'
                   Target='[INSTALLDIR]meshlet-tray.exe'
                   WorkingDirectory='INSTALLDIR'
+                  Icon='MeshletIco' />
+        <Shortcut Id='MeshletDocsShortcut'
+                  Name='Meshlet Documentation'
+                  Description='Windows installation and permissions guide'
+                  Target='[MeshletDocsFolder]windows-install-and-permissions.html'
                   Icon='MeshletIco' />
         <Shortcut Id='MeshletUninstallShortcut'
                   Name='Uninstall Meshlet'
@@ -146,6 +170,7 @@
       <ComponentRef Id='MeshletTrayAppExe' />
       <ComponentRef Id='WireGuardNtDll' />
       <ComponentRef Id='WireGuardNtLicense' />
+      <ComponentRef Id='MeshletDocs' />
       <ComponentRef Id='MeshletShortcuts' />
     </Feature>
   </Product>

@@ -65,7 +65,11 @@ Administrators/SYSTEM 开放写权限、对 Users 开放读权限。tray 设置�
 - `perMachine` 安装，双击即从 UAC 提权，安装到 `C:\Program Files\Meshlet`；
 - 带 Meshlet 自定义安装界面（品牌 banner/dialog 与图标，由
   `scripts/gen-msi-brand-assets.py` 生成）；
-- 创建开始菜单快捷方式（Meshlet CLI / Meshlet Tray / Uninstall Meshlet）；
+- 创建开始菜单快捷方式（Meshlet CLI / Meshlet Tray / Meshlet Documentation /
+  Uninstall Meshlet）；
+- 随包安装文档到 `C:\Program Files\Meshlet\docs\`：
+  `windows-install-and-permissions.html`（双击浏览器可读，开始菜单快捷方式指向它）、
+  `windows-install-and-permissions.md`（本文源码）、`README.zh.md`、`LICENSE`；
 - **当前限制**：MSI 尚未在安装末尾调用 `meshlet-agent --init-config`，首次安装后
   需要以管理员身份执行一次 `install.ps1`（无参数即可补齐配置与服务），或按 §4
   手动调用 agent 生成配置。

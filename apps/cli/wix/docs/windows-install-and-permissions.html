@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang='zh-CN'>
+<head>
+<meta charset='utf-8'>
+<meta name='viewport' content='width=device-width, initial-scale=1'>
+<title>Meshlet Windows 安装与权限说明</title>
+<style>
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: 40px 24px 80px;
+  background: #f4f7fa; color: #1d2b38;
+  font: 15px/1.75 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+}
+main {
+  max-width: 920px; margin: 0 auto; padding: 36px 44px 48px;
+  background: #ffffff; border-top: 4px solid #c97b2e;
+  box-shadow: 0 8px 32px rgba(16,24,33,.08);
+}
+h1 { margin: 0 0 20px; font-size: 28px; color: #101821; letter-spacing: .3px; }
+h2 { margin: 38px 0 14px; padding-bottom: 8px; font-size: 20px; color: #101821;
+     border-bottom: 1px solid #e2eaf1; }
+h3 { margin: 26px 0 10px; font-size: 16px; color: #1b2a3a; }
+p { margin: 10px 0; }
+strong { color: #101821; }
+code {
+  padding: 1px 5px; border-radius: 3px; background: #eef3f7;
+  color: #9a5517; font: 13px/1.5 Consolas, "Cascadia Mono", monospace;
+  word-break: break-word;
+}
+pre {
+  margin: 14px 0; padding: 14px 16px; overflow-x: auto;
+  background: #101821; border-left: 3px solid #c97b2e; border-radius: 4px;
+}
+pre code { padding: 0; background: transparent; color: #e6edf3; }
+blockquote {
+  margin: 14px 0; padding: 10px 16px; background: #f7f9fb;
+  border-left: 3px solid #5dca9b; color: #3c5062;
+}
+blockquote p { margin: 4px 0; }
+ul, ol { margin: 10px 0; padding-left: 24px; }
+li { margin: 6px 0; }
+table { width: 100%; margin: 16px 0; border-collapse: collapse; font-size: 14px; }
+th, td { padding: 9px 11px; border: 1px solid #dce5ed; text-align: left; vertical-align: top; }
+th { background: #eef3f7; color: #101821; font-weight: 600; }
+tr:nth-child(even) td { background: #fafcfd; }
+footer { max-width: 920px; margin: 20px auto 0; color: #6c8092; font-size: 12px; }
+@media print {
+  body { padding: 0; background: #fff; }
+  main { box-shadow: none; padding: 0; }
+}
+</style>
+</head>
+<body>
+<main>
+<h1>Windows 安装与权限说明</h1>
+<blockquote><p>适用范围：Windows 10/11 与 Windows Server 2016/2019/2022/2025（x86_64）。</p><p>本文是 Windows 端安装的<strong>唯一口径</strong>，与 <code>scripts/install.ps1</code> 及</p><p><code>apps/cli/wix/main.wxs</code> 保持一致。旧文档 <code>windows-agent-hosting.md</code> 中关于</p><p><code>%LOCALAPPDATA%\meshlet\state</code> 的路径描述已被本文取代。</p></blockquote>
+<h2>1. 结论：Meshlet 在 Windows 上只支持 per-machine 安装</h2>
+<p><code>MeshletAgent</code> 以 <code>LocalSystem</code> 运行，负责注册 Windows 服务、创建 WireGuardNT 内核适配器、应用全局路由/防火墙规则，并维护一份全机共享的节点身份（设备密钥、 注册凭据、本地 IPC 端点）。因此安装范围必须按<strong>机器级能力</strong>划分，而不是按 「要不要弹 UAC」或「想不想免提权」来选：</p>
+<table><thead><tr><th>安装范围</th><th>目录</th><th>何时成立</th><th>Meshlet</th></tr></thead><tbody><tr><td>per-machine（机器级）</td><td>二进制 <code>C:\Program Files\Meshlet</code>，数据 <code>C:\ProgramData\meshlet</code></td><td>需要 SCM 服务、内核适配器、全局网络配置、全机统一身份；安装需管理员，装完普通用户只读</td><td>✅ 唯一支持</td></tr><tr><td>per-user（用户级）</td><td><code>%LOCALAPPDATA%\meshlet</code></td><td>纯用户态、无服务无驱动、无内核网络能力；免提权，仅当前用户可用</td><td>❌ 不支持</td></tr></tbody></table>
+<p>把 Meshlet 装进 <code>%LOCALAPPDATA%</code> 会带来两个实质问题：</p>
+<ol><li><strong>本地提权风险</strong>：<code>LocalSystem</code> 服务执行 <code>C:\Users\&lt;user&gt;\AppData\Local\meshlet\meshlet-agent.exe</code></li></ol>
+<p>并读取同目录的 <code>agent.toml</code> / <code>agent.key</code>。该用户对自己目录有写权限，可替换 可执行文件、私钥或凭据，由 SYSTEM 权限执行。</p>
+<ol><li><strong>多用户身份分裂</strong>：节点身份落在某个用户的 profile 下，换一个 Windows 账户登录，</li></ol>
+<p>tray 解析到另一个 <code>state_dir</code>，IPC 连不上同一 agent；多个用户甚至会各自生成一份 <code>state\</code> 假目录，看起来像「数据为空」。</p>
+<p>如果将来产品要提供「为我安装 / 为所有用户安装」的选择，per-user 选项必须明确降级为 <strong>不注册服务、不创建 WireGuardNT 适配器、只做 Hub 中继的受限客户端</strong>，并在 UI 上说明 能力差异；不能让两种安装共用同一套「全功能」承诺。</p>
+<h2>2. 目录与 ACL</h2>
+<p>安装器通过 well-known SID 设置权限，避免本地化系统组名差异：</p>
+<table><thead><tr><th>路径</th><th>Administrators</th><th>SYSTEM</th><th>Users</th><th>说明</th></tr></thead><tbody><tr><td><code>C:\Program Files\Meshlet</code></td><td>完全控制</td><td>完全控制</td><td>读取和执行</td><td>二进制目录，防止普通用户替换 exe/DLL</td></tr><tr><td><code>C:\ProgramData\meshlet</code></td><td>完全控制</td><td>完全控制</td><td>读取和执行</td><td><code>agent.toml</code> 在此，普通用户可读不可写</td></tr><tr><td><code>C:\ProgramData\meshlet\agent.key</code></td><td>完全控制</td><td>完全控制</td><td><strong>无权限</strong></td><td>WireGuard 私钥，禁止继承、单独收紧</td></tr><tr><td><code>C:\ProgramData\meshlet\state</code></td><td>完全控制</td><td>完全控制</td><td>修改</td><td>tray 偏好/日志与本地 IPC 客户端访问</td></tr></tbody></table>
+<p><code>agent.toml</code> 当前同时包含 <code>server_url</code>、<code>device_name</code> 与设备凭据，因此只对 Administrators/SYSTEM 开放写权限、对 Users 开放读权限。tray 设置页保存 agent 配置 需要管理员权限（以提权方式运行 tray，或由管理员修改后重启 tray）；后续会把配置写入 收敛为经本地 IPC 由 LocalSystem agent 代写，彻底消除直接写文件的需求。</p>
+<p>目录内容：</p>
+<ul><li><code>C:\Program Files\Meshlet</code>：</li></ul>
+<p><code>meshlet-agent.exe</code>、<code>meshlet-cli.exe</code>、<code>meshlet.exe</code>（CLI 别名）、 <code>meshlet-tray.exe</code>、<code>wireguard.dll</code>（WireGuardNT SDK 1.1）、 <code>wireguard-nt-LICENSE.txt</code>；仅当 tray 二进制动态导入时才带 <code>WebView2Loader.dll</code> （msvc 构建静态链接，不需要该 DLL）。</p>
+<ul><li><code>C:\ProgramData\meshlet</code>：<code>agent.toml</code>、<code>agent.key</code>、<code>state\</code></li></ul>
+<p>（local-agent handoff、named pipe、日志、tray 语言与设置文件）。</p>
+<h2>3. 安装方式</h2>
+<p>两种方式安装到<strong>完全相同</strong>的目录与服务入口，可任选其一；不要混用。</p>
+<h3>3.1 MSI 安装包（<code>meshlet-nightly-windows-x86_64.msi</code>）</h3>
+<ul><li><code>perMachine</code> 安装，双击即从 UAC 提权，安装到 <code>C:\Program Files\Meshlet</code>；</li><li>带 Meshlet 自定义安装界面（品牌 banner/dialog 与图标，由</li></ul>
+<p><code>scripts/gen-msi-brand-assets.py</code> 生成）；</p>
+<ul><li>创建开始菜单快捷方式（Meshlet CLI / Meshlet Tray / Meshlet Documentation /</li></ul>
+<p>Uninstall Meshlet）；</p>
+<ul><li>随包安装文档到 <code>C:\Program Files\Meshlet\docs\</code>：</li></ul>
+<p><code>windows-install-and-permissions.html</code>（双击浏览器可读，开始菜单快捷方式指向它）、 <code>windows-install-and-permissions.md</code>（本文源码）、<code>README.zh.md</code>、<code>LICENSE</code>；</p>
+<ul><li><strong>当前限制</strong>：MSI 尚未在安装末尾调用 <code>meshlet-agent --init-config</code>，首次安装后</li></ul>
+<p>需要以管理员身份执行一次 <code>install.ps1</code>（无参数即可补齐配置与服务），或按 §4 手动调用 agent 生成配置。</p>
+<p>卸载：控制面板「程序和功能」→ Meshlet → 卸载，或 <code>msiexec /x &lt;ProductCode&gt;</code>。卸载不会删除 <code>C:\ProgramData\meshlet</code> 中的配置与密钥， 需要彻底清理时由管理员手动删除。</p>
+<h3>3.2 一键安装脚本（<code>install.ps1</code>，推荐）</h3>
+<p>在<strong>管理员 PowerShell</strong> 中运行：</p>
+<pre><code># 全新安装
+.\install.ps1 -ServerUrl https://meshlet.cuihairu.site `
+              -HubEndpoint 203.0.113.10:51820 `
+              -BootstrapToken &lt;TOKEN&gt; -DeviceName home-windows
+
+# 升级：只刷新二进制，保留 agent.toml / agent.key / state
+.\install.ps1</code></pre>
+<p>参数：<code>-ServerUrl</code>（默认 <code>https://meshlet.cuihairu.site</code>）、<code>-HubEndpoint</code>、 <code>-BootstrapToken</code>、<code>-DeviceName</code>（以上三项仅全新安装必填）、<code>-Interface</code>（默认 <code>wg-meshlet</code>）、<code>-Version</code>（默认 <code>nightly</code>，含 <code>dev</code> 时发布渠道为 <code>dev</code>，否则 <code>stable</code>）、<code>-NoStart</code>、<code>-NoStartTray</code>。</p>
+<p>离线/内网机器：先下载 <code>meshlet-nightly-windows-x86_64.zip</code> 与 <code>SHA256SUMS</code>，设置 <code>$env:MESHLET_INSTALL_ARCHIVE</code> 和 <code>$env:MESHLET_INSTALL_SHA256SUMS</code> 后再运行；脚本会 先校验 SHA-256 再解压。</p>
+<p>脚本会自动完成：管理员权限检查 → 创建目录并设置 ACL → 下载/校验/替换二进制 → 由 agent 生成配置 → 更新机器级 PATH → 注册/修正 <code>MeshletAgent</code> 服务 → 设置 tray 自启动 → 收敛旧布局与遗留计划任务 → 启动服务与 tray。</p>
+<h2>4. 配置生成与密钥归属</h2>
+<p>配置<strong>由 agent 代码生成与维护</strong>，安装脚本只传启动参数，不手写 TOML：</p>
+<pre><code>&amp; &#x27;C:\Program Files\Meshlet\meshlet-agent.exe&#x27; --init-config &#x27;C:\ProgramData\meshlet\agent.toml&#x27; `
+  --server-url &#x27;https://meshlet.cuihairu.site&#x27; `
+  --state-dir &#x27;C:\ProgramData\meshlet\state&#x27; `
+  --bootstrap-token &#x27;&lt;TOKEN&gt;&#x27; --device-name &#x27;home-windows&#x27; `
+  --hub-endpoint &#x27;203.0.113.10:51820&#x27; `
+  --private-key-file &#x27;C:\ProgramData\meshlet\agent.key&#x27; --channel dev</code></pre>
+<p>实现位于 <code>crates/meshlet-config/src/agent/init.rs</code> 与 <code>apps/agent/src/init_config.rs</code>：渲染后必过 <code>AgentConfig::from_toml</code> 自检， 幂等（已存在则保留），临时文件 + 原子 rename。WireGuard 私钥 <code>agent.key</code> 由 agent 首次启动时生成（<code>bootstrap.rs::register</code>），安装器仅在系统装有 <code>wg.exe</code> 时预生成； 私钥 ACL 仅允许 SYSTEM + Administrators。</p>
+<p>从旧 per-user 布局迁移时，<code>install.ps1</code> 先复制旧配置/密钥/state 到 ProgramData， 再调用带 <code>--relocate-existing</code> 的 <code>--init-config</code>：只重写 <code>state_dir</code> 与 <code>dataplane.private_key_file</code>，设备 token、设备名、发布服务等字段全部保留，不重新注册 设备；旧 <code>%LOCALAPPDATA%\meshlet</code> 整个移到 <code>C:\ProgramData\meshlet\legacy-per-user-&lt;时间戳&gt;</code> 作为可回退备份（仅管理员可读）。</p>
+<h2>5. 服务与自启动</h2>
+<table><thead><tr><th>组件</th><th>托管方式</th><th>说明</th></tr></thead><tbody><tr><td>agent</td><td>SCM 服务 <code>MeshletAgent</code></td><td><code>LocalSystem</code>、<code>Automatic</code>、失败 5 秒重启；命令行为 <code>&quot;C:\Program Files\Meshlet\meshlet-agent.exe&quot; --service &quot;C:\ProgramData\meshlet\agent.toml&quot;</code></td></tr><tr><td>tray</td><td>HKCU Run <code>meshlet</code></td><td>每个交互用户登录时从 Program Files 启动，通过 <code>C:\ProgramData\meshlet\state</code> 的本地 IPC 连接 agent；不作为服务运行</td></tr></tbody></table>
+<p>历史遗留的 <code>MeshletUpgrade</code>（msiexec 重装）、<code>meshlet-tray</code>、<code>MeshletTrayHost</code> 和 <code>MeshletTray</code> 计划任务会被安装器禁用，HKCU Run 中的 <code>meshlet-agent</code> 项会被删除， 避免第二个 agent 抢占单实例锁与 IPC。</p>
+<h2>6. Windows Server 前置条件</h2>
+<p>源码没有 Server 版本限制，WireGuardNT SDK 1.1 支持 Server 2016/2019/2022/2025。 唯一额外前置条件是 <strong>WebView2 Evergreen Runtime</strong>（Win11 才内置，Server 默认没有； agent 服务不依赖它，只有 tray 界面依赖）：</p>
+<pre><code>reg query &quot;HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}&quot; /v pv</code></pre>
+<p>若不存在，安装 <code>MicrosoftEdgeWebView2RuntimeInstallerX64.exe /silent /install</code>。</p>
+<h2>7. 验证与常见问题</h2>
+<p>安装后以管理员 PowerShell 验证：</p>
+<pre><code>sc.exe query MeshletAgent
+&amp; &#x27;C:\Program Files\Meshlet\meshlet-cli.exe&#x27; status
+&amp; &#x27;C:\Program Files\Meshlet\meshlet-cli.exe&#x27; doctor
+icacls &#x27;C:\ProgramData\meshlet\agent.key&#x27;</code></pre>
+<table><thead><tr><th>现象</th><th>原因</th><th>处理</th></tr></thead><tbody><tr><td><code>找不到 MeshletAgent 服务（Windows 错误 1060）</code></td><td>机器未注册服务，tray 的「拉起 agent」只会 StartService，不会建服务</td><td>以管理员运行 <code>install.ps1</code> 注册服务</td></tr><tr><td><code>系统错误 1（函数不正确）</code></td><td>服务 <code>binPath</code> 引号转义错误</td><td><code>install.ps1</code> 用 <code>Win32_Service.Change</code> 写入干净命令行</td></tr><tr><td><code>找不到 WebView2Loader.dll</code></td><td>GNU 构建的 tray 动态导入该 DLL，但部署漏拷</td><td>安装器按导入表判断并复制到 Program Files</td></tr><tr><td><code>cannot reach the local agent over IPC</code></td><td>agent 未启动，或 tray/agent 的 <code>state_dir</code> 不一致</td><td>确认服务 Running，且双方都用 <code>C:\ProgramData\meshlet\state</code></td></tr><tr><td><code>agent 未运行 / 仅隧道（控制通道失效）</code></td><td>心跳失败或 Hub 版本不兼容</td><td>查 agent 日志中的 <code>heartbeat not delivered</code> 与 Hub 版本</td></tr><tr><td>设置页保存 agent 配置报访问被拒绝</td><td><code>agent.toml</code> 对普通用户只读（设计如此）</td><td>以提权 tray 运行，或由管理员修改后重启 tray</td></tr><tr><td>Windows Server 上 tray 启动报 WebView 创建失败</td><td>缺 WebView2 Evergreen Runtime</td><td>按 §6 安装运行时</td></tr></tbody></table>
+<p>数据面 applies 在 Windows 真机验收通过前仍被拒绝：agent 只完成注册、心跳与状态上报。</p>
+</main>
+<footer>Meshlet · 随 MSI 安装包附带 · 源码：docs/zh/guide/windows-install-and-permissions.md</footer>
+</body>
+</html>

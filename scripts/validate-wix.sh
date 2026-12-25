@@ -127,13 +127,15 @@ echo "msi Shortcut tab: $shortcuts"
 echo "msi version:      $version_msi (workspace $version)"
 
 for f in meshlet-server.exe meshlet-agent.exe meshlet-cli.exe meshlet-tray.exe \
-         wireguard.dll wireguard-nt-LICENSE.txt; do
+         wireguard.dll wireguard-nt-LICENSE.txt \
+         windows-install-and-permissions.html windows-install-and-permissions.md \
+         README.zh.md LICENSE; do
     case " $files " in
         *" $f "*) ;;
         *) echo "msi File table is missing $f"; exit 1 ;;
     esac
 done
-for sc in "Meshlet CLI" "Meshlet Tray" "Uninstall Meshlet"; do
+for sc in "Meshlet CLI" "Meshlet Tray" "Meshlet Documentation" "Uninstall Meshlet"; do
     case " $shortcuts " in
         *" $sc "*) ;;
         *) echo "msi Shortcut table is missing '$sc'"; exit 1 ;;
