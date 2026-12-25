@@ -233,6 +233,43 @@ pub struct DoctorInput {
     pub ui_diagnostics: Vec<Diagnostic>,
 }
 
+/// Is `name` a managed meshlet tunnel interface?
+///
+/// The configured `dataplane.interface` (e.g. `wg-meshlet` on Linux / legacy
+/// Windows) is not necessarily the OS alias of the WireGuardNT adapter: SDK
+/// 1.1's `WireGuardCreateAdapter(Name, ...)` creates `wg-mlt-<handle>` with
+/// `InterfaceDescription = "WireGuard Tunnel"`. Recognise both generations so
+/// a healthy data plane is never reported as a missing adapter.
+fn is_managed_interface(input: &DoctorInput, name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    name.eq_ignore_ascii_case(&input.interface)
+        || lower.starts_with("wg-mlt-")
+        || lower.contains("meshlet")
+}
+
+/// Locate the managed interface: prefer one that is up with an overlay
+/// address, then fall back to the configured name, then any managed candidate
+/// (so a down adapter is reported as `DATA_PLANE_DOWN`, not `WG_ADAPTER_MISSING`).
+fn find_managed_interface(input: &DoctorInput) -> Option<&InterfaceObservation> {
+    input
+        .interfaces
+        .iter()
+        .filter(|i| is_managed_interface(input, &i.name))
+        .find(|i| i.is_up() && i.ipv4.as_deref().is_some_and(|s| !s.is_empty()))
+        .or_else(|| {
+            input
+                .interfaces
+                .iter()
+                .find(|i| i.name.eq_ignore_ascii_case(&input.interface))
+        })
+        .or_else(|| {
+            input
+                .interfaces
+                .iter()
+                .find(|i| is_managed_interface(input, &i.name))
+        })
+}
+
 /// Pure classification: observations + circuit state → structured report.
 pub fn evaluate(
     input: &DoctorInput,
@@ -242,10 +279,7 @@ pub fn evaluate(
     let mut diagnostics = Vec::new();
 
     // 1. Data-plane reachability (independent of the stats handle).
-    let managed = input
-        .interfaces
-        .iter()
-        .find(|i| i.name.eq_ignore_ascii_case(&input.interface));
+    let managed = find_managed_interface(input);
     let mut data_plane_reachable = false;
     match managed {
         None => {
@@ -255,7 +289,7 @@ pub fn evaluate(
                     Severity::Critical,
                     "托管隧道适配器不存在",
                 )
-                .evidence("interface", &input.interface)
+                .evidence("expected_interface", &input.interface)
                 .evidence("observed", "missing from interface inventory")
                 .repair(
                     RepairKind::ReconcileTunnel,
@@ -271,6 +305,7 @@ pub fn evaluate(
                 diagnostics.push(
                     Diagnostic::new(CODE_DATA_PLANE_DOWN, Severity::Critical, "托管隧道未就绪")
                         .evidence("interface", &iface.name)
+                        .evidence("expected_interface", &input.interface)
                         .evidence("oper_state", &iface.oper_state)
                         .evidence("ipv4", iface.ipv4.as_deref().unwrap_or("none"))
                         .repair(
@@ -394,7 +429,11 @@ pub fn evaluate(
                 Severity::Ok,
                 "托管隧道数据面可达",
             )
-            .evidence("interface", &input.interface)
+            .evidence(
+                "interface",
+                managed.map(|i| i.name.as_str()).unwrap_or(&input.interface),
+            )
+            .evidence("expected_interface", &input.interface)
             .evidence(
                 "ipv4",
                 managed.and_then(|i| i.ipv4.as_deref()).unwrap_or(""),
@@ -616,6 +655,50 @@ mod tests {
         let repair = d.repair.as_ref().unwrap();
         assert!(repair.auto_repairable);
         assert_eq!(repair.kind, RepairKind::ReconcileTunnel);
+    }
+
+    #[test]
+    fn modern_abi_adapter_alias_is_recognised_as_managed_interface() {
+        // WireGuardNT SDK 1.1 creates `wg-mlt-<handle>` while the configured
+        // dataplane.interface remains `wg-meshlet`. This must NOT be reported
+        // as a missing adapter (which previously triggered endless repairs).
+        let mut i = input(Some(("connected", Some("10.240.0.8/16"))));
+        i.interface = "wg-meshlet".to_string();
+        let report = evaluate(&i, &CircuitState::default(), &DoctorCounters::default());
+        assert!(report.healthy);
+        assert!(report.data_plane_reachable);
+        assert!(report
+            .diagnostics
+            .iter()
+            .all(|d| d.code != CODE_WG_ADAPTER_MISSING));
+        let reachable = report
+            .diagnostics
+            .iter()
+            .find(|d| d.code == CODE_DATA_PLANE_REACHABLE)
+            .unwrap();
+        assert_eq!(reachable.evidence["interface"], "wg-mlt-wg-mdc44");
+        assert_eq!(reachable.evidence["expected_interface"], "wg-meshlet");
+        assert_eq!(reachable.evidence["ipv4"], "10.240.0.8/16");
+    }
+
+    #[test]
+    fn modern_abi_adapter_down_is_data_plane_down_not_adapter_missing() {
+        let mut i = input(Some(("disconnected", None)));
+        i.interface = "wg-meshlet".to_string();
+        let report = evaluate(&i, &CircuitState::default(), &DoctorCounters::default());
+        assert!(!report.healthy);
+        assert!(!report.data_plane_reachable);
+        assert!(report
+            .diagnostics
+            .iter()
+            .all(|d| d.code != CODE_WG_ADAPTER_MISSING));
+        let down = report
+            .diagnostics
+            .iter()
+            .find(|d| d.code == CODE_DATA_PLANE_DOWN)
+            .unwrap();
+        assert_eq!(down.evidence["interface"], "wg-mlt-wg-mdc44");
+        assert_eq!(down.evidence["expected_interface"], "wg-meshlet");
     }
 
     #[test]
