@@ -62,6 +62,38 @@ for name, (w, h) in {
         print(f"BAD branding asset dimensions: {name} {got} != {(w, h)}")
         sys.exit(1)
 print("wix branding asset dimensions OK")
+
+# WiX v3's standard UI draws black Tahoma Title/Description text over these
+# rectangles of the two WixUI bitmaps. If custom artwork makes any pixel there
+# dark, both the native title and our branding become unreadable — the exact
+# regression this check guards against (see scripts/gen-msi-brand-assets.py).
+def min_luma(bmp_path, box):
+    data = open(bmp_path, "rb").read()
+    w = struct.unpack_from("<I", data, 18)[0]
+    h = struct.unpack_from("<I", data, 22)[0]
+    row = ((w * 3 + 3) // 4) * 4
+    x0, y0, x1, y1 = box
+    lowest = 1.0
+    for y in range(y0, y1):
+        base = (h - 1 - y) * row
+        for x in range(x0, x1):
+            i = 54 + base + x * 3
+            b, g, r = data[i], data[i + 1], data[i + 2]
+            luma = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+            if luma < lowest:
+                lowest = luma
+    return lowest
+
+title_boxes = {
+    "WixUIBannerBmp.bmp": (20, 8, 486, 52),
+    "WixUIDialogBmp.bmp": (180, 27, 473, 187),
+}
+for name, box in title_boxes.items():
+    luma = min_luma(os.path.join(assets, name), box)
+    print(f"wix title-zone min luma {name}: {luma:.3f}")
+    if luma < 0.70:
+        print(f"WixUI title zone {name} {box} too dark for native black title text")
+        sys.exit(1)
 PY
 
 # --- 2. wixl dry run -------------------------------------------------------

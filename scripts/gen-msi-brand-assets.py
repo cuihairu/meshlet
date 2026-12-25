@@ -39,6 +39,14 @@ WHITE = (0xE6, 0xED, 0xF3)
 MUTED = (0x9F, 0xB0, 0xBF)
 MESH = (0x22, 0x38, 0x4A)
 WARN = (0xE8, 0x9B, 0x3B)
+# WiX v3 standard UI draws its own black Tahoma Title/Description text on top
+# of WixUIBannerBmp (x=20..486, y=8..51) and WixUIDialogBmp (x=180..473,
+# y=27..187 on Welcome/Exit). Those zones must stay light and text-free;
+# branding lives on the edges and in the bottom-left safe zone (x<180, y>240).
+PAPER = (0xFA, 0xFB, 0xFD)
+PAPER_BOTTOM = (0xEC, 0xF2, 0xF7)
+WATERMARK = (0xB9, 0xCB, 0xD9)
+INK = (0x2A, 0x38, 0x46)
 
 # 5x7 bitmap font: enough for the installer's short uppercase captions.
 FONT = {
@@ -246,30 +254,35 @@ def write_ico(canvas, path):
 
 
 def make_banner():
-    c = Canvas(493, 58, NAVY)
-    c.gradient(NAVY, NAVY_LIGHT, horizontal=True)
-    c.rect(0, 56, 493, 58, ORANGE)
-    c.rect(0, 0, 4, 58, ORANGE)
-    draw_mark(c, 14, 13, 32)
-    c.text("MESHLET", 58, 17, 3, WHITE, spacing=1)
-    c.text("OVERLAY NETWORK", 224, 23, 2, ORANGE_LIGHT, spacing=1)
+    # Banner controls (from WiX 3.14 WixUI_Common): Title at x=20..286,
+    # y=8..28 and Description at x=33..486, y=31..51, both in black Tahoma.
+    # Keep the entire center light and free of any custom glyphs.
+    c = Canvas(493, 58, PAPER)
+    c.gradient(PAPER, PAPER_BOTTOM, horizontal=True)
+    c.rect(0, 0, 5, 58, NAVY)
+    c.rect(5, 0, 8, 58, ORANGE)
+    c.rect(0, 55, 493, 58, ORANGE, alpha=0.9)
     return c
 
 
 def make_dialog():
-    c = Canvas(493, 312, NAVY_DARK)
-    c.gradient(NAVY_DARK, NAVY_LIGHT)
-    draw_hex_outline(c, 420, 165, 180, MESH, width=2.0, alpha=0.75)
-    draw_hex_outline(c, 420, 165, 128, MESH, width=1.5, alpha=0.55)
-    draw_hex_outline(c, 420, 165, 76, MESH, width=1.2, alpha=0.4)
-    draw_mark(c, 32, 30, 64)
-    c.text("MESHLET", 112, 38, 5, WHITE, spacing=1)
-    c.text("OVERLAY NETWORK", 114, 82, 2, ORANGE_LIGHT, spacing=1)
-    c.rect(32, 122, 461, 124, ORANGE, alpha=0.9)
-    c.text("PEER-TO-PEER MESH", 32, 150, 2, WHITE, spacing=1)
-    c.text("FOR YOUR MACHINES", 32, 174, 2, MUTED, spacing=1)
-    c.text("ENCRYPTED  -  RESILIENT  -  YOURS", 32, 275, 1, MUTED, spacing=1)
-    c.rect(0, 0, 493, 4, ORANGE)
+    # WelcomeDlg / ExitDialog place Title (x=180..473, y=27..107) and
+    # Description (x=180..473, y=107..187) over the full-size dialog bitmap;
+    # banner-style dialogs add controls from x=27, y=80. Therefore all
+    # readable custom artwork stays on the 9px left/top/bottom edge accents,
+    # faint background hexagons, and the bottom-left safe zone x<180, y>240.
+    c = Canvas(493, 312, PAPER)
+    c.gradient(PAPER, PAPER_BOTTOM)
+    c.rect(0, 0, 493, 4, ORANGE, alpha=0.95)
+    c.rect(0, 0, 6, 312, NAVY)
+    c.rect(6, 0, 9, 312, ORANGE, alpha=0.85)
+    c.rect(0, 309, 493, 312, ORANGE, alpha=0.85)
+    draw_hex_outline(c, 410, 170, 165, WATERMARK, width=1.2, alpha=0.35)
+    draw_hex_outline(c, 410, 170, 115, WATERMARK, width=1.0, alpha=0.28)
+    draw_hex_outline(c, 410, 170, 65, WATERMARK, width=1.0, alpha=0.22)
+    draw_mark(c, 24, 254, 46)
+    c.text("MESHLET", 80, 264, 2, INK, spacing=1)
+    c.text("OVERLAY NETWORK", 80, 284, 1, ORANGE, spacing=1)
     return c
 
 
