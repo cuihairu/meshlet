@@ -53,6 +53,13 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm run lint
           pnpm run build
+      - name: Verify committed tray frontend is current
+        # A plain cargo build embeds ../dist directly (beforeBuildCommand only
+        # runs through the Tauri CLI), so stale tracked HTML must not silently
+        # replace the React settings UI on a developer machine.
+        run: |
+          git status --short -- apps/tray-app/dist
+          test -z "$(git status --porcelain -- apps/tray-app/dist)"
 
       # 76ddfbc added apps/tray-app/src-tauri (Tauri v2, depends on glib/webkit) to
       # the workspace, so the ubuntu leg's clippy/test needs the GTK+WebKit system

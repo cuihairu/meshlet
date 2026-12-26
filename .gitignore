@@ -26,7 +26,8 @@ rustc-ice-*.txt
 # Node / VitePress
 node_modules/
 console/dist/
-apps/tray-app/dist/
+# apps/tray-app/dist/ is tracked so a plain `cargo build --bin meshlet-tray`
+# embeds the current UI; CI rebuilds it and rejects stale committed artifacts.
 docs/.vitepress/cache/
 docs/.vitepress/dist/
 docs/.vitepress/.temp/

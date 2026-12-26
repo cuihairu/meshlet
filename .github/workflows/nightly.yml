@@ -34,6 +34,10 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm run lint
           pnpm run build
+      - name: Verify committed tray frontend is current
+        run: |
+          git status --short -- apps/tray-app/dist
+          test -z "$(git status --porcelain -- apps/tray-app/dist)"
       # The workspace includes the Tauri tray-app crate; on Linux, clippy/test
       # for it need GTK+WebKit system libs (glib-sys finds glib-2.0 via
       # pkg-config, missing it fails the build script). Mirror ci.yml.

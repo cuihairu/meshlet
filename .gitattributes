@@ -1,0 +1,5 @@
+# The tray frontend is tracked for plain `cargo build --bin meshlet-tray`.
+# Keep HTML inputs and generated files LF-only so Windows and Linux builds
+# produce identical blobs (Vite preserves CR bytes from CRLF HTML inputs).
+apps/tray-app/*.html text eol=lf
+apps/tray-app/dist/** text eol=lf
