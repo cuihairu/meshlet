@@ -167,7 +167,10 @@ mod tests {
         assert_eq!(cfg.server_url, "https://meshlet.example.com");
         assert_eq!(cfg.bootstrap_token.as_deref(), Some("boot-token"));
         assert_eq!(cfg.device_name.as_deref(), Some("my-pc"));
-        assert_eq!(cfg.dataplane.hub_endpoint.as_deref(), Some("203.0.113.10:51820"));
+        assert_eq!(
+            cfg.dataplane.hub_endpoint.as_deref(),
+            Some("203.0.113.10:51820")
+        );
         assert_eq!(cfg.upgrade.channel.as_str(), "dev");
         assert_eq!(
             cfg.upgrade.index_url.as_deref(),

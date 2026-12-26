@@ -865,7 +865,9 @@ mod tests {
             "state dir must be machine-wide: {state}"
         );
         assert!(
-            config.to_lowercase().contains(r"\programdata\meshlet\agent.toml"),
+            config
+                .to_lowercase()
+                .contains(r"\programdata\meshlet\agent.toml"),
             "config path must be machine-wide: {config}"
         );
     }

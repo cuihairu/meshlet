@@ -154,8 +154,14 @@ mod tests {
         let (parsed_path, opts) = parse_init_args(&argv).unwrap();
         assert_eq!(parsed_path, path);
         assert!(opts.allow_insecure_http);
-        assert_eq!(init_config(&parsed_path, &opts).unwrap(), InitOutcome::Created);
-        assert_eq!(init_config(&parsed_path, &opts).unwrap(), InitOutcome::Preserved);
+        assert_eq!(
+            init_config(&parsed_path, &opts).unwrap(),
+            InitOutcome::Created
+        );
+        assert_eq!(
+            init_config(&parsed_path, &opts).unwrap(),
+            InitOutcome::Preserved
+        );
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
             meshlet_config::AgentConfig::from_toml(&text)
@@ -197,13 +203,22 @@ mod tests {
             relocate_existing: true,
             ..Default::default()
         };
-        assert_eq!(init_config(&path, &relocate).unwrap(), InitOutcome::Relocated);
+        assert_eq!(
+            init_config(&path, &relocate).unwrap(),
+            InitOutcome::Relocated
+        );
         let cfg = meshlet_config::AgentConfig::from_toml(&std::fs::read_to_string(&path).unwrap())
             .unwrap();
         assert_eq!(cfg.state_dir, new_state);
-        assert_eq!(cfg.dataplane.private_key_file.as_deref(), Some(new_key.as_str()));
+        assert_eq!(
+            cfg.dataplane.private_key_file.as_deref(),
+            Some(new_key.as_str())
+        );
         assert_eq!(cfg.bootstrap_token.as_deref(), Some("boot-code"));
-        assert_eq!(init_config(&path, &relocate).unwrap(), InitOutcome::Preserved);
+        assert_eq!(
+            init_config(&path, &relocate).unwrap(),
+            InitOutcome::Preserved
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
