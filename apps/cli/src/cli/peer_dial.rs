@@ -115,6 +115,7 @@ mod tests {
             rtt_source: None,
             endpoint: String::new(),
             last_handshake_at: None,
+            host_info: None,
         }];
         assert_eq!(
             resolve_dial_target(&views, "peer-b").unwrap().name,
@@ -145,6 +146,7 @@ mod tests {
             rtt_source: None,
             endpoint: String::new(),
             last_handshake_at: None,
+            host_info: None,
         }];
         let text = format_dial_targets(&views);
         assert!(text.contains("NAME"));

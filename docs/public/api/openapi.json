@@ -2218,6 +2218,17 @@
             },
             "type": "array"
           },
+          "host_info": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HostInfo",
+                "description": "The node's OS identity and exposed remote-access services (SSH/RDP),\nregistered in the hub's in-memory state and handed to other nodes with\n`PeerEndpoints`. Absent = legacy agent / not reported yet."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "hostname": {
             "description": "The machine's real hostname (default alias source for SSH alias\ndistribution); absent means a legacy agent that did not report. Same\ndiscipline as `direct_links`: the hub keeps it in memory only, and it\nis restored by the next heartbeat report.",
             "type": [
@@ -2363,6 +2374,27 @@
           "revision_id",
           "apply_status"
         ],
+        "type": "object"
+      },
+      "HostInfo": {
+        "description": "Node OS identity and exposed services, reported by the agent in its\nheartbeat and registered in the hub's in-memory state so other nodes can\ndisplay the peer's system/version and launch allowed services directly.",
+        "properties": {
+          "os": {
+            "description": "Human-readable OS label (e.g. `Windows 11 Pro`, `macOS`, `Ubuntu`).",
+            "type": "string"
+          },
+          "os_version": {
+            "description": "OS version / build (e.g. `10.0.22631`, `15.3`, `24.04`).",
+            "type": "string"
+          },
+          "services": {
+            "description": "Services this node currently publishes to the mesh.",
+            "items": {
+              "$ref": "#/components/schemas/PublishedService"
+            },
+            "type": "array"
+          }
+        },
         "type": "object"
       },
       "HttpRoute": {
@@ -3194,6 +3226,17 @@
             },
             "type": "array"
           },
+          "host_info": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HostInfo",
+                "description": "Peer OS / version / SSH / RDP status registered with the hub by that\npeer's agent. `None` for a node that has not reported host info yet;\n`#[serde(default)]` keeps both old hubs and old agents compatible."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "name": {
             "description": "Peer device name (for console/CLI direct-connect peers display; empty by default on older servers).",
             "type": "string"
@@ -3898,6 +3941,41 @@
           "enabled",
           "created_at",
           "revision_id"
+        ],
+        "type": "object"
+      },
+      "PublishedService": {
+        "description": "One service a node publishes to the mesh (advertised only when the local\nopt-in switch is on and the port is actually listening).",
+        "properties": {
+          "allow_ips": {
+            "description": "Allowed client IPs / CIDRs (overlay or underlay). Empty = any mesh peer.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "launch": {
+            "description": "How a peer opens this service: `ssh` | `rdp` | `http` | `copy`.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Display/service name (e.g. `SSH`, `RDP`, `HTTP`, `Gitea`).",
+            "type": "string"
+          },
+          "port": {
+            "description": "TCP port on the publisher's overlay address.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "protocol": {
+            "description": "Transport protocol (`tcp` by default).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "port"
         ],
         "type": "object"
       },

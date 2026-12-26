@@ -19,6 +19,7 @@ members = [
     "apps/server",
     "apps/agent",
     "apps/cli",
+    "apps/tray-host",
     "apps/tray-app/src-tauri",
 ]
 
