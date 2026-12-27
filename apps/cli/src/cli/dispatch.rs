@@ -1,4 +1,5 @@
 use crate::cli::agent_diag::{cmd_agent_diag, cmd_agent_doctor};
+use crate::cli::device_approval::{cmd_device_approve, cmd_device_deny, cmd_device_ls};
 use crate::cli::doctor::cmd_doctor;
 use crate::cli::join::cmd_join;
 use crate::cli::local_state::{cmd_config, cmd_info, cmd_networks, cmd_peers, cmd_status};
@@ -69,6 +70,24 @@ pub(crate) fn dispatch(args: Vec<String>) {
                 eprintln!("error: unknown task subcommand '{other}'");
                 eprintln!();
                 print_task_usage();
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    // `meshlet device <sub>`: the console approval queue on the CLI, so a
+    // script or agent can approve a pending enrollment without a browser.
+    if cmd == "device" {
+        let sub = args.get(1).map(String::as_str).unwrap_or("");
+        let rest: Vec<String> = args.iter().skip(2).cloned().collect();
+        match sub {
+            "ls" | "list" => cmd_device_ls(&rest),
+            "approve" => cmd_device_approve(&rest),
+            "deny" => cmd_device_deny(&rest),
+            other => {
+                eprintln!("error: unknown device subcommand '{other}'");
+                eprintln!("expected: ls | approve | deny");
                 std::process::exit(1);
             }
         }

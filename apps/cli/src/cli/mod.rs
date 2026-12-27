@@ -1,6 +1,7 @@
 pub(crate) mod agent_diag;
 pub(crate) mod agent_ipc;
 pub(crate) mod apply_update;
+pub(crate) mod device_approval;
 pub(crate) mod dispatch;
 pub(crate) mod doctor;
 pub(crate) mod join;

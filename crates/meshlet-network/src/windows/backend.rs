@@ -315,7 +315,11 @@ impl WindowsNetworkBackend {
         tunnel: &TunnelConfig,
     ) -> Result<u16, NetworkError> {
         let handle = nt_adapter_handle(&self.interface);
-        let plan = crate::windows_wireguard_nt::nt_interface_plan(tunnel, &handle)?;
+        // The nt driver takes literal SocketAddr endpoints only, while the
+        // service model resolved hostnames inside wireguard.exe — resolve
+        // here, at the execution boundary, keeping the plan layer pure.
+        let tunnel = crate::windows_wireguard_nt::nt_resolve_endpoints(tunnel)?;
+        let plan = crate::windows_wireguard_nt::nt_interface_plan(&tunnel, &handle)?;
         nt.apply(&plan)
     }
 

@@ -51,7 +51,7 @@ pub(crate) fn parse_flags(args: &[String]) -> (HashMap<String, String>, Vec<Stri
 }
 
 /// Server address: `--server` > `MESHLET_SERVER` > config `server_url`.
-fn task_server(flags: &HashMap<String, String>) -> String {
+pub(crate) fn task_server(flags: &HashMap<String, String>) -> String {
     if let Some(server) = flags.get("server").filter(|server| !server.is_empty()) {
         return server.clone();
     }
@@ -68,7 +68,7 @@ fn task_server(flags: &HashMap<String, String>) -> String {
 }
 
 /// API token: `--token` > `MESHLET_TOKEN` > config `api_token`.
-fn task_token(flags: &HashMap<String, String>) -> String {
+pub(crate) fn task_token(flags: &HashMap<String, String>) -> String {
     if let Some(token) = flags.get("token").filter(|token| !token.is_empty()) {
         return token.clone();
     }

@@ -312,6 +312,50 @@ pub fn nt_listen_port(listen_port: Option<u16>) -> Result<u16, NtPlanError> {
     listen_port.ok_or(NtPlanError::ListenPortMissing)
 }
 
+/// Hostname resolution for peer endpoints (execution boundary, not the plan
+/// layer).
+///
+/// The wireguard.exe service model resolves hostnames inside its own loader,
+/// and the Linux `wg` tool does the same; the wireguard-nt `SetPeer.endpoint`
+/// field is a mandatory literal `SocketAddr`, so the nt model must resolve
+/// names itself before the plan layer ([nt_peer_plan]) ever sees them.
+/// Literal endpoints pass through untouched; `host:port` is resolved through
+/// the OS resolver, **IPv4 first** (the overlay is IPv4-only, and an AAAA
+/// answer for a dual-stack host must not produce an endpoint the rest of the
+/// dataplane cannot use). Resolution failure or an empty answer is rejected
+/// with the host named — never silently dropped, never a guessed address.
+pub fn nt_resolve_endpoints(tunnel: &TunnelConfig) -> Result<TunnelConfig, crate::NetworkError> {
+    use std::net::ToSocketAddrs;
+    let mut resolved = tunnel.clone();
+    for (index, peer) in resolved.peers.iter_mut().enumerate() {
+        let Some(raw) = peer.endpoint.as_deref().map(str::trim) else {
+            continue;
+        };
+        if raw.parse::<SocketAddr>().is_ok() {
+            continue;
+        }
+        let addrs: Vec<SocketAddr> = raw
+            .to_socket_addrs()
+            .map_err(|e| {
+                crate::NetworkError::ApplyRejected(format!(
+                    "peer {index}: endpoint {raw}: DNS resolution failed: {e}"
+                ))
+            })?
+            .collect();
+        let addr = addrs
+            .iter()
+            .find(|a| a.is_ipv4())
+            .or_else(|| addrs.first())
+            .ok_or_else(|| {
+                crate::NetworkError::ApplyRejected(format!(
+                    "peer {index}: endpoint {raw}: DNS returned no addresses"
+                ))
+            })?;
+        peer.endpoint = Some(addr.to_string());
+    }
+    Ok(resolved)
+}
+
 /// Peer plan conversion: `PeerConfig` -> [NtPeerPlan], fail closed.
 ///
 /// - endpoint missing / unparseable -> reject (`SetPeer.endpoint` is
@@ -1417,6 +1461,35 @@ mod tests {
     fn listen_port_requires_explicit_value() {
         assert_eq!(nt_listen_port(Some(51821)).unwrap(), 51821);
         assert_eq!(nt_listen_port(None), Err(NtPlanError::ListenPortMissing));
+    }
+
+    #[test]
+    fn resolve_endpoints_passes_literals_and_resolves_names() {
+        let mut t = tunnel();
+        // A literal SocketAddr is never touched (no DNS round-trip for the
+        // overwhelmingly common case).
+        let literal = t.clone();
+        assert_eq!(nt_resolve_endpoints(&literal).unwrap(), literal);
+        // A missing endpoint stays missing (the plan layer rejects it later).
+        t.peers[0].endpoint = None;
+        assert_eq!(nt_resolve_endpoints(&t).unwrap().peers[0].endpoint, None);
+        // A hostname resolves through the OS resolver — localhost needs no
+        // network, and the overlay is IPv4-only so 127.0.0.1 must win over ::1.
+        t.peers[0].endpoint = Some("localhost:51820".into());
+        let resolved = nt_resolve_endpoints(&t).unwrap();
+        assert_eq!(
+            resolved.peers[0].endpoint.as_deref(),
+            Some("127.0.0.1:51820")
+        );
+    }
+
+    #[test]
+    fn resolve_endpoints_rejects_an_unresolvable_name() {
+        let mut t = tunnel();
+        t.peers[0].endpoint = Some("no-such-host.invalid:51820".into());
+        let error = nt_resolve_endpoints(&t).unwrap_err().to_string();
+        assert!(error.contains("no-such-host.invalid"), "{error}");
+        assert!(error.contains("peer 0"), "{error}");
     }
 
     #[test]

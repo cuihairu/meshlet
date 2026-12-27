@@ -11,6 +11,9 @@
 //!   meshlet task assign      Dispatch a task (--network/--node/--cmd)
 //!   meshlet task confirm <id>    Confirm completion (user-side action)
 //!   meshlet task retry <id>      Reject and re-run (new generation task)
+//!   meshlet device ls        Pending device registrations (--network)
+//!   meshlet device approve   Approve a device (--network/--device)
+//!   meshlet device deny      Deny a device (--network/--device)
 //!   meshlet networks         Subnet/route list
 //!   meshlet config           Show configuration
 //!   meshlet update           Check the configured release channel for updates (status face)

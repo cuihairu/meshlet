@@ -109,6 +109,24 @@ pub const COMMANDS: &[CommandSpec] = &[
         args: &[],
     },
     CommandSpec {
+        name: "device ls",
+        group: GROUP_CONFIG,
+        summary: "List pending device registrations (--network)",
+        args: &[],
+    },
+    CommandSpec {
+        name: "device approve",
+        group: GROUP_CONFIG,
+        summary: "Approve a pending device (--network/--device; --target for recovery)",
+        args: &[],
+    },
+    CommandSpec {
+        name: "device deny",
+        group: GROUP_CONFIG,
+        summary: "Deny a pending device (--network/--device)",
+        args: &[],
+    },
+    CommandSpec {
         name: "task ls",
         group: GROUP_CONFIG,
         summary: "List tasks in a network (--network)",
