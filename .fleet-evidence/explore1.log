@@ -1,0 +1,44 @@
+=== refresh.rs API ===
+25:pub const ENDPOINT_TTL_SECS: u64 = 300;
+29:pub struct StampedEndpoint {
+36:pub enum RefreshInput {
+48:pub enum RefreshOutcome {
+75:pub struct EndpointLedger {
+80:    pub fn new() -> Self {
+84:    pub fn is_empty(&self) -> bool {
+90:    pub fn len(&self) -> usize {
+95:    pub fn live(&self, now_secs: u64) -> Vec<EndpointCandidate> {
+106:    pub fn refresh(&mut self, input: RefreshInput, now_secs: u64) -> RefreshOutcome {
+155:    pub fn expire(&mut self, now_secs: u64) -> usize {
+=== trust_boundary.rs API ===
+38:pub enum ControlPlaneObservation {
+48:    pub fn status(code: u16) -> Self {
+54:    pub fn is_explicit_denial(self) -> bool {
+70:pub enum ControlPlaneEffect {
+87:    pub fn as_str(&self) -> &'static str {
+97:    pub fn voids_authorization(self) -> bool {
+103:pub struct LocalTrustInputs<'a> {
+116:pub fn decide_local_trust(inputs: &LocalTrustInputs<'_>) -> ControlPlaneEffect {
+135:pub enum RevisionConvergence {
+156:    pub fn as_str(&self) -> &'static str {
+166:pub fn converge_revision(local: u64, offered: u64) -> RevisionConvergence {
+181:pub struct AutonomyLedger {
+197:    pub fn new() -> Self {
+202:    pub fn is_offline(&self) -> bool {
+207:    pub fn record(&mut self, effect: ControlPlaneEffect, now: &Timestamp) {
+=== agent beacon/refresh grep ===
+apps/agent/src/direct_rtt.rs
+apps/agent/src/candidates.rs
+apps/agent/src/direct.rs
+apps/agent/src/probe.rs
+apps/agent/src/direct/tests/manager.rs
+apps/agent/src/lan_discovery.rs
+apps/agent/src/ssh_sync.rs
+apps/agent/src/direct/tests/contract.rs
+apps/agent/src/mcp.rs
+apps/agent/src/agent/hub_failover.rs
+apps/agent/src/reconcile.rs
+apps/agent/src/agent/mod.rs
+apps/agent/src/agent/direct.rs
+apps/agent/src/agent/reconcile.rs
+=== agent plan fetch / 401 sites ===

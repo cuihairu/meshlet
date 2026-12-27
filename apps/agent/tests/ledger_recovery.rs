@@ -194,6 +194,7 @@ impl Case {
             device_token: Some("test-token".into()),
             bootstrap_token: None,
             device_name: None,
+            services: meshlet_config::ServicesConfig::default(),
             tray: TrayConfig::OFF,
             dataplane: DataplaneConfig {
                 enabled: true,

@@ -1,0 +1,20 @@
+warning: unused workspace dependency `tracing-appender`
+  --> Cargo.toml:38:1
+   |
+38 | tracing-appender = "0.2"
+   | ^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `tracing-appender`
+warning: workspace (manifest) generated 1 warning
+   Compiling meshlet-agent v0.1.0 (/home/cui/workspaces/meshlet/apps/agent)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.22s
+     Running tests/agent_reconcile.rs (target/debug/build/meshlet-agent/8effe07567ceea39/out/agent_reconcile-8effe07567ceea39)
+
+running 2 tests
+test direct_connect::agent_direct_connect_establishes_and_falls_back_to_hub ... ok
+test direct_connect::agent_trusted_underlay_establishes_direct_connect ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 120.54s
+
+exit=0

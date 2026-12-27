@@ -1,0 +1,14 @@
+=== status ===
+?? .fleet-evidence/
+=== local log ===
+af430ea docs(NET-STAB-01): record SLO snapshot delivery and close the row
+bd4aaa3 feat(NET-STAB-01): stability SLO snapshot and bounded event log
+3c53ce3 docs(NET-STAB-02): record relay-set standby domain slice
+54f110a feat(NET-STAB-02): add multi-relay standby domain primitives
+04c411d refactor(meshlet): group domain modules into auth/networking/presence
+e27f6ad refactor(meshlet): split platform drivers into meshlet-netdriver crate
+=== remote ===
+af430ea06fa755ff34de8635e2d86db7acdfc0b8	refs/heads/main
+=== fetch compare ===
+ * branch            main       -> FETCH_HEAD
+0	0

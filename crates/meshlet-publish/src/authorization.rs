@@ -74,6 +74,10 @@ impl AuthorizationPolicy {
     }
 }
 
+// Kept as the string-parsing entry point for callers outside this crate;
+// in-repo callers build the struct literal directly, so allow the clippy
+// lint (clippy 1.101 denies it via -D warnings otherwise).
+#[allow(clippy::try_from_instead_of_from_str)]
 impl TryFrom<&str> for AuthorizationPolicy {
     type Error = PublishError;
 

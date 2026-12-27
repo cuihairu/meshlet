@@ -1,0 +1,49 @@
+=== status_error/describe users ===
+apps/agent/src/server.rs:222:fn describe(e: ureq::Error) -> String {
+apps/agent/src/server.rs:233:fn status_error(code: u16, body: &str) -> ureq::Error {
+apps/agent/src/server.rs:295:        let error = describe(status_error(401, &body));
+apps/agent/src/server.rs:303:        let error = describe(ureq::Error::Status(
+=== SloInput struct def ===
+pub struct SloInput<'a> {
+    /// Snapshot instant (Unix ms; also the 24h window anchor for switch stats).
+    pub now_ms: u64,
+    /// Producing process's uptime (seconds).
+    pub uptime_secs: u64,
+    /// Persistent boot count.
+    pub boot_count: u64,
+    /// This boot's instant (RFC3339 UTC).
+    pub last_boot_at: &'a str,
+    /// Runtime counters.
+    pub counters: &'a SloCounters,
+    /// Current link statuses (one per managed peer).
+    pub links: &'a [DirectLinkStatus],
+    /// Each peer's active-path candidate (parsed from its current endpoint; a peer absent
+    /// here has no selectable face and gets no probe fields).
+    pub active_faces: &'a BTreeMap<String, EndpointCandidate>,
+    /// SEL-001 probe windows, keyed by (public key, candidate face).
+    pub windows: &'a BTreeMap<ProbeTarget, ProbeWindow>,
+    /// Demote-backoff views (FLIP-002).
+    pub backoff: &'a [BackoffPeerView],
+    /// Recovery-gate streaks (peer → consecutive healthy rounds).
+    pub recovery_streaks: &'a BTreeMap<String, usize>,
+    /// Healthy rounds the recovery gate requires.
+    pub recovery_required: usize,
+    /// Switch-event log contents (already bounded by the append-side size cap).
+    pub switch_events: &'a [SwitchEvent],
+    /// The applied ledger (`None` = unreadable/absent: reported honestly, not guessed).
+    pub applied: Option<&'a AgentState>,
+}
+
+/// Derive the full SLO snapshot from the resolved state sources. Pure: no IO, no clocks —
+/// `now_ms` is injected, so tests pin every derived age/window.
+pub fn collect_snapshot(input: &SloInput) -> SloSnapshot {
+    let links = collect_link_counts(input.links);
+    let paths = collect_paths(input);
+    let switches = collect_switch_stats(input.switch_events, input.now_ms);
+    let control_plane = ControlPlaneHealth {
+        last_plan_fetch_ok_at_ms: input.counters.last_plan_fetch_ok_ms,
+        last_plan_fetch_ok_age_secs: age_secs(input.counters.last_plan_fetch_ok_ms, input.now_ms),
+        last_heartbeat_ok_at_ms: input.counters.last_heartbeat_ok_ms,
+        last_heartbeat_ok_age_secs: age_secs(input.counters.last_heartbeat_ok_ms, input.now_ms),
+=== publish_slo builds input ===
+53:        let input = SloInput {

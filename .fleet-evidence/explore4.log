@@ -1,0 +1,9 @@
+=== LanDiscoveryRuntime::start call ===
+apps/agent/src/lan_discovery.rs:269:        local_addresses: Vec<Ipv4Addr>,
+apps/agent/src/lan_discovery.rs:287:            local_addresses,
+apps/agent/src/agent/direct_report.rs:11:/// effective port, carry it plus the enumerated RFC1918 LAN addresses (may be empty;
+apps/agent/src/reconcile.rs:355:    // ownership inventory is the authoritative source: enumerate all rule
+apps/agent/src/agent/reconcile.rs:163:            .map_err(|e| format!("enumerate meshlet nat owners: {e}"))?;
+apps/agent/src/agent/mod.rs:394:                Some(key) => crate::lan_discovery::LanDiscoveryRuntime::start(
+=== local addr fn def ===
+apps/agent/src/lan_discovery.rs:89:    pub fn new(public_key: String, listen_port: u16, addresses: Vec<Ipv4Addr>) -> Self {

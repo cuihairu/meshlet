@@ -1,0 +1,137 @@
+=== read fn (categorize errors) ===
+214:fn read(res: Result<ureq::Response, ureq::Error>) -> Result<String, String> {
+fn read(res: Result<ureq::Response, ureq::Error>) -> Result<String, String> {
+    let resp = res.map_err(describe)?;
+    resp.into_string()
+        .map_err(|e| format!("read response body: {e}"))
+}
+
+/// Error categorization: non-2xx HTTP always reports with the status code and a body fragment (§12.2 failure visibility -
+/// the agent-side log shows at a glance whether it is a 401 credential problem or a 503 server dataplane not enabled).
+fn describe(e: ureq::Error) -> String {
+    match e {
+        ureq::Error::Status(code, resp) => {
+            let detail = resp.into_string().unwrap_or_default();
+            format!("server returned {code}: {}", truncate(&detail, 200))
+        }
+        ureq::Error::Transport(t) => format!("transport failure: {t}"),
+    }
+}
+
+#[cfg(test)]
+fn status_error(code: u16, body: &str) -> ureq::Error {
+    ureq::Error::Status(
+        code,
+        ureq::Response::new(code, "error", body).expect("static response"),
+    )
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        s.chars().take(max).collect::<String>() + "…"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fetch_plan_rejects_malformed_json() {
+        // A contract parse failure must stay visible: an empty plan must never be returned disguised as "applied".
+        let body = "{\"tunnel\": {}}";
+        assert!(serde_json::from_str::<DevicePlan>(body).is_err());
+    }
+
+    #[test]
+    fn fetch_plan_requires_private_key_to_be_absent() {
+        // The server must deliver private_key as null (ADR-010); an accidental value would mean the
+        // contract was broken, which the agent should notice (this unit test pins the boundary "null parses, a value also parses
+        // but is never entered into the ledger", and the netns integration test ultimately asserts the executor writes no private key to disk).
+        let plan: DevicePlan = serde_json::from_str(
+            r#"{"tunnel":{"name":"wg0","address":"10.240.0.7","address_prefix":16,
+            "listen_port":null,"peers":[],"mtu":null,"private_key":null},
+            "routes":[],"nat_rules":[],"desired_config_hash":"abc"}"#,
+        )
+        .expect("plan parses");
+=== tick plan match region ===
+                    last_net_wake = Some(Instant::now());
+                    // FLIP-001: a network-change event → refresh the direct
+                    // candidate table + probe immediately. Reset the 30s
+                    // throttle so the next tick (right after this round's
+                    // backoff) runs the full direct reconcile: actively probe
+                    // every known endpoint and promote a reachable new face via
+                    // the recovery-gate bypass — without waiting on the old
+                    // "demote first, then wait for the recovery gate" path.
+                    self.last_direct_probe = None;
+                    tracing::info!("network change observed: retrying immediately");
+                }
+                WaitOutcome::Timeout => {}
+                // The watcher thread is gone (subscription failed / exited):
+                // fall back to plain sleep — Disconnected returns immediately,
+                // and ignoring it would be busy-spinning.
+                WaitOutcome::Disconnected => sleep_or_stopped(wait, shutdown.as_deref()),
+                WaitOutcome::Stopped => {
+                    tracing::info!("shutdown requested while waiting: leaving reconcile loop");
+                    break;
+                }
+            }
+            backoff = (backoff * 2).min(Duration::from_secs(BACKOFF_MAX_SECS));
+        }
+    }
+
+    /// One round: pull plan → apply if needed → heartbeat report. While pending
+    /// approval (self-service registration, ZeroTier-style) no plan can be
+    /// pulled: the heartbeat keeps the control center seeing the device as
+    /// alive, and once approved it naturally moves into the normal loop.
+    pub fn tick(&mut self) -> Result<(), String> {
+        self.flush_pending_receipts();
+        let plan = match server::fetch_plan(&self.server_url, &self.token) {
+            Ok(plan) => {
+                self.slo.note_plan_fetch(true);
+                plan
+            }
+            // Server contract: the desired endpoint of a Pending application
+            // returns 404 with a message containing "pending approval"
+            // (migration 008 trade-off: it does not enter the desired config
+            // before approval).
+            Err(e) if e.contains("pending approval") => {
+                // The server answered: the control plane is reachable, the plan is
+                // just not ready yet — the SLO timing must not misclassify it.
+                self.slo.note_plan_fetch(true);
+                self.slo.note_heartbeat(self.report_heartbeat(None));
+                // Pending approval means no desired plan: tear down the publish
+                // listeners left over from the previous round; leave no local
+                // listener standing.
+                self.apply_publish(None);
+                tracing::info!("registration pending approval: heartbeat sent, plan withheld");
+                // Pending approval = the tunnel is not established yet: present
+                // it as "disconnected" (the counterpart of
+                // `PresenceState::Offline`) rather than misleadingly as
+                // "online". No plan → the virtual IP is unknown (`None`).
+                self.publish_tray(TrayState::Offline, None);
+                return Ok(());
+            }
+            Err(e) => {
+                self.slo.note_plan_fetch(false);
+                return Err(e);
+            }
+        };
+        // AGENT-ISO-1: foreign-overlay isolation **runs every round** (not
+        // waiting for a plan change — rules can be flushed externally, and the
+        // managed tunnel races zerotier startup, so patching them only at apply
+        // time would miss some; on 2026-11-23 the whole rule batch was lost in
+        // practice → recursive encapsulation amplification of 185:1). Failure
+        // only logs and does not interrupt the data plane: isolation is
+        // hardening, not a tunnel precondition (the doctor surface reports FAIL).
+        if let Err(error) = self.backend.ensure_overlay_isolation() {
+            tracing::warn!(%error, "foreign-overlay isolation not enforced");
+        }
+        let result = self.reconcile(&plan);
+        // NET-STAB-01: count the kernel replay outcome (actual applies only; a
+        // no-op round is not an apply). `reconcile` counts the failure here and
+        // the restore separately inside `fail_transition`.
+        match &result {
+            Ok(decision) if decision.needs_apply => self.slo.note_apply(true),

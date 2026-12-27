@@ -1,0 +1,2142 @@
+warning: unused workspace dependency `tracing-appender`
+  --> Cargo.toml:38:1
+   |
+38 | tracing-appender = "0.2"
+   | ^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `tracing-appender`
+warning: workspace (manifest) generated 1 warning
+   Compiling meshlet-agent v0.1.0 (/home/cui/workspaces/meshlet/apps/agent)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.42s
+     Running unittests src/lib.rs (target/debug/build/meshlet-agent/02723d9a16b7a8bc/out/meshlet_agent-02723d9a16b7a8bc)
+
+running 258 tests
+test agent::direct_port::tests::bindable_configured_port_wins ... ok
+test agent::direct_port::tests::non_windows_keeps_configured_port_and_never_probes ... ok
+test agent::direct_port::tests::all_candidates_blocked_reports_blocked ... ok
+test agent::direct_port::tests::persisted_port_in_use_is_kept_without_churn ... ok
+test agent::direct_port::tests::snapshot_at_configured_port_short_circuits_without_probing ... ok
+test agent::direct_port::tests::snapshot_inside_fallback_window_is_adopted_without_ledger ... ok
+test agent::direct_port::tests::snapshot_port_zero_is_treated_as_unbound ... ok
+test agent::direct_port::tests::ledger_round_trips_and_corruption_reads_as_absent ... ok
+test agent::direct_port::tests::probe_bind_reports_real_bindability ... ok
+test agent::direct_port::tests::tunnel_absent_falls_back_to_first_bindable_candidate ... ok
+test agent::endpoint::tests::trusted_underlay_address_is_tagged_underlay ... ok
+test agent::endpoint::tests::direct_context_unifies_parse_and_viability ... ok
+test agent::heartbeat::tests::absent_address_survives_by_ttl_not_by_absence ... ok
+test agent::heartbeat::tests::failed_scan_keeps_serving_and_never_restamps ... ok
+test agent::heartbeat::tests::listen_port_change_swaps_candidates_within_one_ttl ... ok
+test agent::heartbeat::tests::non_private_addresses_never_enter_the_ledger ... ok
+test agent::heartbeat::tests::scan_feeds_ledger_and_new_addresses_are_live_immediately ... ok
+test agent::hub_failover::tests::fresh_handshake_keeps_current ... ok
+test agent::hub_failover::tests::no_handshake_rotates_only_after_grace ... ok
+test agent::hub_failover::tests::single_endpoint_never_rotates_and_saves_nothing ... ok
+test agent::hub_failover::tests::stale_handshake_rotates_to_next_and_wraps ... ok
+test agent::tests::tests::dial_verdict_maps_state_to_success_or_failure ... ok
+test agent::hub_failover::tests::ledger_round_trips_through_the_state_file ... ok
+test agent::tests::tests::direct_report_gates_on_resolved_port_and_carries_it ... ok
+test agent::tests::tests::direct_peer_views_merges_candidates_with_link_status ... ok
+test agent::tests::tests::direct_scope_is_the_allowed_cidr_that_contains_own_address ... ok
+test agent::tests::tests::dump_handshake_ages_skips_never_handshaked_and_future_timestamps ... ok
+test agent::tests::tests::enforce_hub_keepalive_raises_none_or_low_to_floor ... ok
+test agent::tests::tests::hub_endpoint_fills_a_plan_without_one ... ok
+test agent::tests::tests::parse_endpoint_candidate_reads_ip_port_and_kind ... ok
+test agent::tests::tests::plan_fetch_effects_follow_the_local_trust_boundary ... ok
+test agent::tests::tests::probe_payload_adapts_to_the_underlay_when_plan_leaves_mtu_unset ... ok
+test agent::tests::tests::rtt_source_is_honest_about_handshake_evidence ... ok
+test agent::update::tests::updater_path_uses_sibling_cli_name ... ok
+test backoff::tests::consecutive_demotes_stretch_and_restart_window ... ok
+test backoff::tests::delay_grows_exponentially_then_caps ... ok
+test backoff::tests::on_demote_suppresses_for_the_backoff_window ... ok
+test backoff::tests::snapshot_reports_demotes_and_the_remaining_suppression ... ok
+test backoff::tests::unhealthy_round_breaks_health_streak_but_keeps_suppression ... ok
+test bootstrap::tests::missing_credentials_fail_with_guidance ... ok
+test agent::tests::tests::private_key_is_read_trimmed_and_absent_is_ok ... ok
+test backoff::tests::health_confirmations_clear_backoff_fully ... ok
+test bootstrap::tests::platform_matches_server_enum ... ok
+test backoff::tests::constructor_clamps_invalid_values ... ok
+test bootstrap::tests::token_path_lives_in_state_dir ... ok
+test backoff::tests::retain_drops_departed_peers ... ok
+test bootstrap::tests::existing_device_token_short_circuits ... ok
+test agent::tests::tests::state_path_lives_under_the_configured_state_dir ... ok
+test bootstrap::tests::self_registration_requires_key_and_name_before_network_call ... ok
+test candidates::tests::discovered_upgrade_then_expiry ... ok
+test candidates::tests::config_authority_upgrades_roaming_entry ... ok
+test bootstrap::tests::saved_device_token_short_circuits_registration ... ok
+test agent::tests::tests::probe_decision_targets_the_hub_with_the_planned_payload ... ok
+test candidates::tests::merge_into_appends_table_only_faces_sorted_and_dedupes ... ok
+test candidates::tests::observe_roaming_flags_new_face_only_once ... ok
+test candidates::tests::refresh_probe_evidence_keeps_healthy_faces_alive ... ok
+test agent::tests::tests::pending_receipt_queue_is_bounded_at_sixteen ... ok
+test candidates::tests::has_probe_healthy_face_requires_table_and_probe_agreement ... ok
+test candidates::tests::roaming_face_expires_after_ttl_but_refresh_keeps_it ... ok
+test candidates::tests::sync_config_marks_and_refreshes_config_faces ... ok
+test desktop::tests::dbus_names_use_registered_specifications ... ok
+test desktop::tests::desktop_results_preserve_safe_degradation_order ... ok
+test backoff::tests::note_health_without_state_is_noop ... ok
+test candidates::tests::retain_peers_drops_entries_of_peers_outside_candidate_set ... ok
+test desktop::tests::desktop_trigger_distinguishes_initial_unchanged_and_changed ... ok
+test desktop::tests::notify_call_reuses_shared_tray_copy ... ok
+test desktop::tests::rgba_pixels_convert_to_network_order_argb32 ... ok
+test desktop::tests::task_arrival_call_names_id_cmd_and_open_action ... ok
+test direct::tests::contract::contract_a_discovered_lan_face_reaches_samelan_promote ... ok
+test direct::tests::contract::contract_b_trusted_underlay_survives_filter_and_wins_promote ... ok
+test direct::tests::contract::contract_c_same_nat_public_face_never_reaches_planner ... ok
+test desktop::tests::status_notifier_properties_expose_both_shared_pixmaps ... ok
+test direct::tests::manager::direct_peer_status_records_only_managed_non_relay ... ok
+test direct::tests::manager::advancing_traffic_withholds_the_handshake_stale_demote ... ok
+test direct::tests::manager::configured_underlay_reaches_the_manager_and_promotes ... ok
+test direct::tests::manager::link_statuses_report_active_direct_links_only ... ok
+test direct::tests::manager::record_endpoint_refreshes_memory_and_clear_keeps_it ... ok
+test direct::tests::manager::managed_vips_cover_relay_peers_direct_candidates_do_not ... ok
+test direct::tests::manager::ledger_round_trips_the_keep_set_and_restores_as_direct ... ok
+test direct::tests::manager::traffic_evidence_tracks_sample_deltas ... ok
+test direct::tests::plan::candidate_table_promote_records_its_source ... ok
+test direct::tests::plan::degraded_direct_peer_immediately_falls_back_to_relay ... ok
+test direct::tests::manager::silent_path_demote_proceeds_with_arbitration_evidence ... ok
+test direct::tests::plan::degraded_demote_records_decision_with_judgement_inputs ... ok
+test direct::tests::plan::degraded_memory_face_is_skipped_for_healthy_candidate ... ok
+test direct::tests::plan::degraded_latency_demotes_even_with_fresh_handshake ... ok
+test direct::tests::plan::degraded_only_candidate_defers_promotion ... ok
+test direct::tests::plan::degraded_memory_face_without_table_path_defers_naming_it ... ok
+test direct::tests::plan::demote_backoff_does_not_touch_demote_sensitivity ... ok
+test direct::tests::plan::demote_backoff_expiry_restores_normal_promotion ... ok
+test direct::tests::plan::demote_backoff_suppresses_promote_but_keeps_memory_face ... ok
+test direct::tests::plan::empty_unhealthy_set_keeps_legacy_promotion_behavior ... ok
+test direct::tests::plan::first_promote_records_the_dialed_face_as_memory ... ok
+test direct::tests::plan::flip_sequence_promotes_healthy_roaming_face_without_ring ... ok
+test direct::tests::plan::endpoint_inside_overlay_scope_is_rejected_as_hairpin ... ok
+test direct::tests::plan::healthy_alternative_is_preferred_over_degraded_low_ip_face ... ok
+test direct::tests::plan::healthy_direct_peer_is_kept_without_repromoting ... ok
+test direct::tests::plan::healthy_direct_peer_is_not_degraded ... ok
+test direct::tests::plan::hold_relay_records_the_recovery_gate_verdict ... ok
+test direct::tests::plan::hold_relay_preserves_remembered_face ... ok
+test direct::tests::plan::memory_face_inside_overlay_scope_is_not_reused ... ok
+test direct::tests::plan::memory_face_on_a_foreign_network_is_not_reused ... ok
+test direct::tests::plan::memory_face_promote_records_its_source ... ok
+test direct::tests::plan::peer_leaving_candidates_records_a_demote_decision ... ok
+test direct::tests::plan::peer_without_any_path_stays_relay_and_emits_nothing ... ok
+test direct::tests::plan::merge_handshake_ages_fills_missing_keys_from_dump ... ok
+test direct::tests::plan::pending_verified_promotion_records_the_flip_transition ... ok
+test direct::tests::plan::pending_with_fresh_handshake_promotes_via_plan_updates ... ok
+test direct::tests::plan::pending_with_stale_handshake_times_out_to_relay ... ok
+test direct::tests::plan::recovery_hold_keeps_relay_until_gate_is_ready ... ok
+test direct::tests::plan::pending_verify_failure_clears_memory_and_table_decision_wins ... ok
+test direct::tests::plan::relay_promotes_a_lan_reachable_peer_with_a_32 ... ok
+test direct::tests::plan::repromote_returns_to_remembered_face_over_lower_ip_table_face ... ok
+test direct::tests::plan::source_filter_requires_trust_for_underlay_and_never_allows_overlay ... ok
+test direct::tests::plan::overlay_endpoint_does_not_shadow_a_physical_candidate ... ok
+test direct::tests::plan::steady_state_keeps_emit_no_decision_records ... ok
+test direct::tests::plan::recovery_after_degradation_repromotes_via_state_machine ... ok
+test direct::tests::plan::waiting_round_records_probe_without_mode_change ... ok
+test direct_rtt::tests::rtt_fallback_prefers_overlay_then_endpoint_then_unreachable ... ok
+test direct::tests::plan::stale_handshake_demotes_but_stale_peer_removed_from_wanted_demotes_too ... ok
+test lan_discovery::tests::accept_beacon_requires_advertised_source_and_prunes_expired ... ok
+test direct::tests::plan::sel003_fallback_and_recovery_timeline ... ok
+test lan_discovery::tests::beacon_candidates_are_lan_faces ... ok
+test lan_discovery::tests::beacon_encode_decode_roundtrip_and_validation ... ok
+test lan_discovery::tests::legacy_unsigned_beacon_json_still_decodes ... ok
+test lan_discovery::tests::decode_rejects_unbounded_address_lists ... ok
+test lan_discovery::tests::merge_only_enriches_authorized_peers_and_expires ... ok
+test lan_discovery::tests::broadcast_payload_goes_quiet_when_no_addresses_are_live ... ok
+test lan_discovery::tests::set_addresses_sorts_dedups_and_replaces ... ok
+test lan_discovery::tests::unsigned_beacon_rejected_when_psk_configured ... ok
+test local_ipc::tests::response_for_direct_peers_is_always_an_array ... ok
+test local_ipc::tests::status_reports_unknown_when_the_file_is_missing ... ok
+test net_event::tests::watch_returns_a_receiver_without_panicking ... ok
+test probe::tests::candidate_statuses_reports_all_candidates_with_selection ... ok
+test lan_discovery::tests::hmac_signature_accepts_valid_rejects_tamper_and_replay ... ok
+test probe::tests::degraded_faces_marks_baseline_degraded_faces_only ... ok
+test probe::tests::degraded_map_marks_peers_with_loss_spike_or_timeout ... ok
+test probe::tests::probe_evidence_extracts_windows_and_leaves_gaps_honest ... ok
+test probe::tests::degraded_map_marks_sustained_high_rtt_without_loss ... ok
+test local_ipc::tests::config_never_emits_secret_fields_or_section_keys ... ok
+test probe::tests::degraded_map_scopes_to_current_path_and_requires_baseline ... ok
+test probe::tests::evaluate_switch_none_without_current_path ... ok
+test probe::tests::switch_grace_blocks_reswitch_and_degrade_marking ... ok
+test probe::tests::evaluate_switch_requires_gate_and_reports_decision ... ok
+test probe::tests::face_healthy_rejects_49_percent_loss_but_accepts_19_percent ... ok
+test reconcile::tests::missing_ledger_triggers_apply ... ok
+test probe::tests::switch_rollback_needs_death_evidence_and_is_one_shot ... ok
+test reconcile::tests::missing_or_corrupt_ledger_uses_kernel_inventory ... ok
+test probe::tests::window_summary_reports_samples_and_aggregates_or_none ... ok
+test reconcile::tests::adapter_address_different_from_plan_is_drift ... ok
+test reconcile::tests::a_substituted_or_extra_peer_is_drift_with_an_equal_count ... ok
+test reconcile::tests::host_reboot_losing_the_tunnel_triggers_replay ... ok
+test reconcile::tests::corrupt_state_file_reads_as_empty_ledger ... ok
+test reconcile::tests::direct_peer_in_the_keep_set_is_not_drift_but_its_absence_is_not_either ... ok
+test reconcile::tests::kernel_mtu_is_not_judged_when_plan_leaves_it_unset ... ok
+test reconcile::tests::new_server_revision_triggers_apply ... ok
+test reconcile::tests::missing_route_peer_or_nat_counts_as_drift ... ok
+test reconcile::tests::no_nat_in_plan_does_not_require_nat_rules_in_kernel ... ok
+test reconcile::tests::nt_peer_implied_routes_are_not_route_drift ... ok
+test reconcile::tests::orphan_nat_rules_on_a_demoted_gateway_are_drift ... ok
+test reconcile::tests::missing_or_extra_nat_fingerprint_is_drift ... ok
+test reconcile::tests::planned_mtu_mismatch_counts_as_drift ... ok
+test reconcile::tests::peer_consistent_but_local_key_rotated_is_drift ... ok
+test reconcile::tests::peer_allowed_ips_widened_is_drift_and_order_is_ignored ... ok
+test reconcile::tests::up_to_date_plan_is_not_reapplied ... ok
+test reconcile::tests::stale_owners_covers_removed_and_changed_mappings ... ok
+test relay_quality::tests::measured_outcomes_fill_the_window ... ok
+test relay_quality::tests::retain_drops_unmanaged_peers ... ok
+test relay_quality::tests::unprobed_rounds_record_nothing ... ok
+test runner::tests::a_pre_set_shutdown_flag_returns_immediately ... ok
+test relay_quality::tests::window_capacity_bounds_the_history ... ok
+test runner::tests::load_config_rejects_a_missing_file ... ok
+test reconcile::tests::state_round_trips_through_the_state_file ... ok
+test runner::tests::load_config_without_path_uses_defaults ... ok
+test self_update::tests::invalid_version_or_hash_fails_closed ... ok
+test self_update::tests::restart_marker_path_uses_shared_updater_convention ... ok
+test self_update::tests::semantic_version_update_selects_strictly_newer_manifest ... ok
+test server::tests::non_2xx_responses_keep_status_and_a_bounded_body ... ok
+test self_update::tests::download_rejects_modified_payload ... ok
+test server::tests::fetch_plan_rejects_malformed_json ... ok
+test server::tests::fetch_plan_requires_private_key_to_be_absent ... ok
+test self_update::tests::stage_payload_leaves_running_binary_untouched ... ok
+test server::tests::http_agent_is_a_single_reused_instance ... ok
+test server::tests::truncate_keeps_short_bodies_intact ... ok
+test server::tests::plan_fetch_failures_classify_into_status_and_transport ... ok
+test slo::tests::snapshot_attaches_active_path_probe_window ... ok
+test slo::tests::snapshot_arbitrates_path_verdicts ... ok
+test slo::tests::snapshot_carries_the_autonomy_ledger ... ok
+test slo::tests::snapshot_counts_link_modes_and_ratio ... ok
+test slo::tests::snapshot_counts_switches_by_kind_within_24h ... ok
+test slo::tests::boot_ledger_increments_and_survives_corruption ... ok
+test slo::tests::snapshot_reports_control_plane_config_and_gating ... ok
+test slo::tests::snapshot_scores_the_measured_path ... ok
+test ssh_sync::tests::default_alias_prefers_hostname_and_falls_back_to_peer_name ... ok
+test ssh_sync::tests::duplicate_aliases_are_deduped_deterministically ... ok
+test ssh_sync::tests::empty_config_gets_just_the_include_line ... ok
+test ssh_sync::tests::fragment_renders_host_blocks_with_default_port ... ok
+test ssh_sync::tests::existing_include_is_preserved_byte_identical ... ok
+test ssh_sync::tests::hosts_from_plan_sanitizes_and_keeps_declared_source ... ok
+test slo::tests::snapshot_write_is_atomic_and_round_trips ... ok
+test ssh_sync::tests::include_detection_matches_only_meshlet_lines ... ok
+test ssh_sync::tests::include_is_added_without_losing_non_eol_terminated_content ... ok
+test ssh_sync::tests::include_is_prepended_as_first_line_with_backup_once_and_permissions_preserved ... ok
+test ssh_sync::tests::missing_config_is_created_with_the_include_line ... ok
+test ssh_sync::tests::hub_absent_falls_back_to_self_default_host ... ok
+test ssh_sync::tests::sanitize_keeps_case_and_replaces_illegal_chars ... ok
+test tasks::tests::decide_reruns_only_unexecuted_tasks ... ok
+test ssh_sync::tests::duplicate_target_homes_are_synced_once ... ok
+test tasks::tests::ledger_evicts_by_real_time_order_not_id_lexicographic ... ok
+test tasks::tests::ledger_corrupt_file_starts_empty_without_panic ... ok
+test tasks::tests::ledger_persists_insertion_order_across_reload ... ok
+test tasks::tests::ledger_round_trips_through_disk ... ok
+test ssh_sync::tests::include_management_off_writes_fragment_only_and_reports_manual ... ok
+test ssh_sync::tests::one_home_failing_does_not_block_the_other ... ok
+test ssh_sync::tests::status_json_keeps_old_fields_alongside_homes_array ... ok
+test ssh_sync::tests::disabled_switch_touches_nothing_under_home ... ok
+test ssh_sync::tests::fragment_is_written_atomically_with_0600_and_is_idempotent ... ok
+test tasks::tests::ledger_evicts_oldest_over_capacity ... ok
+test tray::env::tests::session_type_alone_counts_as_a_desktop_session ... ok
+test tasks::tests::run_task_spawn_failure_is_visible ... ok
+test ssh_sync::tests::target_homes_write_every_home_with_pinned_owner_and_0600 ... ok
+test tray::env::tests::windows_console_session_alone_counts_as_a_desktop_session ... ok
+test ssh_sync::tests::node_removal_updates_the_fragment_on_the_next_round ... ok
+test tray::env::tests::windows_session_name_counts_as_a_desktop_session ... ok
+test tray::icon::tests::degraded_chamfer_has_a_45_degree_shoulder ... ok
+test tray::icon::tests::degraded_chamfer_clips_only_the_right_edge ... ok
+test ssh_sync::tests::status_file_reports_enabled_state_and_hosts ... ok
+test tray::icon::tests::both_sizes_render ... ok
+test tray::icon::tests::design_constants_are_pinned_by_fixed_pixels_at_16px ... ok
+test tray::png::tests::adler32_matches_known_vector ... ok
+test tray::icon::tests::state_colors_match_the_approved_png_palette ... ok
+test tray::png::tests::crc32_matches_known_vector ... ok
+test tray::png::tests::png_ihdr_carries_rgba_dimensions ... ok
+test tray::icon::tests::error_glyph_carves_the_bounded_exclamation_slot ... ok
+test tray::icon::tests::offline_ring_is_hollow_in_the_middle_and_closed_around ... ok
+test tasks::tests::run_task_captures_output_and_exit_code ... ok
+test tray::sink::tests::every_state_has_a_nonempty_text_equivalent ... ok
+test tray::sink::tests::headless_publish_is_a_noop_without_touching_the_filesystem ... ok
+test tray::sink::tests::tooltip_carries_device_name_and_virtual_ip ... ok
+test tray::state::tests::control_channel_down_with_handshake_is_tunnel_only ... ok
+test tray::state::tests::control_channel_down_without_handshake_is_offline ... ok
+test tray::png::tests::png_roundtrip_decodes_the_same_pixels ... ok
+test tray::state::tests::expected_config_changes_stay_online ... ok
+test tray::state::tests::kernel_drift_maps_to_tunnel_drift ... ok
+test tray::state::tests::mapped_enums_are_the_repos_own ... ok
+test tray::state::tests::tooltips_are_pairwise_distinct ... ok
+test tray::sink::tests::writes_icons_and_status_on_a_desktop_session_then_stays_idempotent ... ok
+test tray::sink::tests::status_upgrade_backfills_version_and_env_without_rewriting_every_tick ... ok
+test tray::icon::tests::tray_state_silhouettes_are_pairwise_distinct ... ok
+test tray::png::tests::zlib_stream_nlen_is_the_ones_complement_of_len ... ok
+test agent::tests::tests::heartbeat_against_a_dead_server_fails_visibly ... ok
+test tasks::tests::arrival_callback_fires_once_for_new_tasks_only ... ok
+test tasks::tests::run_task_workdir_applies ... ok
+test tasks::tests::run_task_without_workdir_runs_in_per_task_scratch_and_cleans_up ... ok
+test tasks::tests::run_task_timeout_kills_and_reports_failure ... ok
+test tasks::tests::task_runtime_runs_in_background_and_kick_returns_immediately ... ok
+test direct_rtt::tests::empty_candidates_clear_snapshot ... ok
+test direct_rtt::tests::snapshot_never_blocks_and_reflects_background_probe ... ok
+
+test result: ok. 258 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.02s
+
+=== WORKSPACE ===
+warning: unused workspace dependency `tracing-appender`
+  --> Cargo.toml:38:1
+   |
+38 | tracing-appender = "0.2"
+   | ^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `tracing-appender`
+warning: workspace (manifest) generated 1 warning
+   Compiling meshlet-agent v0.1.0 (/home/cui/workspaces/meshlet/apps/agent)
+   Compiling meshlet-tray v0.1.0 (/home/cui/workspaces/meshlet/apps/tray-app/src-tauri)
+   Compiling meshlet-server v0.1.0 (/home/cui/workspaces/meshlet/apps/server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.63s
+     Running unittests src/lib.rs (target/debug/build/meshlet-agent/5568dfefa0917b49/out/meshlet_agent-5568dfefa0917b49)
+
+running 258 tests
+test agent::direct_port::tests::non_windows_keeps_configured_port_and_never_probes ... ok
+test agent::direct_port::tests::persisted_port_in_use_is_kept_without_churn ... ok
+test agent::direct_port::tests::all_candidates_blocked_reports_blocked ... ok
+test agent::direct_port::tests::snapshot_port_zero_is_treated_as_unbound ... ok
+test agent::direct_port::tests::probe_bind_reports_real_bindability ... ok
+test agent::direct_port::tests::bindable_configured_port_wins ... ok
+test agent::direct_port::tests::tunnel_absent_falls_back_to_first_bindable_candidate ... ok
+test agent::endpoint::tests::trusted_underlay_address_is_tagged_underlay ... ok
+test agent::endpoint::tests::direct_context_unifies_parse_and_viability ... ok
+test agent::heartbeat::tests::absent_address_survives_by_ttl_not_by_absence ... ok
+test agent::direct_port::tests::snapshot_inside_fallback_window_is_adopted_without_ledger ... ok
+test agent::heartbeat::tests::non_private_addresses_never_enter_the_ledger ... ok
+test agent::direct_port::tests::snapshot_at_configured_port_short_circuits_without_probing ... ok
+test agent::heartbeat::tests::failed_scan_keeps_serving_and_never_restamps ... ok
+test agent::heartbeat::tests::scan_feeds_ledger_and_new_addresses_are_live_immediately ... ok
+test agent::heartbeat::tests::listen_port_change_swaps_candidates_within_one_ttl ... ok
+test agent::hub_failover::tests::no_handshake_rotates_only_after_grace ... ok
+test agent::hub_failover::tests::fresh_handshake_keeps_current ... ok
+test agent::hub_failover::tests::single_endpoint_never_rotates_and_saves_nothing ... ok
+test agent::hub_failover::tests::stale_handshake_rotates_to_next_and_wraps ... ok
+test agent::hub_failover::tests::ledger_round_trips_through_the_state_file ... ok
+test agent::tests::tests::dial_verdict_maps_state_to_success_or_failure ... ok
+test agent::direct_port::tests::ledger_round_trips_and_corruption_reads_as_absent ... ok
+test agent::tests::tests::direct_report_gates_on_resolved_port_and_carries_it ... ok
+test agent::tests::tests::direct_scope_is_the_allowed_cidr_that_contains_own_address ... ok
+test agent::tests::tests::direct_peer_views_merges_candidates_with_link_status ... ok
+test agent::tests::tests::dump_handshake_ages_skips_never_handshaked_and_future_timestamps ... ok
+test agent::tests::tests::enforce_hub_keepalive_raises_none_or_low_to_floor ... ok
+test agent::tests::tests::hub_endpoint_fills_a_plan_without_one ... ok
+test agent::tests::tests::parse_endpoint_candidate_reads_ip_port_and_kind ... ok
+test agent::tests::tests::plan_fetch_effects_follow_the_local_trust_boundary ... ok
+test agent::tests::tests::probe_decision_targets_the_hub_with_the_planned_payload ... ok
+test agent::tests::tests::probe_payload_adapts_to_the_underlay_when_plan_leaves_mtu_unset ... ok
+test agent::tests::tests::private_key_is_read_trimmed_and_absent_is_ok ... ok
+test agent::tests::tests::rtt_source_is_honest_about_handshake_evidence ... ok
+test agent::update::tests::updater_path_uses_sibling_cli_name ... ok
+test backoff::tests::consecutive_demotes_stretch_and_restart_window ... ok
+test backoff::tests::constructor_clamps_invalid_values ... ok
+test backoff::tests::delay_grows_exponentially_then_caps ... ok
+test backoff::tests::note_health_without_state_is_noop ... ok
+test backoff::tests::health_confirmations_clear_backoff_fully ... ok
+test backoff::tests::on_demote_suppresses_for_the_backoff_window ... ok
+test backoff::tests::retain_drops_departed_peers ... ok
+test backoff::tests::snapshot_reports_demotes_and_the_remaining_suppression ... ok
+test backoff::tests::unhealthy_round_breaks_health_streak_but_keeps_suppression ... ok
+test bootstrap::tests::existing_device_token_short_circuits ... ok
+test bootstrap::tests::missing_credentials_fail_with_guidance ... ok
+test bootstrap::tests::platform_matches_server_enum ... ok
+test bootstrap::tests::saved_device_token_short_circuits_registration ... ok
+test bootstrap::tests::token_path_lives_in_state_dir ... ok
+test bootstrap::tests::self_registration_requires_key_and_name_before_network_call ... ok
+test candidates::tests::config_authority_upgrades_roaming_entry ... ok
+test candidates::tests::merge_into_appends_table_only_faces_sorted_and_dedupes ... ok
+test candidates::tests::refresh_probe_evidence_keeps_healthy_faces_alive ... ok
+test candidates::tests::roaming_face_expires_after_ttl_but_refresh_keeps_it ... ok
+test candidates::tests::sync_config_marks_and_refreshes_config_faces ... ok
+test desktop::tests::dbus_names_use_registered_specifications ... ok
+test agent::tests::tests::pending_receipt_queue_is_bounded_at_sixteen ... ok
+test candidates::tests::retain_peers_drops_entries_of_peers_outside_candidate_set ... ok
+test candidates::tests::discovered_upgrade_then_expiry ... ok
+test agent::tests::tests::state_path_lives_under_the_configured_state_dir ... ok
+test candidates::tests::has_probe_healthy_face_requires_table_and_probe_agreement ... ok
+test desktop::tests::desktop_trigger_distinguishes_initial_unchanged_and_changed ... ok
+test desktop::tests::desktop_results_preserve_safe_degradation_order ... ok
+test desktop::tests::notify_call_reuses_shared_tray_copy ... ok
+test candidates::tests::observe_roaming_flags_new_face_only_once ... ok
+test desktop::tests::rgba_pixels_convert_to_network_order_argb32 ... ok
+test desktop::tests::task_arrival_call_names_id_cmd_and_open_action ... ok
+test direct::tests::contract::contract_a_discovered_lan_face_reaches_samelan_promote ... ok
+test direct::tests::contract::contract_b_trusted_underlay_survives_filter_and_wins_promote ... ok
+test direct::tests::contract::contract_c_same_nat_public_face_never_reaches_planner ... ok
+test direct::tests::manager::configured_underlay_reaches_the_manager_and_promotes ... ok
+test direct::tests::manager::advancing_traffic_withholds_the_handshake_stale_demote ... ok
+test direct::tests::manager::direct_peer_status_records_only_managed_non_relay ... ok
+test desktop::tests::status_notifier_properties_expose_both_shared_pixmaps ... ok
+test direct::tests::manager::link_statuses_report_active_direct_links_only ... ok
+test direct::tests::manager::record_endpoint_refreshes_memory_and_clear_keeps_it ... ok
+test direct::tests::manager::managed_vips_cover_relay_peers_direct_candidates_do_not ... ok
+test direct::tests::manager::traffic_evidence_tracks_sample_deltas ... ok
+test direct::tests::manager::ledger_round_trips_the_keep_set_and_restores_as_direct ... ok
+test direct::tests::manager::silent_path_demote_proceeds_with_arbitration_evidence ... ok
+test direct::tests::plan::candidate_table_promote_records_its_source ... ok
+test direct::tests::plan::degraded_demote_records_decision_with_judgement_inputs ... ok
+test direct::tests::plan::degraded_direct_peer_immediately_falls_back_to_relay ... ok
+test direct::tests::plan::degraded_latency_demotes_even_with_fresh_handshake ... ok
+test direct::tests::plan::degraded_memory_face_is_skipped_for_healthy_candidate ... ok
+test direct::tests::plan::degraded_memory_face_without_table_path_defers_naming_it ... ok
+test direct::tests::plan::degraded_only_candidate_defers_promotion ... ok
+test direct::tests::plan::demote_backoff_does_not_touch_demote_sensitivity ... ok
+test direct::tests::plan::demote_backoff_expiry_restores_normal_promotion ... ok
+test direct::tests::plan::demote_backoff_suppresses_promote_but_keeps_memory_face ... ok
+test direct::tests::plan::empty_unhealthy_set_keeps_legacy_promotion_behavior ... ok
+test direct::tests::plan::endpoint_inside_overlay_scope_is_rejected_as_hairpin ... ok
+test direct::tests::plan::first_promote_records_the_dialed_face_as_memory ... ok
+test direct::tests::plan::healthy_alternative_is_preferred_over_degraded_low_ip_face ... ok
+test direct::tests::plan::flip_sequence_promotes_healthy_roaming_face_without_ring ... ok
+test direct::tests::plan::healthy_direct_peer_is_kept_without_repromoting ... ok
+test direct::tests::plan::healthy_direct_peer_is_not_degraded ... ok
+test direct::tests::plan::hold_relay_preserves_remembered_face ... ok
+test direct::tests::plan::hold_relay_records_the_recovery_gate_verdict ... ok
+test direct::tests::plan::memory_face_inside_overlay_scope_is_not_reused ... ok
+test direct::tests::plan::memory_face_on_a_foreign_network_is_not_reused ... ok
+test direct::tests::plan::memory_face_promote_records_its_source ... ok
+test direct::tests::plan::merge_handshake_ages_fills_missing_keys_from_dump ... ok
+test direct::tests::plan::overlay_endpoint_does_not_shadow_a_physical_candidate ... ok
+test direct::tests::plan::peer_leaving_candidates_records_a_demote_decision ... ok
+test direct::tests::plan::peer_without_any_path_stays_relay_and_emits_nothing ... ok
+test direct::tests::plan::pending_verified_promotion_records_the_flip_transition ... ok
+test direct::tests::plan::pending_with_fresh_handshake_promotes_via_plan_updates ... ok
+test direct::tests::plan::pending_verify_failure_clears_memory_and_table_decision_wins ... ok
+test direct::tests::plan::pending_with_stale_handshake_times_out_to_relay ... ok
+test direct::tests::plan::recovery_after_degradation_repromotes_via_state_machine ... ok
+test direct::tests::plan::recovery_hold_keeps_relay_until_gate_is_ready ... ok
+test direct::tests::plan::relay_promotes_a_lan_reachable_peer_with_a_32 ... ok
+test direct::tests::plan::repromote_returns_to_remembered_face_over_lower_ip_table_face ... ok
+test direct::tests::plan::source_filter_requires_trust_for_underlay_and_never_allows_overlay ... ok
+test direct::tests::plan::sel003_fallback_and_recovery_timeline ... ok
+test direct::tests::plan::stale_handshake_demotes_but_stale_peer_removed_from_wanted_demotes_too ... ok
+test direct::tests::plan::steady_state_keeps_emit_no_decision_records ... ok
+test direct::tests::plan::waiting_round_records_probe_without_mode_change ... ok
+test direct_rtt::tests::rtt_fallback_prefers_overlay_then_endpoint_then_unreachable ... ok
+test lan_discovery::tests::accept_beacon_requires_advertised_source_and_prunes_expired ... ok
+test lan_discovery::tests::beacon_candidates_are_lan_faces ... ok
+test lan_discovery::tests::beacon_encode_decode_roundtrip_and_validation ... ok
+test lan_discovery::tests::legacy_unsigned_beacon_json_still_decodes ... ok
+test lan_discovery::tests::decode_rejects_unbounded_address_lists ... ok
+test lan_discovery::tests::set_addresses_sorts_dedups_and_replaces ... ok
+test lan_discovery::tests::broadcast_payload_goes_quiet_when_no_addresses_are_live ... ok
+test lan_discovery::tests::unsigned_beacon_rejected_when_psk_configured ... ok
+test lan_discovery::tests::merge_only_enriches_authorized_peers_and_expires ... ok
+test local_ipc::tests::response_for_direct_peers_is_always_an_array ... ok
+test lan_discovery::tests::hmac_signature_accepts_valid_rejects_tamper_and_replay ... ok
+test net_event::tests::watch_returns_a_receiver_without_panicking ... ok
+test local_ipc::tests::status_reports_unknown_when_the_file_is_missing ... ok
+test probe::tests::candidate_statuses_reports_all_candidates_with_selection ... ok
+test local_ipc::tests::config_never_emits_secret_fields_or_section_keys ... ok
+test probe::tests::degraded_faces_marks_baseline_degraded_faces_only ... ok
+test probe::tests::degraded_map_marks_peers_with_loss_spike_or_timeout ... ok
+test probe::tests::degraded_map_marks_sustained_high_rtt_without_loss ... ok
+test probe::tests::degraded_map_scopes_to_current_path_and_requires_baseline ... ok
+test probe::tests::evaluate_switch_none_without_current_path ... ok
+test probe::tests::evaluate_switch_requires_gate_and_reports_decision ... ok
+test probe::tests::probe_evidence_extracts_windows_and_leaves_gaps_honest ... ok
+test probe::tests::switch_rollback_needs_death_evidence_and_is_one_shot ... ok
+test probe::tests::face_healthy_rejects_49_percent_loss_but_accepts_19_percent ... ok
+test probe::tests::switch_grace_blocks_reswitch_and_degrade_marking ... ok
+test probe::tests::window_summary_reports_samples_and_aggregates_or_none ... ok
+test reconcile::tests::adapter_address_different_from_plan_is_drift ... ok
+test reconcile::tests::a_substituted_or_extra_peer_is_drift_with_an_equal_count ... ok
+test reconcile::tests::corrupt_state_file_reads_as_empty_ledger ... ok
+test reconcile::tests::kernel_mtu_is_not_judged_when_plan_leaves_it_unset ... ok
+test reconcile::tests::missing_ledger_triggers_apply ... ok
+test reconcile::tests::direct_peer_in_the_keep_set_is_not_drift_but_its_absence_is_not_either ... ok
+test reconcile::tests::missing_or_corrupt_ledger_uses_kernel_inventory ... ok
+test reconcile::tests::host_reboot_losing_the_tunnel_triggers_replay ... ok
+test reconcile::tests::new_server_revision_triggers_apply ... ok
+test reconcile::tests::no_nat_in_plan_does_not_require_nat_rules_in_kernel ... ok
+test reconcile::tests::missing_route_peer_or_nat_counts_as_drift ... ok
+test reconcile::tests::missing_or_extra_nat_fingerprint_is_drift ... ok
+test reconcile::tests::nt_peer_implied_routes_are_not_route_drift ... ok
+test reconcile::tests::orphan_nat_rules_on_a_demoted_gateway_are_drift ... ok
+test reconcile::tests::peer_consistent_but_local_key_rotated_is_drift ... ok
+test reconcile::tests::peer_allowed_ips_widened_is_drift_and_order_is_ignored ... ok
+test reconcile::tests::planned_mtu_mismatch_counts_as_drift ... ok
+test reconcile::tests::stale_owners_covers_removed_and_changed_mappings ... ok
+test relay_quality::tests::measured_outcomes_fill_the_window ... ok
+test relay_quality::tests::unprobed_rounds_record_nothing ... ok
+test relay_quality::tests::retain_drops_unmanaged_peers ... ok
+test runner::tests::a_pre_set_shutdown_flag_returns_immediately ... ok
+test relay_quality::tests::window_capacity_bounds_the_history ... ok
+test runner::tests::load_config_without_path_uses_defaults ... ok
+test reconcile::tests::up_to_date_plan_is_not_reapplied ... ok
+test runner::tests::load_config_rejects_a_missing_file ... ok
+test self_update::tests::restart_marker_path_uses_shared_updater_convention ... ok
+test self_update::tests::invalid_version_or_hash_fails_closed ... ok
+test server::tests::fetch_plan_rejects_malformed_json ... ok
+test self_update::tests::semantic_version_update_selects_strictly_newer_manifest ... ok
+test reconcile::tests::state_round_trips_through_the_state_file ... ok
+test server::tests::fetch_plan_requires_private_key_to_be_absent ... ok
+test server::tests::http_agent_is_a_single_reused_instance ... ok
+test self_update::tests::stage_payload_leaves_running_binary_untouched ... ok
+test self_update::tests::download_rejects_modified_payload ... ok
+test server::tests::truncate_keeps_short_bodies_intact ... ok
+test server::tests::plan_fetch_failures_classify_into_status_and_transport ... ok
+test server::tests::non_2xx_responses_keep_status_and_a_bounded_body ... ok
+test slo::tests::snapshot_carries_the_autonomy_ledger ... ok
+test slo::tests::snapshot_attaches_active_path_probe_window ... ok
+test slo::tests::snapshot_arbitrates_path_verdicts ... ok
+test slo::tests::snapshot_counts_link_modes_and_ratio ... ok
+test slo::tests::snapshot_reports_control_plane_config_and_gating ... ok
+test slo::tests::snapshot_scores_the_measured_path ... ok
+test ssh_sync::tests::default_alias_prefers_hostname_and_falls_back_to_peer_name ... ok
+test slo::tests::boot_ledger_increments_and_survives_corruption ... ok
+test slo::tests::snapshot_counts_switches_by_kind_within_24h ... ok
+test ssh_sync::tests::duplicate_aliases_are_deduped_deterministically ... ok
+test ssh_sync::tests::fragment_renders_host_blocks_with_default_port ... ok
+test ssh_sync::tests::existing_include_is_preserved_byte_identical ... ok
+test ssh_sync::tests::empty_config_gets_just_the_include_line ... ok
+test slo::tests::snapshot_write_is_atomic_and_round_trips ... ok
+test ssh_sync::tests::hosts_from_plan_sanitizes_and_keeps_declared_source ... ok
+test ssh_sync::tests::include_detection_matches_only_meshlet_lines ... ok
+test ssh_sync::tests::include_is_added_without_losing_non_eol_terminated_content ... ok
+test ssh_sync::tests::hub_absent_falls_back_to_self_default_host ... ok
+test ssh_sync::tests::include_is_prepended_as_first_line_with_backup_once_and_permissions_preserved ... ok
+test ssh_sync::tests::sanitize_keeps_case_and_replaces_illegal_chars ... ok
+test ssh_sync::tests::missing_config_is_created_with_the_include_line ... ok
+test tasks::tests::decide_reruns_only_unexecuted_tasks ... ok
+test tasks::tests::ledger_corrupt_file_starts_empty_without_panic ... ok
+test ssh_sync::tests::duplicate_target_homes_are_synced_once ... ok
+test tasks::tests::ledger_evicts_by_real_time_order_not_id_lexicographic ... ok
+test ssh_sync::tests::include_management_off_writes_fragment_only_and_reports_manual ... ok
+test tasks::tests::ledger_persists_insertion_order_across_reload ... ok
+test tasks::tests::ledger_round_trips_through_disk ... ok
+test ssh_sync::tests::one_home_failing_does_not_block_the_other ... ok
+test ssh_sync::tests::disabled_switch_touches_nothing_under_home ... ok
+test tasks::tests::ledger_evicts_oldest_over_capacity ... ok
+test ssh_sync::tests::target_homes_write_every_home_with_pinned_owner_and_0600 ... ok
+test ssh_sync::tests::fragment_is_written_atomically_with_0600_and_is_idempotent ... ok
+test ssh_sync::tests::status_json_keeps_old_fields_alongside_homes_array ... ok
+test ssh_sync::tests::node_removal_updates_the_fragment_on_the_next_round ... ok
+test tray::env::tests::windows_console_session_alone_counts_as_a_desktop_session ... ok
+test ssh_sync::tests::status_file_reports_enabled_state_and_hosts ... ok
+test tasks::tests::run_task_spawn_failure_is_visible ... ok
+test tray::env::tests::session_type_alone_counts_as_a_desktop_session ... ok
+test tray::env::tests::windows_session_name_counts_as_a_desktop_session ... ok
+test tray::icon::tests::degraded_chamfer_clips_only_the_right_edge ... ok
+test tray::icon::tests::degraded_chamfer_has_a_45_degree_shoulder ... ok
+test tray::icon::tests::both_sizes_render ... ok
+test tray::icon::tests::design_constants_are_pinned_by_fixed_pixels_at_16px ... ok
+test tray::png::tests::adler32_matches_known_vector ... ok
+test tray::png::tests::crc32_matches_known_vector ... ok
+test tray::icon::tests::state_colors_match_the_approved_png_palette ... ok
+test tray::icon::tests::error_glyph_carves_the_bounded_exclamation_slot ... ok
+test tray::png::tests::png_ihdr_carries_rgba_dimensions ... ok
+test tray::icon::tests::offline_ring_is_hollow_in_the_middle_and_closed_around ... ok
+test tray::sink::tests::every_state_has_a_nonempty_text_equivalent ... ok
+test tray::sink::tests::headless_publish_is_a_noop_without_touching_the_filesystem ... ok
+test tray::sink::tests::tooltip_carries_device_name_and_virtual_ip ... ok
+test tray::sink::tests::writes_icons_and_status_on_a_desktop_session_then_stays_idempotent ... ok
+test tray::sink::tests::status_upgrade_backfills_version_and_env_without_rewriting_every_tick ... ok
+test tray::state::tests::control_channel_down_with_handshake_is_tunnel_only ... ok
+test tray::state::tests::control_channel_down_without_handshake_is_offline ... ok
+test tray::icon::tests::tray_state_silhouettes_are_pairwise_distinct ... ok
+test tray::state::tests::expected_config_changes_stay_online ... ok
+test tray::png::tests::png_roundtrip_decodes_the_same_pixels ... ok
+test tray::state::tests::kernel_drift_maps_to_tunnel_drift ... ok
+test tray::state::tests::mapped_enums_are_the_repos_own ... ok
+test tray::state::tests::tooltips_are_pairwise_distinct ... ok
+test tray::png::tests::zlib_stream_nlen_is_the_ones_complement_of_len ... ok
+test agent::tests::tests::heartbeat_against_a_dead_server_fails_visibly ... ok
+test tasks::tests::run_task_captures_output_and_exit_code ... ok
+test tasks::tests::arrival_callback_fires_once_for_new_tasks_only ... ok
+test tasks::tests::run_task_workdir_applies ... ok
+test tasks::tests::run_task_without_workdir_runs_in_per_task_scratch_and_cleans_up ... ok
+test tasks::tests::task_runtime_runs_in_background_and_kick_returns_immediately ... ok
+test tasks::tests::run_task_timeout_kills_and_reports_failure ... ok
+test direct_rtt::tests::empty_candidates_clear_snapshot ... ok
+test direct_rtt::tests::snapshot_never_blocks_and_reflects_background_probe ... ok
+
+test result: ok. 258 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.04s
+
+     Running unittests src/main.rs (target/debug/build/meshlet-agent/90024afc653146bb/out/meshlet_agent-90024afc653146bb)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/agent_reconcile.rs (target/debug/build/meshlet-agent/925fd56073a3e374/out/agent_reconcile-925fd56073a3e374)
+
+running 5 tests
+test netstab03_trust_gate::netstab03_voided_authorization_withholds_last_good_restore ... ok
+test netstab06_arbitration::netstab06_arbitration_under_real_blackholes ... ok
+test plan_replay::agent_applies_the_plan_and_replays_after_a_reboot ... ok
+test direct_connect::agent_trusted_underlay_establishes_direct_connect ... ok
+test direct_connect::agent_direct_connect_establishes_and_falls_back_to_hub has been running for over 60 seconds
+test direct_connect::agent_direct_connect_establishes_and_falls_back_to_hub ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 70.34s
+
+     Running tests/instance_lock.rs (target/debug/build/meshlet-agent/2cceab4a41af841a/out/instance_lock-2cceab4a41af841a)
+
+running 1 test
+test second_process_is_rejected_while_the_first_holds_the_lock ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.57s
+
+     Running tests/instance_lock_fork_window.rs (target/debug/build/meshlet-agent/dd1a7881c0cfa23a/out/instance_lock_fork_window-dd1a7881c0cfa23a)
+
+running 1 test
+test forked_fd_copy_keeps_the_lock_alive_until_exec ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.00s
+
+     Running tests/instance_lock_semantics.rs (target/debug/build/meshlet-agent/7c95370c16bf1ac4/out/instance_lock_semantics-7c95370c16bf1ac4)
+
+running 3 tests
+test distinct_state_dirs_do_not_conflict ... ok
+test lock_path_lives_inside_the_state_dir ... ok
+test second_open_of_the_same_state_dir_is_rejected ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/ledger_recovery.rs (target/debug/build/meshlet-agent/de618a752006424b/out/ledger_recovery-de618a752006424b)
+
+running 6 tests
+test partial_failure_still_removes_old_entries_and_keeps_foreign ... ok
+test corrupt_ledger_cleans_kernel_owned_objects_and_keeps_foreign ... ok
+test deleted_mapping_replays_after_restart ... ok
+test missing_ledger_cleans_kernel_owned_objects_and_keeps_foreign ... ok
+test a_matching_ledger_does_not_shield_kernel_drift ... ok
+test a_half_applied_route_change_from_a_killed_apply_converges ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.99s
+
+     Running tests/mcp_loopback.rs (target/debug/build/meshlet-agent/3f35c3a8a0b48e1a/out/mcp_loopback-3f35c3a8a0b48e1a)
+
+running 1 test
+test mcp_serves_read_only_facts_over_loopback_and_cleans_up ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/plan_recovery.rs (target/debug/build/meshlet-agent/cb29a1befa81bad2/out/plan_recovery-cb29a1befa81bad2)
+
+running 3 tests
+test route_failure_recovers_last_good_plan_and_keeps_foreign_objects ... ok
+test tunnel_failure_recovers_last_good_plan_and_keeps_receipt_failed ... ok
+test nat_failure_recovers_last_good_plan_and_retries_converge ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.22s
+
+     Running unittests src/lib.rs (target/debug/build/meshlet-api-types/95ade92062047cf3/out/meshlet_api_types-95ade92062047cf3)
+
+running 5 tests
+test tests::error_codes_snake_case_serialization ... ok
+test tests::error_response_with_details_roundtrip ... ok
+test tests::error_response_matches_openapi_shape ... ok
+test tests::page_envelope_roundtrip ... ok
+test tests::too_many_requests_code_serializes_snake_case ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/meshlet-cli/dcd6718431da8a83/out/meshlet_cli-dcd6718431da8a83)
+
+running 23 tests
+test cli::join::tests::appends_to_empty_config ... ok
+test cli::join::tests::leaves_commented_example_untouched_but_inserts_real_key ... ok
+test cli::join::tests::inserts_root_key_before_first_section ... ok
+test cli::local_state::tests::state_dir_uses_localappdata_meshlet ... ok
+test cli::join::tests::escapes_special_characters_in_token ... ok
+test cli::join::tests::replaces_existing_key_in_place_and_is_idempotent ... ok
+test cli::peer_dial::tests::resolve_dial_target_matches_name_ip_and_key_prefix ... ok
+test cli::peer_dial::tests::format_dial_targets_lists_every_candidate ... ok
+test cli::render::tests::peer_mode_distinguishes_direct_from_hub ... ok
+test cli::render::tests::usage_works ... ok
+test cli::task_client::tests::parse_flags_extracts_values_and_positionals ... ok
+test cli::update::tests::bad_flag_channel_is_rejected ... ok
+test cli::task_client::tests::task_list_renders_columns_with_confirmation_marks ... ok
+test cli::update::tests::missing_index_url_names_both_remediations ... ok
+test cli::update::tests::status_face_after_available_check_shows_pending ... ok
+test cli::update::tests::status_face_failed_check_keeps_pending_visible ... ok
+test cli::update::tests::pending_update_status_survives_json_round_trip_with_stage ... ok
+test cli::update::tests::status_face_never_checked_shows_unknown_update ... ok
+test cli::update::tests::utc_formatter_matches_known_timestamps ... ok
+test cli::windows_diagnostics::tests::tunnel_service_names_match_install_conventions ... ok
+test cli::update::tests::config_faces_are_used_when_flags_absent ... ok
+test cli::update::tests::flags_override_config_faces ... ok
+test cli::task_client::tests::task_cli_interacts_with_live_server ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/meshlet-commands/c4f63480e410f44c/out/meshlet_commands-c4f63480e410f44c)
+
+running 2 tests
+test tests::groups_are_stable_keys ... ok
+test tests::usage_includes_every_catalog_command ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/meshlet-config/f89a99a6523fed58/out/meshlet_config-f89a99a6523fed58)
+
+running 42 tests
+test agent::tests::agent_config_validates_url_scheme ... ok
+test agent::tests::agent_dataplane_tunnel_backend_defaults_service_and_parses ... ok
+test agent::tests::agent_dataplane_rejects_empty_interface_and_zero_poll ... ok
+test agent::tests::agent_direct_connect_rejects_invalid_underlay_cidr ... ok
+test agent::tests::agent_direct_connect_parses_trusted_underlays_and_lan_discovery ... ok
+test agent::tests::agent_direct_connect_defaults_on_and_parses_section ... ok
+test agent::tests::agent_backoff_defaults_and_parses_explicit_section ... ok
+test agent::tests::agent_backoff_rejects_zero_base_and_cap_below_base ... ok
+test agent::tests::agent_dataplane_tunnel_backend_mac_boringtun_round_trips ... ok
+test agent::tests::agent_dataplane_defaults_off_and_parses_explicit_section ... ok
+test agent::tests::agent_direct_connect_rejects_zero_port_and_unknown_key ... ok
+test agent::tests::agent_probe_defaults_on_5s_and_parses_section ... ok
+test agent::tests::agent_tray_integrations_default_off_and_parse_independently ... ok
+test server::tests::backup_defaults_completely_off ... ok
+test agent::tests::mcp_defaults_off_and_requires_explicit_opt_in ... ok
+test agent::tests::ssh_config_sync_defaults_off_and_requires_explicit_opt_in ... ok
+test agent::tests::ssh_config_sync_target_homes_parses_and_defaults_to_empty ... ok
+test agent::tests::upgrade_channel_parses_and_rejects_unknown_values ... ok
+test agent::tests::upgrade_index_url_parses_and_blank_becomes_none ... ok
+test server::tests::console_dir_defaults_none_and_parses ... ok
+test server::tests::cookie_secure_defaults_false_and_parses ... ok
+test server::tests::backup_section_parses_with_explicit_auto_flag ... ok
+test server::tests::presence_windows_default_and_parse ... ok
+test server::tests::dataplane_rejects_empty_interface_and_zero_port ... ok
+test agent::tests::dataplane_hub_endpoints_splits_comma_and_dedups ... ok
+test server::tests::server_config_rejects_bad_toml ... ok
+test server::tests::server_config_rejects_bad_cidr ... ok
+test server::tests::dataplane_defaults_off_and_parses_explicit_section ... ok
+test server::tests::trusted_proxies_default_loopback_and_parse ... ok
+test server::tests::trusted_proxies_rejects_invalid_entry ... ok
+test server::tests::release_index_defaults_empty_and_parses_rows ... ok
+test server::tests::server_ssh_config_section_parses_overrides_and_rejects_zero_port ... ok
+test server::tests::server_defaults_use_documented_overlay ... ok
+test trusted_proxy::tests::cidr_host_bits_are_masked ... ok
+test trusted_proxy::tests::default_is_loopback_only ... ok
+test server::tests::release_index_rejects_bad_channel_version_url_and_sha ... ok
+test agent::tests::agent_probe_rejects_zero_interval_and_window ... ok
+test trusted_proxy::tests::parses_address_and_cidr ... ok
+test trusted_proxy::tests::rejects_invalid_entries ... ok
+test trusted_proxy::tests::display_roundtrip ... ok
+test server::tests::server_config_parses_overrides ... ok
+test server::tests::tunnel_mtu_defaults_none_and_parses_with_bounds ... ok
+
+test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/meshlet-domain/4625e32983cc8710/out/meshlet_domain-4625e32983cc8710)
+
+running 271 tests
+test auth::invites::tests::create_stores_hash_not_raw_token ... ok
+test auth::invites::tests::redeem_happy_path_increments_uses ... ok
+test auth::invites::tests::redeem_rejected_when_expired ... ok
+test auth::invites::tests::revoke_is_idempotent_by_error ... ok
+test auth::invites::tests::token_hash_matches_sha256_test_vector ... ok
+test auth::invites::tests::generated_token_is_64_hex_chars_and_unique ... ok
+test auth::invites::tests::single_use_invite_exhausts_after_one_redeem ... ok
+test auth::invites::tests::redeem_rejected_when_revoked ... ok
+test auth::invites::tests::redeem_invalid_token_rejected_without_leaking_state ... ok
+test auth::tests::malformed_hash_fails_closed ... ok
+test auth::invites::tests::concurrent_redeem_has_single_winner ... ok
+test auth::qr::tests::rqrr_roundtrip_short_ascii ... ok
+test auth::tests::rate_limiter_blocks_after_max_within_window ... ok
+test auth::tests::rate_limiter_reset_clears_failures ... ok
+test auth::tests::user_new_rejects_bad_email_and_short_password ... ok
+test auth::tests::revoked_session_is_invalid_regardless_of_expiry ... ok
+test auth::tests::session_stores_only_digest_and_expires ... ok
+test auth::qr::tests::encode_rejects_oversized_input ... ok
+test config_state::apply::tests::apply_failure_is_visible_in_failed_state_with_verbatim_summary ... ok
+test config_state::apply::tests::apply_of_unknown_revision_is_not_found ... ok
+test config_state::apply::tests::apply_success_transitions_to_applied_and_sets_applied_at ... ok
+test config_state::apply::tests::failed_revision_can_be_rolled_back_and_current_falls_back ... ok
+test config_state::apply::tests::failed_rollback_stays_rollback_pending_with_combined_summary_and_can_retry ... ok
+test config_state::apply::tests::fully_rolled_back_network_has_no_current_revision ... ok
+test config_state::apply::tests::interrupted_applying_can_be_rolled_back_after_restart ... ok
+test config_state::apply::tests::reapplying_applied_revision_is_idempotent_and_skips_backend ... ok
+test auth::qr::tests::matrix_has_quiet_finder_and_dark_module ... ok
+test config_state::apply::tests::reapplying_failed_revision_is_rejected_new_revision_is_the_retry_path ... ok
+test config_state::apply::tests::rollback_backend_receives_only_the_failed_revision ... ok
+test config_state::apply::tests::rollback_is_restricted_to_failed_revisions ... ok
+test config_state::apply::tests::rollback_of_superseded_failed_revision_is_rejected ... ok
+test config_state::apply::tests::rolling_back_a_rolled_back_revision_is_idempotent ... ok
+test config_state::apply::tests::uncertain_backend_outcome_lands_in_failed_not_applied ... ok
+test config_state::apply::tests::uncertain_durable_outcomes_stay_explicitly_unconfirmed ... ok
+test config_state::backend::tests::backend_recovery_default_fails_closed_until_configured ... ok
+test config_state::apply::tests::unknown_or_superseded_revisions_are_refused_before_touching_backends ... ok
+test config_state::hash::tests::desired_config_hash_is_deterministic_and_device_order_insensitive ... ok
+test config_state::hash::tests::desired_config_hash_includes_only_applied_segment_grants ... ok
+test config_state::hash::tests::desired_config_hash_includes_aliases_order_insensitively ... ok
+test config_state::hash::tests::desired_config_hash_includes_routes_order_insensitively ... ok
+test config_state::hash::tests::desired_config_hash_tracks_active_config_only ... ok
+test config_state::ledger::tests::restore_replays_revisions_and_continues_numbering ... ok
+test config_state::ledger::tests::recorded_revision_is_pending_without_applied_at_or_error ... ok
+test conflict::tests::alias_alias_overlap_pairwise ... ok
+test conflict::tests::existing_route_conflict_classified_by_source ... ok
+test conflict::tests::overlay_alias_overlap_detected_and_clean ... ok
+test conflict::tests::aggregate_check_network_reports_all_categories ... ok
+test conflict::tests::segment_conflicts_detect_pairwise_alias_and_clean_containment ... ok
+test auth::qr::tests::rqrr_roundtrip_long_ascii ... ok
+test entities::tests::alias_requires_equal_prefix_length ... ok
+test config_state::ledger::tests::interrupted_applying_lands_failed_with_summary ... ok
+test conflict::tests::lan_route_conflict_on_overlapping_destinations ... ok
+test config_state::ledger::tests::revisions_are_monotonic_per_network_and_independent_across_networks ... ok
+test conflict::tests::alias_target_must_match_bound_route ... ok
+test conflict::tests::dual_alias_routes_with_the_same_lan_do_not_conflict ... ok
+test entities::tests::device_key_effective_until_revoked ... ok
+test entities::tests::matches_labels_rejects_missing_or_mismatched_pair ... ok
+test entities::tests::alias_rejects_identity_mapping ... ok
+test entities::tests::alias_translates_one_to_one ... ok
+test entities::tests::apply_status_legal_transitions ... ok
+test entities::tests::network_cidr_is_immutable_by_construction ... ok
+test entities::tests::matches_labels_empty_requirement_is_unconstrained ... ok
+test entities::tests::registry_find_by_id_returns_device_for_update ... ok
+test conflict::tests::segment_containment_conflict_covers_parent_and_child_rules ... ok
+test entities::tests::registry_rejects_duplicate_ip_and_name ... ok
+test entities::tests::revoke_device_once_and_reject_twice ... ok
+test entities::tests::select_by_labels_no_hit_returns_none ... ok
+test config_state::ledger::tests::concurrent_record_assigns_unique_contiguous_revisions ... ok
+test entities::tests::select_by_labels_picks_first_active_by_id_and_skips_others ... ok
+test networking::cidr::tests::contains_boundary ... ok
+test entities::tests::revision_full_lifecycle_and_reject_skip ... ok
+test networking::cidr::tests::contains_cidr_requires_the_whole_prefix ... ok
+test networking::cidr::tests::default_overlay_first_usable_is_hub_candidate ... ok
+test networking::cidr::tests::iter_usable_excludes_net_and_broadcast ... ok
+test networking::cidr::tests::network_broadcast_and_masks ... ok
+test networking::cidr::tests::overlap_detection ... ok
+test networking::cidr::tests::parse_and_display_roundtrip ... ok
+test networking::cidr::tests::rejects_bad_notation ... ok
+test networking::cidr::tests::rejects_host_bits_set ... ok
+test networking::cidr::tests::rejects_prefix_out_of_range ... ok
+test networking::cidr::tests::usable_counts ... ok
+test networking::egress::tests::anti_flap_gate_defers_failback_right_after_a_switch ... ok
+test networking::egress::tests::bootstrap_activates_primary_when_healthy ... ok
+test networking::egress::tests::failback_waits_for_primary_stability_window ... ok
+test networking::egress::tests::health_thresholds_degrade_and_recover_with_hysteresis ... ok
+test networking::egress::tests::lower_priority_backup_never_displaces_active ... ok
+test networking::egress::tests::no_aggregation_surface_exists ... ok
+test networking::egress::tests::no_usable_outlet_holds_instead_of_switching_to_nothing ... ok
+test networking::egress::tests::primary_flap_resets_failback_window ... ok
+test networking::egress::tests::primary_hard_down_fails_over_to_backup_immediately ... ok
+test networking::egress::tests::silent_plan_row_counts_as_fresh_and_out_of_plan_ids_never_selected ... ok
+test networking::egress::tests::stale_probe_evidence_ages_healthy_to_suspect_only ... ok
+test networking::egress::tests::suspect_primary_does_not_fail_over ... ok
+test networking::ipam::tests::allocation_by_identity_is_independent_of_request_order ... ok
+test networking::ipam::tests::exhaustion_reports_pool ... ok
+test networking::ipam::tests::first_client_gets_second_usable_address ... ok
+test networking::ipam::tests::hub_must_be_usable_member_of_pool ... ok
+test networking::ipam::tests::hub_never_allocated ... ok
+test entities::tests::matches_labels_requires_every_required_pair ... ok
+test networking::ipam::tests::allocation_never_duplicates ... ok
+test networking::ipam::tests::pool_snapshot_reserve_and_count_are_consistent ... ok
+test networking::peer_routes::tests::all_published_routes_groups_by_gateway ... ok
+test networking::peer_routes::tests::client_routes_overlay_plus_others_lan_but_not_own ... ok
+test networking::peer_routes::tests::alias_of_unpublished_route_is_excluded_even_if_alias_applied ... ok
+test networking::ipam::tests::release_allows_specific_reuse ... ok
+test networking::ipam::tests::specific_allocation_bounds ... ok
+test networking::peer_routes::tests::client_with_no_remote_routes_gets_overlay_only ... ok
+test networking::peer_routes::tests::duplicate_entries_are_deduped_and_sorted ... ok
+test networking::peer_routes::tests::hub_device_peers_rejects_device_outside_overlay ... ok
+test networking::peer_routes::tests::hub_peer_excludes_pending_and_failed_routes ... ok
+test networking::peer_routes::tests::hub_peer_rejects_device_outside_overlay ... ok
+test networking::relay_set::tests::active_outside_the_set_reanchors_like_bootstrap ... ok
+test networking::peer_routes::tests::hub_peer_routes_only_own_lan_and_alias ... ok
+test auth::qr::tests::rqrr_roundtrip_realistic_otpauth_uri ... ok
+test networking::relay_set::tests::cooldown_holds_the_switch_until_the_window_passes ... ok
+test networking::relay_set::tests::bootstrap_anchors_first_verified_by_priority ... ok
+test networking::relay_set::tests::duplicate_public_key_rejected_as_one_identity ... ok
+test networking::relay_set::tests::failed_primary_with_unverified_backups_is_never_blind_switched ... ok
+test networking::relay_set::tests::failed_primary_switches_to_highest_priority_verified_backup ... ok
+test networking::relay_set::tests::fresh_active_relay_is_kept ... ok
+test networking::relay_set::tests::duplicate_overlay_address_rejected ... ok
+test networking::relay_set::tests::empty_set_and_endpointless_relay_rejected ... ok
+test networking::relay_set::tests::malformed_public_key_rejected ... ok
+test networking::relay_set::tests::never_handshook_active_moves_only_to_verified_backup ... ok
+test networking::relay_set::tests::recovered_primary_triggers_no_gratuitous_failback ... ok
+test networking::relay_set::tests::unreadable_active_handshake_is_missing_evidence_not_failure ... ok
+test networking::peer_routes::tests::hub_device_peers_gives_each_device_independent_peer ... ok
+test presence::health::tests::control_plane_and_underlay_are_context_in_unknown_reason ... ok
+test networking::relay_set::tests::set_persist_roundtrip_keeps_order_and_fields ... ok
+test presence::health::tests::control_plane_offline_does_not_flip_data_plane ... ok
+test presence::health::tests::frozen_traffic_with_fresh_handshake_is_up ... ok
+test presence::health::tests::fresh_handshake_survives_total_probe_loss ... ok
+test presence::health::tests::fresh_handshake_with_no_other_evidence_is_up ... ok
+test networking::relay_set::tests::serialized_set_carries_no_secret_key_field ... ok
+test presence::health::tests::no_evidence_at_all_is_unknown ... ok
+test presence::health::tests::partial_probe_loss_stays_unknown ... ok
+test presence::health::tests::real_traffic_overrides_everything ... ok
+test presence::p2p::allowed_ips::tests::direct_peer_allowed_ips_is_only_the_peer_32 ... ok
+test presence::p2p::allowed_ips::tests::direct_peer_rejects_outside_scope ... ok
+test presence::health::tests::stale_handshake_without_probe_is_unknown ... ok
+test presence::health::tests::underlay_only_failure_classifies_down ... ok
+test presence::p2p::allowed_ips::tests::direct_peer_rejects_self ... ok
+test presence::health::tests::unreadable_handshake_with_total_loss_is_down ... ok
+test presence::health::tests::zero_sample_window_is_not_probe_evidence_of_failure ... ok
+test presence::p2p::endpoint::tests::multiple_lan_candidates_pick_lowest_ip_deterministically ... ok
+test presence::p2p::endpoint::tests::no_candidates_means_relay ... ok
+test presence::p2p::endpoint::tests::empty_lan_subnets_never_pick_peer_lan ... ok
+test presence::p2p::endpoint::tests::no_trust_config_preserves_legacy_public_hole_punch ... ok
+test presence::p2p::endpoint::tests::peer_lan_without_reach_and_without_public_stays_relay ... ok
+test presence::p2p::endpoint::tests::public_candidate_punches_when_lan_is_outside_my_subnets ... ok
+test presence::p2p::endpoint::tests::rfc1918_classification ... ok
+test presence::p2p::endpoint::tests::same_lan_still_precedes_trusted_underlay ... ok
+test presence::p2p::endpoint::tests::underlay_outside_trusted_cidrs_is_not_used ... ok
+test presence::p2p::endpoint::tests::same_lan_wins_over_public ... ok
+test presence::p2p::link::tests::classify_probe_by_state_and_window ... ok
+test presence::health::tests::never_handshook_with_total_loss_is_unknown_not_down ... ok
+test presence::p2p::endpoint::tests::trusted_underlay_wins_when_no_same_lan ... ok
+test presence::p2p::link::tests::demoted_peer_repromotes_on_recovery ... ok
+test presence::p2p::link::tests::direct_keeps_on_unreadable_probe_no_flapping ... ok
+test presence::p2p::link::tests::full_lifecycle_direct_to_relay_and_back ... ok
+test presence::p2p::link::tests::classify_promote_probe_uses_handshake_evidence_not_icmp ... ok
+test presence::p2p::link::tests::direct_demotes_on_stale_handshake ... ok
+test presence::p2p::endpoint::tests::underlay_kind_alone_does_not_grant_trust ... ok
+test presence::p2p::link::tests::pending_times_out_after_three_cycles_and_demotes ... ok
+test presence::p2p::link::tests::pending_with_fresh_handshake_promotes_even_when_probe_never_succeeds ... ok
+test presence::p2p::link::tests::pending_with_stale_handshake_falls_back_to_relay ... ok
+test presence::p2p::link::tests::relay_without_path_stays_and_never_errors ... ok
+test presence::p2p::link::tests::direct_link_status_round_trips_as_json ... ok
+test presence::p2p::report::tests::candidates_dedup_and_sort_deterministically ... ok
+test presence::p2p::report::tests::candidates_merge_lan_report_and_public_observation ... ok
+test presence::p2p::link::tests::link_state_as_str_is_the_report_contract ... ok
+test presence::p2p::report::tests::observed_endpoint_pairs_observed_ip_with_wg_listen_port ... ok
+test presence::p2p::report::tests::observed_endpoint_requires_both_observation_and_report ... ok
+test presence::p2p::link::tests::pending_converges_on_first_handshake ... ok
+test presence::p2p::report::tests::peer_endpoints_drops_candidates_inside_the_overlay ... ok
+test presence::p2p::link::tests::relay_promotes_when_a_path_exists ... ok
+test presence::p2p::report::tests::candidates_drop_loopback_unspecified_and_non_private_lan_addrs ... ok
+test presence::p2p::report::tests::peer_endpoints_lists_active_peers_with_reports_sorted_by_id ... ok
+test presence::p2p::report::tests::peer_endpoints_drops_same_nat_public_candidate ... ok
+test presence::p2p::report::tests::same_lan_observation_yields_no_public_candidate ... ok
+test presence::p2p::report::tests::peer_endpoints_round_trips_as_json ... ok
+test presence::tests::both_stale_is_offline_with_latest_evidence_source ... ok
+test presence::tests::both_fresh_report_wins ... ok
+test presence::tests::fresh_agent_report_is_online ... ok
+test presence::p2p::report::tests::peer_endpoints_excludes_self_out_of_scope_and_reportless ... ok
+test presence::tests::custom_thresholds_change_verdict ... ok
+test presence::tests::enrollment_only_is_offline_with_enrollment_source ... ok
+test presence::p2p::report::tests::peer_endpoints_skips_devices_without_usable_candidates ... ok
+test auth::qr::tests::rqrr_roundtrip_16bit_count_version ... ok
+test presence::p2p::report::tests::private_observation_has_no_public_endpoint_but_keeps_observed ... ok
+test presence::tests::stale_report_with_fresh_handshake_is_tunnel_only ... ok
+test quality::tests::alternating_quality_does_not_flip_flop ... ok
+test quality::tests::both_paths_dead_holds ... ok
+test presence::tests::unparseable_timestamps_are_ignored_conservatively ... ok
+test presence::tests::stale_report_only_keeps_agent_source_when_offline ... ok
+test presence::tests::future_timestamp_counts_as_fresh ... ok
+test quality::tests::better_direct_takes_the_session_back_from_relay ... ok
+test presence::tests::handshake_fresh_alone_is_not_online ... ok
+test presence::tests::window_boundary_is_fresh_one_second_past_is_stale ... ok
+test presence::tests::no_evidence_is_offline_with_none_source ... ok
+test quality::tests::cooldown_bounds_voluntary_switch_rate ... ok
+test quality::tests::current_without_window_holds ... ok
+test quality::tests::dead_current_falls_back_to_live_relay ... ok
+test quality::tests::decision_and_action_strings ... ok
+test quality::tests::degraded_relay_is_never_a_switch_target ... ok
+test quality::tests::effective_score_combines_loss_and_jitter ... ok
+test quality::tests::empty_or_unreadable_windows_have_no_score ... ok
+test quality::tests::fallback_outside_grace_is_not_rollback ... ok
+test quality::tests::handshake_only_path_is_fallback_not_voluntary_target ... ok
+test quality::tests::jitter_weighs_equally_with_rtt_at_equal_median ... ok
+test quality::tests::materially_better_relay_wins_after_confirmation ... ok
+test quality::tests::near_parity_keeps_the_cheaper_direct_path ... ok
+test quality::tests::never_handshook_direct_cannot_be_promoted ... ok
+test quality::tests::path_kind_strings_and_default_start ... ok
+test quality::tests::rollback_within_grace_is_once_per_episode ... ok
+test refresh::tests::absent_entries_expire_by_ttl_not_by_absence ... ok
+test refresh::tests::clock_regression_never_expires_entries ... ok
+test refresh::tests::dhcp_new_address_is_served_immediately ... ok
+test refresh::tests::duplicate_candidates_in_one_observation_dedup ... ok
+test refresh::tests::expire_removes_only_stale_entries ... ok
+test refresh::tests::failure_then_successful_scan_resumes_refresh ... ok
+test refresh::tests::live_output_is_deterministically_sorted ... ok
+test refresh::tests::loopback_and_unspecified_observations_are_ignored ... ok
+test refresh::tests::default_ledger_is_empty_and_serves_nothing ... ok
+test refresh::tests::discovery_failure_keeps_the_last_known_set ... ok
+test refresh::tests::port_change_swaps_candidates_within_one_ttl ... ok
+test refresh::tests::repeated_failures_do_not_freshen_staleness ... ok
+test refresh::tests::restamp_extends_freshness ... ok
+test refresh::tests::stale_entries_are_never_served_by_live ... ok
+test refresh::tests::steady_state_observation_refreshes_everything_and_adds_nothing ... ok
+test segments::tests::default_segment_id_is_stable_and_network_scoped ... ok
+test segments::tests::default_segment_may_equal_overlay_but_user_segment_may_not ... ok
+test segments::tests::device_assignment_rejects_cross_network_segment_and_overlay_escape ... ok
+test segments::tests::device_must_belong_to_assigned_segment ... ok
+test segments::tests::grant_is_directional_by_construction ... ok
+test segments::tests::missing_device_segment_reports_zero_host_fallback ... ok
+test segments::tests::segment_containment_and_default_rules_use_exact_boundaries ... ok
+test segments::tests::segment_statuses_and_grant_statuses_have_exact_persistence_encoding ... ok
+test task::tests::apply_leaves_state_untouched_on_illegal_event ... ok
+test task::tests::audit_operation_names_are_stable ... ok
+test task::tests::failure_lifecycle_ends_in_failed ... ok
+test task::tests::new_task_starts_assigned_with_no_result ... ok
+test task::tests::out_of_order_events_are_rejected ... ok
+test task::tests::success_lifecycle_walks_the_full_chain ... ok
+test task::tests::terminal_states_reject_every_event ... ok
+test task::tests::record_result_fills_result_ref ... ok
+test task::tests::task_serializes_for_dispatch_round_trip ... ok
+test tests::default_overlay_is_the_documented_default_not_a_constant ... ok
+test totp::tests::generate_secret_is_32_char_base32_and_unique ... ok
+test tokens::tests::token_hash_matches_sha256_test_vector ... ok
+test tokens::tests::generated_tokens_are_unique_and_wellformed ... ok
+test totp::tests::label_encoding_keeps_at_and_encodes_reserved ... ok
+test totp::tests::code_at_matches_verify ... ok
+test totp::tests::hotp_matches_rfc4226_vectors ... ok
+test trust_boundary::tests::expired_credential_voids_authorization_without_server ... ok
+test trust_boundary::tests::converge_revision_same_forward_rollback ... ok
+test totp::tests::hotp_pads_leading_zero_and_agrees_with_rfc6238_8digit ... ok
+test totp::tests::otpauth_uri_has_standard_format_and_no_plaintext ... ok
+test trust_boundary::tests::healthy_status_keeps_authorization ... ok
+test totp::tests::verify_code_rejects_beyond_window_and_bad_input ... ok
+test trust_boundary::tests::ledger_records_offline_windows_and_recovery ... ok
+test trust_boundary::tests::not_yet_expired_credential_stays_valid ... ok
+test totp::tests::verify_code_accepts_rfc4226_counter_and_window ... ok
+test trust_boundary::tests::revocation_closes_window_and_is_counted ... ok
+test trust_boundary::tests::transient_http_statuses_are_not_revocation ... ok
+test trust_boundary::tests::transport_failure_keeps_local_state ... ok
+test trust_boundary::tests::unknown_expiry_is_not_treated_as_expired ... ok
+test trust_boundary::tests::explicit_denial_voids_authorization ... ok
+test auth::tests::hash_is_salted_each_call_differs ... ok
+test auth::tests::user_new_validates_and_hashes ... ok
+test auth::tests::password_hash_roundtrip_and_wrong_password_fails ... ok
+
+test result: ok. 271 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.56s
+
+     Running tests/protocol_compat.rs (target/debug/build/meshlet-domain/f392bbd53919c9be/out/protocol_compat-f392bbd53919c9be)
+
+running 6 tests
+test endpoint_kind_wire_spelling_is_stable ... ok
+test new_agent_reads_v1_server_peer_endpoints ... ok
+test new_server_reads_v1_agent_report ... ok
+test unknown_kind_is_rejected_by_legacy_agent_documenting_downgrade ... ok
+test v2_report_round_trip_preserves_underlay_addrs ... ok
+test v2_peer_endpoints_round_trip_preserves_underlay_kind ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/meshlet-executor/2ec5b35e8f7f4655/out/meshlet_executor-2ec5b35e8f7f4655)
+
+running 4 tests
+test tests::injected_verify_failure_is_reported ... ok
+test tests::injected_prepare_failure_is_reported ... ok
+test tests::happy_path_passes_prepare_verify_and_recover ... ok
+test tests::foreign_state_is_rejected ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/meshlet-local-ipc/bdcaecd81ec3256a/out/meshlet_local_ipc-bdcaecd81ec3256a)
+
+running 8 tests
+test tests::fallback_socket_name_is_pid_scoped ... ok
+test tests::frames_round_trip ... ok
+test tests::request_method_names_are_stable ... ok
+test tests::oversized_frames_are_rejected ... ok
+test tests::response_success_and_failure_are_well_formed ... ok
+test tests::drop_does_not_delete_a_newer_handoff ... ok
+test tests::handoff_write_failure_cleans_up_the_socket ... ok
+test tests::a_second_server_cannot_hijack_a_live_socket ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+
+     Running unittests src/lib.rs (target/debug/build/meshlet-netdriver/01f60cc37b0bb784/out/meshlet_netdriver-01f60cc37b0bb784)
+
+running 122 tests
+test doctor::tests::amplification_flags_internal_circulation ... ok
+test doctor::tests::amplification_flags_ratio_over_threshold ... ok
+test doctor::tests::amplification_never_reports_pass_on_zero_physical_alone ... ok
+test doctor::tests::amplification_passes_when_traffic_leaves_the_wire ... ok
+test doctor::tests::amplification_is_not_assessed_without_traffic ... ok
+test doctor::tests::default_inputs_never_report_failure ... ok
+test doctor::tests::endpoint_hairpinning_own_overlay_is_warned ... ok
+test doctor::tests::endpoint_not_assessed_without_readings ... ok
+test doctor::tests::endpoint_on_foreign_overlay_is_warned ... ok
+test doctor::tests::endpoint_on_physical_or_public_passes ... ok
+test doctor::tests::endpoint_scope_suffix_and_bracket_forms_are_stripped ... ok
+test doctor::tests::failed_sampling_is_not_assessed_not_passed ... ok
+test doctor::tests::foreign_paths_fail_when_any_path_is_on_the_overlay ... ok
+test doctor::tests::foreign_paths_not_assessed_without_zerotier ... ok
+test doctor::tests::foreign_paths_pass_when_all_are_off_overlay ... ok
+test doctor::tests::healthy_inputs_produce_no_failure ... ok
+test doctor::tests::isolation_missing_while_foreign_present_is_fail ... ok
+test doctor::tests::incident_inputs_produce_failures ... ok
+test doctor::tests::isolation_present_passes_and_absent_foreign_too ... ok
+test doctor::tests::mtu_gap_over_threshold_is_warned ... ok
+test doctor::tests::mtu_matched_passes_and_missing_is_not_assessed ... ok
+test doctor::tests::report_counts_and_failure_flag ... ok
+test doctor::tests::zerotier_paths_malformed_json_is_none_not_empty ... ok
+test doctor::tests::zerotier_paths_keep_only_active_unexpired ... ok
+test keys::tests::rejects_bad_private_key_material ... ok
+test linux::tests::tests::direct_udp_firewall_plan_is_idempotent_and_manager_gated ... ok
+test linux::tests::tests::connected_route_line_is_not_a_conflict_on_its_own_interface ... ok
+test linux::tests::tests::foreign_route_line_fails_closed_without_a_dev_field ... ok
+test linux::tests::tests::foreign_route_line_flags_routes_on_other_paths ... ok
+test keys::tests::keypair_roundtrip_via_public_from_private ... ok
+test linux::tests::tests::h2_preflight_names_gateway_dns_and_lan_conflicts ... ok
+test linux::tests::tests::h2_parsers_read_default_gateway_and_dns_servers ... ok
+test linux::tests::tests::h3_planned_default_conflicts_with_host_default ... ok
+test linux::tests::tests::h3_parse_route_line_destination_handles_host_and_cidr_forms ... ok
+test keys::tests::keypairs_are_unique ... ok
+test linux::tests::tests::host_firewall_plan_is_idempotent_and_manager_gated ... ok
+test linux::tests::tests::foreign_tunnel_name_is_rejected ... ok
+test linux::tests::tests::h3_route_conflict_checks_containment_not_only_exact_prefix ... ok
+test linux::tests::tests::ip_octet_subnets_mask_interface_host_bits_into_the_lan_subnet ... ok
+test linux::tests::tests::meshlet_rule_deletion_matches_ownership_comment ... ok
+test linux::tests::tests::mtu_readback_enforces_the_default_like_an_explicit_value ... ok
+test linux::tests::tests::nat_apply_probes_with_the_same_rule_shape ... ok
+test linux::tests::tests::nat_signature_rejects_shapes_the_renderer_never_emits ... ok
+test linux::tests::tests::handshake_ages_parses_peer_lines_and_skips_never_handshaked ... ok
+test linux::tests::tests::overlay_isolation_plan_absent_without_identity ... ok
+test linux::tests::tests::nat_signature_round_trips_through_kernel_rendering ... ok
+test linux::tests::tests::overlay_isolation_plan_covers_both_directions ... ok
+test linux::tests::tests::overlay_isolation_plan_keeps_port_rules_when_uid_is_unknown ... ok
+test linux::tests::tests::overlay_isolation_plan_requires_a_managed_interface ... ok
+test linux::tests::tests::overlay_isolation_plan_skips_sport_rule_without_wellknown_port ... ok
+test linux::tests::tests::overlay_isolation_rules_carry_ownership_comment ... ok
+test linux::tests::tests::parse_default_route_interface_reads_the_dev_token ... ok
+test linux::tests::tests::parse_link_mtu_reads_the_first_mtu_field ... ok
+test linux::tests::tests::parse_ping_rtt_ms_reads_normal_and_sub_millisecond_values ... ok
+test linux::tests::tests::parse_wg_dump_diag_line_reads_peer_readings ... ok
+test linux::tests::tests::peer_dump_line_yields_identity_not_a_count ... ok
+test linux::tests::tests::parses_ip_octet_addr_output_and_filters_non_lan ... ok
+test linux::tests::tests::snat_target_cidr_picks_only_the_controlled_snat_rule ... ok
+test linux::tests::tests::split_iptables_line_keeps_quoted_comment_as_one_token ... ok
+test linux::tests::tests::route_source_uses_kernel_selection_and_rejects_unsafe_egress ... ok
+test linux::tests::tests::ss_udp_listen_ports_parse_dedupes_and_sorts ... ok
+test linux::tests::tests::ufw_status_port_line_detects_direct_udp_allow ... ok
+test linux::tests::tests::wg_dump_diag_defaults_missing_numeric_columns_to_zero ... ok
+test macos::backend::tests::address_command_uses_self_as_point_to_point_dest ... ok
+test macos::backend::tests::bt_apply_composes_plan_and_ignores_kernel_name_for_explicit_iface ... ok
+test macos::backend::tests::bt_apply_uses_kernel_assigned_name_for_bare_utun ... ok
+test macos::backend::tests::command_plan_never_carries_private_key_bytes ... ok
+test macos::backend::tests::dump_dns_renders_scutil_diagnostics ... ok
+test macos::backend::tests::command_sequence_is_deterministic_and_ordered ... ok
+test macos::backend::tests::mtu_none_omits_mtu_command ... ok
+test macos::backend::tests::resolved_iface_is_validated ... ok
+test macos::backend::tests::resolved_interface_name_prefers_explicit_and_falls_back_to_kernel ... ok
+test macos_dns::tests::overlay_gate_accepts_underlay_and_mixed_resolvers ... ok
+test macos_dns::tests::overlay_gate_refuses_fully_overlay_resolvers ... ok
+test macos_dns::tests::recording_sink_records_the_write_sequence ... ok
+test macos_dns::tests::resolver_plan_builds_nameserver_lines_and_mode ... ok
+test macos_dns::tests::resolver_plan_rejects_empty_nameservers ... ok
+test macos_dns::tests::resolver_plan_maps_to_apply_rejected ... ok
+test macos_dns::tests::resolver_plan_rejects_path_traversal ... ok
+test macos_dns::tests::resolver_root_is_absolute_on_unix ... ok
+test macos_dns::tests::resolver_root_is_the_expected_directory ... ok
+test macos_privileges::tests::absolute_path_forms_are_whitelisted ... ok
+test macos_privileges::tests::command_elevation_check_ok_for_dataplane ... ok
+test macos_privileges::tests::command_elevation_check_rejects_non_whitelisted ... ok
+test macos_privileges::tests::whitelist_accepts_standard_programs ... ok
+test macos_privileges::tests::whitelist_rejects_non_dataplane_programs ... ok
+test macos_wireguard_bt::tests::debug_output_never_leaks_private_key_bytes ... ok
+test macos_wireguard_bt::tests::interface_plan_carries_address_port_and_peers ... ok
+test macos_wireguard_bt::tests::keepalive_over_u16_is_rejected_not_truncated ... ok
+test macos_wireguard_bt::tests::listen_port_none_is_rejected ... ok
+test macos_wireguard_bt::tests::mtu_guard_accepts_1420_and_rejects_others ... ok
+test macos_wireguard_bt::tests::peer_endpoint_missing_or_invalid_is_rejected ... ok
+test macos_wireguard_bt::tests::plan_error_maps_to_apply_rejected ... ok
+test macos_wireguard_bt::tests::private_key_none_passes_through ... ok
+test macos_wireguard_bt::tests::utun_name_rejects_empty_nonprefix_and_trailing_junk ... ok
+test nat::tests::dnat_only_plans_a_single_prerouting_netmap ... ok
+test nat::tests::dnat_snat_adds_controlled_postrouting_snat ... ok
+test nat::tests::every_rule_carries_the_alias_ownership_comment ... ok
+test macos_wireguard_bt::tests::utun_name_accepts_bare_and_numbered ... ok
+test nat::tests::iptables_rendering_matches_the_plan ... ok
+test nat::tests::planning_is_deterministic ... ok
+test plan::tests::apply_result_failure_carries_error ... ok
+test plan::tests::derived_tunnel_mtu_tracks_the_underlay_with_floor ... ok
+test nat::tests::overlay_traffic_matches_no_rule_so_sources_stay_original ... ok
+test plan::tests::peer_allowed_ips_explicit ... ok
+test reconcile::device_plan_matches_tests::adapter_address_mismatch_reads_as_not_matching ... ok
+test plan::tests::device_plan_rejects_a_non_canonical_cidr ... ok
+test reconcile::device_plan_matches_tests::all_match_true ... ok
+test reconcile::device_plan_matches_tests::drifted_peer_allowed_ips_false ... ok
+test plan::tests::device_plan_round_trips_as_a_structured_object ... ok
+test reconcile::device_plan_matches_tests::drifted_peer_false_but_extra_allowed_true ... ok
+test reconcile::device_plan_matches_tests::missing_plan_peer_false ... ok
+test reconcile::device_plan_matches_tests::missing_route_false ... ok
+test reconcile::device_plan_matches_tests::mtu_drift_false ... ok
+test reconcile::device_plan_matches_tests::no_planned_mtu_skips_mtu_check ... ok
+test reconcile::device_plan_matches_tests::peer_implied_routes_skip_plan_route_check ... ok
+test reconcile::device_plan_matches_tests::pinned_listen_port_mismatch_reads_as_not_matching ... ok
+test reconcile::device_plan_matches_tests::tunnel_not_exists_false ... ok
+test reconcile::device_plan_matches_tests::wg_dump_local_public_key_reads_field_one_and_validates_shape ... ok
+test reconcile::device_plan_matches_tests::wg_dump_listen_port_parses_interface_line ... ok
+test types::tests::legacy_interface_diagnostic_decodes_without_mtu_source ... ok
+test tests::backend_contract_via_generic_dispatch ... ok
+
+test result: ok. 122 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/meshlet-network/ccb2c393713bc1f1/out/meshlet_network-ccb2c393713bc1f1)
+
+running 169 tests
+test diag::tests::assemble_interfaces_falls_back_when_link_missing ... ok
+test diag::tests::assemble_interfaces_merges_and_marks_managed ... ok
+test diag::tests::ip_o_addr_keeps_prefix ... ok
+test diag::tests::ip_o_link_parses_state_and_mtu ... ok
+test diag::tests::ip_route_table_full_parse ... ok
+test diag::tests::netsh_interfaces_parse ... ok
+test diag::tests::netmask_prefix_requires_contiguous ... ok
+test diag::tests::netsh_config_addrs_parse ... ok
+test diag::tests::ping_rtt_parses_iputils_and_windows ... ok
+test diag::tests::wg_dump_skips_malformed_peer_lines ... ok
+test diag::tests::route_print_parses_active_section ... ok
+test diag::tests::ip_route_table_skips_empty_lines ... ok
+test diag::tests::wg_dump_treats_unset_and_never_handshake ... ok
+test diag::tests::wg_dump_full_parse ... ok
+test dial::tests::now_millis_is_a_numeric_string ... ok
+test dial::tests::switch_event_parses_legacy_lines_without_new_fields ... ok
+test dial::tests::rfc3339_now_is_true_utc_with_z_suffix ... ok
+test dial::tests::mode_flip_event_round_trips_in_the_same_file ... ok
+test dial::tests::direct_peers_view_round_trips ... ok
+test dial::tests::switch_events_append_and_are_queryable ... ok
+test dial::tests::decision_events_append_load_and_rotate ... ok
+test dial::tests::dial_request_round_trips_through_the_state_file ... ok
+test probe::tests::loss_rate_counts_lost_over_total ... ok
+test probe::tests::loss_spike_threshold_boundary_49_and_19_percent ... ok
+test probe::tests::degraded_without_rtt_baseline_stays_healthy ... ok
+test probe::tests::jitter_is_mean_abs_diff_of_consecutive_rtts ... ok
+test probe::tests::probe_round_keys_windows_by_public_key ... ok
+test probe::tests::probe_round_records_rtt_and_lost_via_transport ... ok
+test probe::tests::degraded_detects_loss_spike_and_timeout ... ok
+test probe::tests::recovery_gate_retains_only_live_peers ... ok
+test probe::tests::probe_round_retains_only_live_peers ... ok
+test dial::tests::switch_events_roll_over_when_over_the_size_cap ... ok
+test probe::tests::recovery_gate_streak_view_is_read_only ... ok
+test probe::tests::last_lost_requires_consecutive_tail_loss ... ok
+test probe::tests::retain_peers_drops_targets_of_removed_peers ... ok
+test probe::tests::rollback_is_one_shot_within_grace_and_extends_it ... ok
+test probe::tests::jitter_none_with_fewer_than_two_rtts ... ok
+test probe::tests::rtt_median_ignores_lost_samples ... ok
+test probe::tests::rtt_none_when_no_rtt_samples ... ok
+test probe::tests::recovery_gate_requires_consecutive_healthy_rounds ... ok
+test probe::tests::score_uses_rtt_with_loss_penalty_and_penalizes_full_loss ... ok
+test probe::tests::switch_gate_full_loss_makes_that_path_worst ... ok
+test probe::tests::switch_gate_cooldown_blocks_re_switch_within_grace ... ok
+test probe::tests::degraded_when_median_rtt_is_sustained_over_threshold ... ok
+test probe::tests::rtt_median_handles_odd_and_even_counts ... ok
+test probe::tests::switch_gate_jitter_does_not_flip ... ok
+test probe::tests::switch_gate_never_targets_all_lost_candidate ... ok
+test probe::tests::switch_gate_requires_strict_margin_improvement ... ok
+test probe::tests::switch_gate_resets_streak_when_current_is_best_again ... ok
+test probe::tests::switch_gate_spares_current_path_without_window ... ok
+test probe::tests::switch_gate_switches_after_required_consecutive_better_samples ... ok
+test probe::tests::tracker_records_per_target_independently ... ok
+test probe::tests::window_clamps_capacity_to_one ... ok
+test probe::tests::window_records_and_evicts_oldest ... ok
+test probe::tests::young_window_below_min_samples_is_exempt ... ok
+test windows_cleanup::tests::absent_outputs_are_skippable_through_existing_classifiers ... ok
+test windows_cleanup::tests::cleanup_reuses_existing_command_argv_shapes ... ok
+test ssh_alias::tests::ssh_alias_prefers_hub_override_then_hostname_then_peer_name ... ok
+test windows_cleanup::tests::cleanup_sequence_keeps_service_route_firewall_order ... ok
+test windows_cleanup::tests::empty_route_prefix_list_omits_only_route_steps ... ok
+test windows_cleanup::tests::interface_and_rule_names_with_spaces_are_single_unquoted_args ... ok
+test windows_cleanup::tests::explicit_files_and_key_material_are_removed_idempotently ... ok
+test windows_console::tests::gbk_bytes_never_panic_and_never_decode_to_empty ... ok
+test windows_console::tests::valid_utf8_passes_through_unchanged ... ok
+test windows_cleanup::tests::missing_cleanup_files_are_reentrant_and_directories_are_rejected ... ok
+test windows_elevation::tests::elevation_check_uses_controlled_whoami_argv ... ok
+test windows_elevation::tests::elevation_hint_is_stable ... ok
+test windows_elevation::tests::non_privilege_failures_stay_io_with_the_original_text ... ok
+test windows_elevation::tests::managed_directory_matches_case_insensitive_and_forward_slashes ... ok
+test windows_elevation::tests::parameter_command_line_omits_the_executable_path ... ok
+test windows_elevation::tests::privilege_error_codes_map_to_insufficient_privileges ... ok
+test windows_elevation::tests::paths_outside_the_managed_directory_are_rejected ... ok
+test windows_elevation::tests::runas_command_escapes_embedded_quotes ... ok
+test windows_elevation::tests::quoted_command_line_round_trips_through_the_windows_parser ... ok
+test windows_elevation::tests::runas_command_keeps_arguments_with_spaces_as_single_tokens ... ok
+test windows_firewall::tests::absence_output_does_not_succeed_for_add ... ok
+test windows_firewall::tests::absence_output_is_idempotent_success_for_delete ... ok
+test windows_elevation::tests::under_managed_directory_checks_components_not_prefix_text ... ok
+test windows_firewall::tests::add_renders_all_parameters_in_deterministic_order ... ok
+test windows_firewall::tests::delete_renders_only_the_controlled_rule_name ... ok
+test windows_firewall::tests::direct_udp_rule_renders_inbound_udp_allow_on_the_port ... ok
+test windows_firewall::tests::elevation_and_denied_output_map_to_privileges ... ok
+test windows_firewall::tests::firewall_rule_present_distinguishes_show_output ... ok
+test windows_firewall::tests::icmp_rule_renders_protocol_and_localip_without_ports ... ok
+test windows_firewall::tests::localized_absence_output_is_idempotent_success_for_delete ... ok
+test windows_firewall::tests::icmp_rule_satisfaction_checks_enabled_and_local_ip ... ok
+test windows_firewall::tests::localized_privilege_output_maps_to_privileges ... ok
+test windows_firewall::tests::icmp_rule_satisfaction_tolerates_netsh_ip_mask_suffix ... ok
+test windows_firewall::tests::mesh_reachability_plan_covers_all_current_states ... ok
+test windows_firewall::tests::mesh_reachability_rejects_unsafe_interface_names ... ok
+test windows_firewall::tests::mesh_reachability_stale_icmp_rule_is_delete_then_add ... ok
+test windows_firewall::tests::missing_profiles_render_any ... ok
+test windows_firewall::tests::net_category_probe_ignores_name_collisions ... ok
+test windows_firewall::tests::net_category_probe_matches_private_only ... ok
+test windows_firewall::tests::planning_is_deterministic ... ok
+test windows_firewall::tests::rule_name_with_spaces_remains_one_named_argv_token ... ok
+test windows_firewall::tests::rule_output_mentions_port_matches_only_that_port ... ok
+test windows_firewall::tests::rule_output_mentions_port_matches_zh_cn_label ... ok
+test windows_firewall::tests::rule_output_ports_enumerates_all_mentioned_ports ... ok
+test windows_firewall::tests::set_network_category_renders_powershell_command ... ok
+test windows_firewall::tests::unknown_failure_fails_closed_with_original_text ... ok
+test windows_probe::tests::parses_en_reply_rtt ... ok
+test windows_probe::tests::parses_zh_reply_rtt ... ok
+test windows_probe::tests::sub_millisecond_reads_as_zero ... ok
+test windows_probe::tests::timeout_and_unreachable_have_no_reading ... ok
+test windows_probe::tests::zh_stats_header_time_label_is_not_a_reading ... ok
+test windows_routes::tests::absent_route_output_counts_as_idempotent_delete ... ok
+test windows_routes::tests::access_denied_also_maps_to_insufficient_privileges ... ok
+test windows_routes::tests::add_route_renders_named_netsh_form_with_gateway ... ok
+test windows_routes::tests::add_route_without_gateway_is_on_link ... ok
+test windows_routes::tests::delete_route_renders_named_netsh_form ... ok
+test windows_routes::tests::elevation_failure_maps_to_insufficient_privileges_naming_operation_and_interface ... ok
+test windows_routes::tests::interface_names_with_spaces_stay_one_unquoted_arg ... ok
+test windows_routes::tests::localized_absence_output_counts_as_idempotent_delete ... ok
+test windows_routes::tests::localized_privilege_text_maps_to_insufficient_privileges ... ok
+test windows_routes::tests::replace_is_delete_then_add_in_order ... ok
+test windows_routes::tests::unknown_failure_fails_closed_as_rejection_with_raw_line ... ok
+test windows_service::tests::absent_service_is_idempotent_success_only_for_stop_and_delete ... ok
+test windows_service::tests::create_renders_classic_sc_shape ... ok
+test windows_service::tests::elevation_and_denied_output_map_to_privileges ... ok
+test windows_routes::tests::show_route_output_scopes_prefixes_to_the_interface ... ok
+test windows_service::tests::localized_absence_is_idempotent_only_for_stop_and_delete ... ok
+test windows_service::tests::localized_privilege_text_maps_to_privileges ... ok
+test windows_service::tests::recovery_renders_three_fixed_restart_delays ... ok
+test windows_service::tests::stop_of_never_started_service_is_idempotent_success ... ok
+test windows_service::tests::unknown_failure_fails_closed_with_original_text ... ok
+test windows_tunnel::tests::command_operation_and_name_are_reported ... ok
+test windows_tunnel::tests::conf_defaults_mtu_to_wireguard_default_when_unset ... ok
+test windows_tunnel::tests::conf_file_name_appends_extension ... ok
+test windows_tunnel::tests::conf_omits_listen_port_when_unset ... ok
+test windows_tunnel::tests::conf_path_lands_under_programdata_meshlet ... ok
+test windows_tunnel::tests::conf_renders_each_peer_section_with_optional_fields_omitted ... ok
+test windows_tunnel::tests::conf_renders_interface_and_peer_sections ... ok
+test windows_tunnel::tests::conf_uses_explicit_mtu_when_set ... ok
+test windows_tunnel::tests::conf_without_private_key_omits_the_line_for_idempotent_reapply ... ok
+test windows_tunnel::tests::elevation_and_denied_output_map_to_privileges ... ok
+test windows_tunnel::tests::exe_resolution_override_wins_then_env_then_default ... ok
+test windows_tunnel::tests::install_failures_are_never_idempotent_success ... ok
+test windows_tunnel::tests::install_uninstall_start_stop_render_documented_cli_argv ... ok
+test windows_tunnel::tests::install_plan_replaces_an_existing_tunnel_with_the_new_conf ... ok
+test windows_tunnel::tests::netsh_subinterface_mtu_matches_interface_line_and_skips_header ... ok
+test windows_tunnel::tests::restrict_acl_args_strip_inheritance_and_grant_three_sids ... ok
+test windows_tunnel::tests::rendering_is_deterministic ... ok
+test windows_tunnel::tests::sc_query_running_is_judged_by_the_numeric_state_code ... ok
+test windows_tunnel::tests::service_not_active_is_rejected_for_every_operation ... ok
+test windows_tunnel::tests::tunnel_service_query_name_uses_the_official_prefix ... ok
+test windows_tunnel::tests::uninstall_absent_is_idempotent_only_for_uninstall ... ok
+test windows_tunnel::tests::unknown_failure_fails_closed_with_original_text ... ok
+test windows_tunnel::tests::wg_dump_parses_peer_public_keys_and_allowed_ips ... ok
+test windows_tunnel::tests::wg_dump_skips_interface_line_and_malformed_rows ... ok
+test windows_tunnel::tests::wg_dump_ignores_unparseable_allowed_ips_but_keeps_the_peer ... ok
+test windows_wireguard_nt::tests::adapter_handle_compresses_long_names_deterministically ... ok
+test windows_wireguard_nt::tests::adapter_handle_passes_short_names_through ... ok
+test windows_wireguard_nt::tests::adapter_name_accepts_handle_up_to_15_total ... ok
+test windows_wireguard_nt::tests::adapter_name_rejects_oversize_empty_and_bad_chars ... ok
+test windows_wireguard_nt::tests::apply_spec_debug_redacts_private_key ... ok
+test windows_wireguard_nt::tests::apply_spec_decodes_keys_and_maps_peers ... ok
+test windows_wireguard_nt::tests::apply_spec_passes_private_key_none_through_untouched ... ok
+test windows_wireguard_nt::tests::apply_spec_rejects_undecodable_keys ... ok
+test windows_wireguard_nt::tests::dll_candidates_order_env_exe_then_programdata ... ok
+test windows_wireguard_nt::tests::apply_spec_pins_mtu_to_the_crate_hardcoded_1420 ... ok
+test windows_wireguard_nt::tests::interface_plan_debug_redacts_private_key ... ok
+test windows_wireguard_nt::tests::interface_plan_fails_closed_on_missing_port_and_bad_peers ... ok
+test windows_wireguard_nt::tests::interface_plan_maps_fields_and_guards_peers ... ok
+test windows_wireguard_nt::tests::keepalive_boundary_values_pass ... ok
+test windows_wireguard_nt::tests::listen_port_requires_explicit_value ... ok
+test windows_wireguard_nt::tests::os_alias_matches_by_interface_description_case_insensitive ... ok
+test windows_wireguard_nt::tests::os_alias_single_object_and_fail_closed_on_miss ... ok
+test windows_wireguard_nt::tests::os_alias_survives_noise_and_malformed_entries ... ok
+
+test result: ok. 169 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/alias_nat.rs (target/debug/build/meshlet-network/0c4dd0829f5732b3/out/alias_nat-0c4dd0829f5732b3)
+
+running 1 test
+test alias_nat_forwarding ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.20s
+
+     Running tests/backend_wiring.rs (target/debug/build/meshlet-network/47b23de87fb6575f/out/backend_wiring-47b23de87fb6575f)
+
+running 4 tests
+test alias::nat_mode_selection_and_identity_isolation ... ok
+test connectivity::tunnel_routes_nat_connectivity_and_idempotence ... ok
+test host_isolation::host_namespace_foreign_objects_survive_managed_lifecycle ... ok
+test recovery::revocation_rollback_route_conflict_and_identity_repair ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 36.73s
+
+     Running tests/lan_source.rs (target/debug/build/meshlet-network/65fc048c1b0cfebe/out/lan_source-65fc048c1b0cfebe)
+
+running 1 test
+test host_and_routed_lans_use_the_actual_egress_source ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.35s
+
+     Running tests/netstab07_fault_matrix.rs (target/debug/build/meshlet-network/b5279648cb863046/out/netstab07_fault_matrix-b5279648cb863046)
+
+running 1 test
+test netstab07_bad_plans_never_write_the_kernel_and_mtu_is_rederived ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.19s
+
+     Running tests/probe_netns.rs (target/debug/build/meshlet-network/298382096dbe774b/out/probe_netns-298382096dbe774b)
+
+running 1 test
+test netns_dual_path_probes_yield_different_rtt ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.79s
+
+     Running tests/wg_forwarding.rs (target/debug/build/meshlet-network/7c2d1daeb844e2de/out/wg_forwarding-7c2d1daeb844e2de)
+
+running 1 test
+test wg_hub_forwarding ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 21.88s
+
+     Running tests/windows_cleanup_e2e.rs (target/debug/build/meshlet-network/73381e01472982f4/out/windows_cleanup_e2e-73381e01472982f4)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/windows_firewall_live.rs (target/debug/build/meshlet-network/e933aef21a56d0f5/out/windows_firewall_live-e933aef21a56d0f5)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/windows_netsh.rs (target/debug/build/meshlet-network/a63ec47c1098e0a8/out/windows_netsh-a63ec47c1098e0a8)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/windows_tunnel.rs (target/debug/build/meshlet-network/6a0e7b3149f2c31c/out/windows_tunnel-6a0e7b3149f2c31c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/meshlet-operations/7de13811cb4e3948/out/meshlet_operations-7de13811cb4e3948)
+
+running 18 tests
+test persist::tests::tests::enums_round_trip_through_persisted_strings ... ok
+test persist::tests::tests::restored_database_owner_prefers_the_replaced_file_then_the_data_dir ... ok
+test task::dispatch::tests::assign_auto_id_skips_explicit_collision ... ok
+test task::dispatch::tests::assign_with_target_not_matching_labels_is_rejected ... ok
+test task::dispatch::tests::assign_with_target_matching_labels_succeeds ... ok
+test task::dispatch::tests::assign_without_labels_picks_first_active_device_by_id ... ok
+test task::dispatch::tests::retry_rejects_non_terminal_task ... ok
+test tests::forwarding_tests::diagnostics_roundtrip_record_list_clear ... ok
+test task::dispatch::tests::assign_without_target_and_no_matching_device_is_rejected ... ok
+test task::dispatch::tests::assign_without_target_selects_device_matching_labels ... ok
+test task::dispatch::tests::task_states_render_as_expected ... ok
+test tests::forwarding_tests::invalid_host_unit_does_not_consume_ids_or_revisions ... ok
+test tests::forwarding_tests::overlay_conflicts_reject_all_entries_and_creation_orders ... ok
+test tests::forwarding_tests::forwarding_prefix_entrypoints_reject_each_other_atomically ... ok
+test persist::tests::tests::load_rejects_overlapping_segment_containment ... ok
+test persist::tests::tests::segment_grants_survive_database_reload ... ok
+test persist::tests::tests::device_labels_survive_database_reload ... ok
+test persist::tests::tests::device_segment_assignment_survives_database_reload ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running unittests src/lib.rs (target/debug/build/meshlet-planner/23dcc3ff170c96eb/out/meshlet_planner-23dcc3ff170c96eb)
+
+running 8 tests
+test outbox::tests::ack_unknown_or_pending_is_rejected ... ok
+test outbox::tests::enqueue_is_idempotent ... ok
+test outbox::tests::receipt_out_of_order_acks_then_complete ... ok
+test outbox::tests::redelivery_increments_attempts_only_before_ack ... ok
+test outbox::tests::receipt_rejects_over_ack ... ok
+test tests::conflicts_are_order_independent ... ok
+test tests::plan_is_deterministic ... ok
+test tests::transition_lifecycle_is_legal ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/meshlet-publish/13ba242c6bb96b4e/out/meshlet_publish-13ba242c6bb96b4e)
+
+running 21 tests
+test authorization::tests::allowlist_is_enforced_before_backend_connect ... ok
+test http::tests::rejects_a_client_hello_without_any_extension ... ok
+test http::tests::reads_sni_from_a_well_formed_client_hello ... ok
+test http::tests::rejects_a_name_entry_beyond_the_server_name_list ... ok
+test http::tests::rejects_a_record_that_is_not_a_client_hello ... ok
+test http::tests::rejects_a_server_name_list_beyond_the_extension_payload ... ok
+test plan::tests::dns_plan_rejects_port_zero ... ok
+test plan::tests::empty_plan_reports_empty_and_validates ... ok
+test http::tests::rejects_a_server_name_list_without_a_host_name_entry ... ok
+test http::tests::rejects_a_truncated_cipher_block_instead_of_panicking ... ok
+test http::tests::rejects_a_truncated_record_body ... ok
+test plan::tests::probe_schedule_rejects_zero_interval ... ok
+test plan::tests::routes_without_a_listener_fail_validation ... ok
+test runtime::tests::events_report_partial_failures ... ok
+test http::tests::rejects_plain_http_in_pass_through_mode ... ok
+test http::tests::skips_unknown_extensions_before_the_sni_extension ... ok
+test plan::tests::plan_round_trips_through_json ... ok
+test http::tests::rejects_extensions_claiming_more_than_the_record_holds ... ok
+test runtime::tests::unchanged_forward_keeps_its_socket ... ok
+test runtime::tests::publisher_moves_traffic_and_reports_probes ... ok
+test runtime::tests::dns_listener_serves_only_the_internal_suffix ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+
+     Running tests/dns_catalog.rs (target/debug/build/meshlet-publish/14d5e226725bfbab/out/dns_catalog-14d5e226725bfbab)
+
+running 1 test
+test udp_catalog_answers_internal_a_question_with_address_bytes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s
+
+     Running tests/forwarding.rs (target/debug/build/meshlet-publish/d5d924682eca3812/out/forwarding-d5d924682eca3812)
+
+running 3 tests
+test config_rejects_invalid_forward_target ... ok
+test udp_forwarder_round_trips_a_datagram ... ok
+test tcp_forwarder_carries_bidirectional_traffic_and_denies_other_clients ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/health_probe.rs (target/debug/build/meshlet-publish/2a13fcb0e4ba6d51/out/health_probe-2a13fcb0e4ba6d51)
+
+running 4 tests
+test probes_report_connection_refusal_and_http_transport_failure ... ok
+test tcp_probe_detects_reachable_backend ... ok
+test http_probe_matches_expected_and_rejects_unexpected_status ... ok
+test the_probe_loop_re_runs_a_due_schedule ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.20s
+
+     Running tests/http_publishing.rs (target/debug/build/meshlet-publish/7346c9261afc88a9/out/http_publishing-7346c9261afc88a9)
+
+running 6 tests
+test tls_pass_through_hands_the_client_hello_to_the_backend_untouched ... ok
+test http_router_forwards_request_and_returns_exact_response ... ok
+test a_panicking_connection_does_not_wedge_the_router ... ok
+test tls_pass_through_rejects_plain_http_and_leaves_the_backend_alone ... ok
+test tls_pass_through_rejects_an_unknown_sni_and_leaves_the_backend_alone ... ok
+test http_router_enforces_bearer_token_before_connecting_backend ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running unittests src/lib.rs (target/debug/build/meshlet-server/1ecedacf9019ef99/out/meshlet_server-1ecedacf9019ef99)
+
+running 32 tests
+test device_plan::tests::hub_public_key_requires_a_configured_key_file ... ok
+test device_plan::tests::plan_rejects_unknown_network_or_device ... ok
+test device_plan::tests::pending_route_is_included_in_candidate_plan_for_device_ack ... ok
+test device_plan::tests::gateway_plan_emits_alias_nat_rules_and_excludes_own_lan ... ok
+test device_plan::tests::custom_segments_limit_plan_and_applied_grant_restores_visibility ... ok
+test device_plan::tests::plan_carries_own_tunnel_and_other_gateways_routes ... ok
+test handlers::status::tests::release_index_document_matches_client_contract ... ok
+test device_plan::tests::plan_hash_is_stable_across_route_reordering ... ok
+test metrics::tests::gauges_come_from_the_snapshot_not_from_statics ... ok
+test metrics::tests::counters_render_with_help_and_type_lines ... ok
+test handlers::status::tests::empty_release_index_serves_empty_document ... ok
+test metrics::tests::label_values_are_escaped ... ok
+test presence_watch::tests::classify_covers_the_full_transition_matrix ... ok
+test metrics::tests::status_classes_are_bucketed ... ok
+test metrics::tests::success_ratio_is_absent_until_the_first_apply ... ok
+test device_plan::tests::ssh_distribution_emits_all_active_nodes_with_three_tier_alias_source ... ok
+test presence_watch::tests::transition_builds_a_per_device_timeline ... ok
+test task::recovery::tests::deep_chain_reclaim_walks_to_root_and_respects_budget ... ok
+test task::recovery::tests::healthy_task_is_not_reclaimed ... ok
+test task::recovery::tests::recovery_respects_explicit_timeout_window ... ok
+test task::recovery::tests::retry_budget_exhausted_marks_failed_without_redispatch ... ok
+test task::recovery::tests::retry_deep_chain_walks_to_root ... ok
+test task::recovery::tests::small_timeout_respects_recovery_floor ... ok
+test task::recovery::tests::stuck_acked_task_is_reclaimed_and_redispatched ... ok
+test task::recovery::tests::terminal_tasks_are_never_reclaimed ... ok
+test task::recovery::tests::stuck_assigned_task_is_reclaimed_and_redispatched ... ok
+test task::recovery::tests::unparsable_updated_at_never_reclaims ... ok
+test telemetry::tests::every_category_maps_to_a_stable_string ... ok
+test task::recovery::tests::zero_retry_limit_means_single_attempt ... ok
+test telemetry::tests::op_log_carries_error_category_and_result ... ok
+test telemetry::tests::op_log_emits_all_eight_fields ... ok
+test device_plan::tests::hub_public_key_derives_from_a_real_private_key ... ok
+
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/main.rs (target/debug/build/meshlet-server/a5de307b73090eef/out/meshlet_server-a5de307b73090eef)
+
+running 2 tests
+test tests::startup_failure_message_carries_target_and_root_cause ... ok
+test tests::bind_conflict_message_carries_address_and_cause ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/agent_plan.rs (target/debug/build/meshlet-server/89f6dbfa6c966061/out/agent_plan-89f6dbfa6c966061)
+
+running 10 tests
+test failed_outcome_commit_withholds_plans_and_preserves_last_good_journal ... ok
+test revoked_device_cannot_fetch_a_plan ... ok
+test resource_status_waits_for_exact_device_receipts_and_rejects_stale_acks ... ok
+test desired_plan_returns_503_when_server_dataplane_disabled ... ok
+test desired_plan_fails_visibly_when_hub_key_file_missing ... ok
+test gateway_plan_carries_alias_nat_rules_and_hides_own_lan ... ok
+test plan_grows_only_after_the_revision_is_applied ... ok
+test host_forward_plan_carries_full_host_nat_rules ... ok
+test desired_plan_carries_a_structured_plan_without_private_key ... ok
+test desired_plan_requires_a_valid_agent_token ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.17s
+
+     Running tests/aliases.rs (target/debug/build/meshlet-server/412ae01951087d7b/out/aliases-412ae01951087d7b)
+
+running 11 tests
+test deleting_route_cascades_its_alias ... ok
+test alias_endpoints_require_auth_and_csrf ... ok
+test delete_alias_removes_the_whole_unit_in_one_revision ... ok
+test prefix_length_must_equal_target_and_must_differ ... ok
+test overlapping_prefixes_are_conflicts_naming_the_counterpart ... ok
+test alias_binds_only_alias_mode_routes_of_this_network ... ok
+test rejected_create_leaves_no_trace ... ok
+test write_path_aliases_flow_into_diagnostics_check ... ok
+test create_alias_derives_target_and_records_revision ... ok
+test revoking_device_cascades_routes_and_aliases ... ok
+test restart_rebuilds_aliases_and_never_reuses_ids ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.25s
+
+     Running tests/api_token.rs (target/debug/build/meshlet-server/d88f9699989088c1/out/api_token-d88f9699989088c1)
+
+running 8 tests
+test raw_token_is_returned_once_and_never_listed ... ok
+test write_token_can_read_and_write_the_management_api ... ok
+test invalid_and_revoked_tokens_are_unauthorized ... ok
+test last_used_at_records_token_ownership_and_usage ... ok
+test csrf_guard_still_applies_to_token_writes ... ok
+test token_management_requires_authentication_and_validation ... ok
+test read_token_cannot_write ... ok
+test api_tokens_and_agent_tokens_are_separate_boundaries ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.85s
+
+     Running tests/audit.rs (target/debug/build/meshlet-server/60c5067c5c49cdd9/out/audit-60c5067c5c49cdd9)
+
+running 4 tests
+test audit_requires_authentication ... ok
+test no_secret_material_in_audit ... ok
+test management_lifecycle_is_fully_recorded ... ok
+test login_failures_are_recorded_without_password ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.52s
+
+     Running tests/auth_console.rs (target/debug/build/meshlet-server/8f481ad3dcdb86e5/out/auth_console-8f481ad3dcdb86e5)
+
+running 16 tests
+test enroll_and_status_stay_public ... ok
+test bootstrap_validates_input ... ok
+test management_api_requires_authentication ... ok
+test management_api_accepts_valid_session ... ok
+test logout_revokes_session ... ok
+test bootstrap_creates_first_admin_with_secure_cookie ... ok
+test cookie_secure_flag_flips_with_config ... ok
+test bootstrap_closes_once_users_exist ... ok
+test concurrent_bootstrap_has_exactly_one_admin_session ... ok
+test management_writes_require_csrf_header ... ok
+test two_factor_writes_require_csrf_header_and_write_scope ... ok
+test login_succeeds_with_correct_password ... ok
+test slow_logins_leave_capacity_for_other_network_requests ... ok
+test login_failure_is_generic_401 ... ok
+test totp_enroll_activate_then_login_requires_code ... ok
+test login_rate_limit_kicks_in_then_recovers_on_success ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.28s
+
+     Running tests/backup.rs (target/debug/build/meshlet-server/addca8ad792b400a/out/backup-addca8ad792b400a)
+
+running 10 tests
+test migration::failed_backup_migration_preserves_live_database ... ok
+test migration::version_eight_backup_is_upgraded_in_staging_before_restore ... ok
+test gates::backup_endpoint_auth_and_configuration_gates ... ok
+test snapshot::backup_file_is_independent_snapshot_not_written_back ... ok
+test restore::restore_convergence_matches_boot_semantics ... ok
+test restore::restore_rebuilds_field_by_field_and_continues_numbering ... ok
+test rejection::corrupt_or_incomplete_backups_rejected_without_half_state ... ok
+test migration::failed_revision_write_never_backs_up_or_restores_orphan_resource ... ok
+test instance_lock::restore_refuses_as_a_whole_while_a_server_holds_the_instance_lock ... ok
+test concurrency::concurrent_backup_contains_only_complete_business_commits ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.87s
+
+     Running tests/console_static.rs (target/debug/build/meshlet-server/a92eb505a6f65162/out/console_static-a92eb505a6f65162)
+
+running 5 tests
+test missing_console_file_is_404 ... ok
+test console_asset_served_by_path ... ok
+test management_api_still_requires_auth_with_console_mounted ... ok
+test console_index_served_at_root ... ok
+test api_routes_win_over_console_fallback ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+     Running tests/device_registration.rs (target/debug/build/meshlet-server/48430b634b426a24/out/device_registration-48430b634b426a24)
+
+running 6 tests
+test max_uses_exhaustion_rejects_registration ... ok
+test deny_registration_is_pure_cleanup ... ok
+test name_conflict_against_enrolled_device ... ok
+test bootstrap_token_shown_once_then_metadata_only ... ok
+test self_registration_lifecycle_approve ... ok
+test invalid_input_is_rejected_before_token_use ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.34s
+
+     Running tests/device_revoke.rs (target/debug/build/meshlet-server/2b2414305759bc98/out/device_revoke-2b2414305759bc98)
+
+running 7 tests
+test revoked_device_leaves_the_desired_config ... ok
+test revoke_marks_device_offline_and_records_revision ... ok
+test revoked_device_agent_token_is_rejected_immediately ... ok
+test revoke_requires_write_credentials_and_csrf ... ok
+test double_revoke_is_a_conflict ... ok
+test revoke_of_unknown_device_or_network_is_404 ... ok
+test revoke_removes_the_revoked_device_published_routes ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.58s
+
+     Running tests/diagnostics.rs (target/debug/build/meshlet-server/245fc8fe30d029df/out/diagnostics-245fc8fe30d029df)
+
+running 14 tests
+test heartbeat_without_evidence_keeps_previous_readings ... ok
+test registration_without_handshake_is_not_a_healthy_tunnel ... ok
+test failed_apply_flags_route_and_revision_checks ... ok
+test diagnostics_endpoints_require_auth_and_csrf ... ok
+test fresh_handshake_and_agent_report_flip_the_checks ... ok
+test empty_network_honestly_reports_not_applicable ... ok
+test alias_conflicts_detected_when_mappings_exist ... ok
+test gateway_online_and_revision_state_drive_route_checks ... ok
+test device_evidence_drives_nat_and_mtu_checks ... ok
+test get_before_any_run_is_404_and_names_post ... ok
+test runs_are_persisted_get_returns_the_latest ... ok
+test run_reports_thirteen_checks_in_order_with_layers ... ok
+test unknown_network_is_404 ... ok
+test mtu_check_follows_server_config ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.58s
+
+     Running tests/dual_site_e2e.rs (target/debug/build/meshlet-server/889a3947cfedbf12/out/dual_site_e2e-889a3947cfedbf12)
+
+running 6 tests
+test dual_site_e2e::convergence::deleting_one_site_converges_the_other_site_and_isolates_networks ... ok
+test dual_site_e2e::nat::overlapping_lans_forward_without_cross_wiring_and_report_kernel_evidence ... ok
+test dual_site_e2e::registration::registers_devices_and_boots_two_network_hubs ... ok
+test dual_site_e2e::routing::publishes_overlapping_lan_routes_as_two_distinct_aliases ... ok
+test dual_site_e2e::recovery::restart_restores_remaining_site_from_persisted_state has been running for over 60 seconds
+test dual_site_e2e::tunnel_recovery::killed_tunnel_is_rebuilt_within_sixty_seconds_and_the_server_sees_it has been running for over 60 seconds
+test dual_site_e2e::recovery::restart_restores_remaining_site_from_persisted_state ... ok
+test dual_site_e2e::tunnel_recovery::killed_tunnel_is_rebuilt_within_sixty_seconds_and_the_server_sees_it ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 73.21s
+
+     Running tests/enroll.rs (target/debug/build/meshlet-server/b65e0053c068f662/out/enroll-b65e0053c068f662)
+
+running 13 tests
+test enroll_rejects_private_key_field ... ok
+test multi_use_invite_allocates_sequential_ips ... ok
+test enroll_with_unknown_token_is_404_without_does_not_leak_it ... ok
+test enroll_rejects_unsupported_platform ... ok
+test create_network_validates_cidr_and_duplicates ... ok
+test enroll_rejects_duplicate_device_name ... ok
+test enroll_end_to_end_allocates_virtual_ip ... ok
+test enroll_expired_invite_is_rejected ... ok
+test single_use_invite_rejects_second_enroll ... ok
+test enroll_never_persists_private_key_material ... ok
+test create_invite_rejects_zero_max_uses ... ok
+test enroll_revoked_invite_is_rejected ... ok
+test each_router_holds_independent_state ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.45s
+
+     Running tests/migrations.rs (target/debug/build/meshlet-server/cf087f10c8726157/out/migrations-cf087f10c8726157)
+
+running 14 tests
+test invitations_store_digest_only ... ok
+test devices_carry_presence_evidence_timestamps ... ok
+test users_carry_totp_columns ... ok
+test foreign_keys_reject_orphan_device ... ok
+test config_revisions_are_keyed_by_network_and_revision ... ok
+test agent_tokens_store_digest_only_with_unique_hash ... ok
+test segment_default_migration_repairs_missing_rows_and_assignments ... ok
+test migration_017_adds_labels_and_task_required_labels_columns ... ok
+test migrations_are_idempotent_across_reopens ... ok
+test api_tokens_store_digest_only_with_scopes ... ok
+test sessions_store_digest_only_with_unique_hash ... ok
+test devices_enforce_unique_name_and_virtual_ip ... ok
+test migrations_create_all_core_tables ... ok
+test schema_stores_no_private_key_material ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
+
+     Running tests/observability.rs (target/debug/build/meshlet-server/74268c56d467e6f0/out/observability-74268c56d467e6f0)
+
+running 6 tests
+test control_plane_counters_reflect_operations ... ok
+test route_conflict_counter_counts_only_conflicts ... ok
+test metrics_endpoint_requires_authentication ... ok
+test access_log_lines_carry_route_template_and_status ... ok
+test data_plane_gauges_are_computed_from_state ... ok
+test auth_events_are_structured ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.60s
+
+     Running tests/peers_endpoints.rs (target/debug/build/meshlet-server/43e5bc08df1f9183/out/peers_endpoints-43e5bc08df1f9183)
+
+running 15 tests
+test device_list_keeps_observed_endpoint_but_omits_public_when_private ... ok
+test agent_scoped_endpoints_excludes_self_and_unreported ... ok
+test agent_scoped_endpoints_uses_the_tokens_device_without_a_network_path ... ok
+test same_lan_observation_never_fabricates_a_public_candidate ... ok
+test trusted_proxy_real_ip_fallback_when_no_forwarded_for ... ok
+test device_without_report_is_excluded ... ok
+test device_list_exposes_observed_and_public_endpoints ... ok
+test peers_endpoints_rejects_wrong_network ... ok
+test heartbeat_link_statuses_surface_in_the_devices_view ... ok
+test public_observation_yields_public_candidate_after_lan ... ok
+test no_forwarded_header_falls_back_to_socket ... ok
+test peers_endpoints_requires_a_valid_agent_token ... ok
+test peers_endpoints_returns_ordered_peers_excluding_self ... ok
+test trusted_proxy_forwarded_for_is_honored ... ok
+test untrusted_source_ignores_forwarded_headers ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.25s
+
+     Running tests/presence.rs (target/debug/build/meshlet-server/eb9d3d4d6c536284/out/presence-eb9d3d4d6c536284)
+
+running 8 tests
+test repeated_heartbeat_keeps_token_valid_and_state_accumulates ... ok
+test device_before_any_heartbeat_is_offline_with_enrollment_source ... ok
+test heartbeat_requires_valid_agent_token ... ok
+test heartbeat_without_handshake_field_still_reports ... ok
+test heartbeat_marks_device_online_with_agent_source ... ok
+test unknown_path_stays_404_not_401_with_agent_token ... ok
+test heartbeat_rejects_malformed_handshake_timestamp ... ok
+test handshake_only_evidence_is_tunnel_only_not_online ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.48s
+
+     Running tests/publish.rs (target/debug/build/meshlet-server/5428c8d9b26f6744/out/publish-5428c8d9b26f6744)
+
+running 12 tests
+test persistence::every_publish_write_leaves_an_audit_row ... ok
+test auth::forward_lifecycle_and_bearer_tokens_are_never_echoed ... ok
+test probe_dns::probe_validation_rejects_bad_targets ... ok
+test routes::http_route_lifecycle_and_duplicate_rejected ... ok
+test routes::http_route_shares_one_listener_and_mode_per_device ... ok
+test auth::writes_require_write_user_and_csrf ... ok
+test persistence::device_plan_carries_the_publish_segment ... ok
+test routes::port_conflict_is_judged_per_device ... ok
+test probe_dns::probe_health_report_is_guarded_by_device_id ... ok
+test probe_dns::dns_records_share_one_socket_per_device ... ok
+test routes::tls_passthrough_rejects_capabilities_it_cannot_enforce ... ok
+test persistence::publish_objects_restore_after_restart_and_ids_are_not_reused ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.20s
+
+     Running tests/publish_check.rs (target/debug/build/meshlet-server/bb479c5f090f0e9f/out/publish_check-bb479c5f090f0e9f)
+
+running 2 tests
+test authorized_source_is_allowed ... ok
+test unauthorized_source_is_denied_without_error ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.19s
+
+     Running tests/recovery.rs (target/debug/build/meshlet-server/050d6cdb3cc5f236/out/recovery-050d6cdb3cc5f236)
+
+running 5 tests
+test deleted_route_id_is_never_reused_after_restart ... ok
+test presence_is_conservative_after_restart ... ok
+test restart_rebuilds_state_field_by_field ... ok
+test interrupted_applying_lands_failed_after_restart ... ok
+test pending_registrations_and_bootstrap_tokens_survive_restart ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.68s
+
+     Running tests/release_index.rs (target/debug/build/meshlet-server/49e36da29ffa4340/out/release_index-49e36da29ffa4340)
+
+running 2 tests
+test release_index_endpoint_serves_client_parseable_document ... ok
+test release_index_endpoint_defaults_to_empty_document ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests/revisions.rs (target/debug/build/meshlet-server/ec2381f1c475f309/out/revisions-ec2381f1c475f309)
+
+running 18 tests
+test rollback_touches_only_the_failed_revision_it_is_given ... ok
+test revision_numbering_is_independent_across_networks ... ok
+test rollback_without_backend_stays_unconfirmed_with_diagnostics ... ok
+test replaying_old_rolled_back_revision_does_not_settle_new_pending_routes ... ok
+test enroll_records_next_revision_with_changed_desired_hash ... ok
+test reapplying_an_applied_revision_is_idempotent_at_the_api ... ok
+test concurrent_mutations_get_unique_contiguous_revision_numbers ... ok
+test concurrent_applies_are_serialized_per_network ... ok
+test create_network_records_pending_revision_and_never_claims_effective ... ok
+test failing_kernel_apply_is_tracked_and_visible ... ok
+test reapplying_a_failed_revision_is_a_conflict ... ok
+test apply_without_backend_fails_visibly_everywhere ... ok
+test apply_and_rollback_require_session_and_csrf ... ok
+test old_pending_and_applied_revisions_cannot_publish_new_resources ... ok
+test rolling_back_a_superseded_revision_is_refused_and_backend_is_untouched ... ok
+test unknown_network_and_unknown_revision_are_404 ... ok
+test slow_kernel_apply_across_networks_runs_in_parallel ... ok
+test slow_kernel_apply_keeps_queries_and_other_networks_responsive ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.91s
+
+     Running tests/routes.rs (target/debug/build/meshlet-server/cf32bc5adc41850d/out/routes-cf32bc5adc41850d)
+
+running 12 tests
+test create_route_records_pending_revision_and_carries_status ... ok
+test delete_route_removes_it_and_records_a_revision ... ok
+test unknown_network_is_404_for_all_route_operations ... ok
+test gateway_must_be_an_active_device_of_the_same_network ... ok
+test host_forward_creates_and_removes_a_single_host_unit ... ok
+test overlapping_destination_in_same_network_is_conflict ... ok
+test destination_must_parse_and_not_overlap_the_overlay ... ok
+test list_and_detail_are_scoped_to_the_network ... ok
+test rejected_route_create_overwrites_nothing ... ok
+test route_writes_require_write_scope_and_csrf ... ok
+test host_forward_conflicts_do_not_write_partial_state ... ok
+test dual_alias_routes_share_the_same_real_lan ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.30s
+
+     Running tests/segments.rs (target/debug/build/meshlet-server/38eaa207fe94246b/out/segments-38eaa207fe94246b)
+
+running 6 tests
+test segment_writes_require_write_credentials_and_csrf ... ok
+test create_and_list_network_scoped_segments ... ok
+test grant_validation_is_scoped_and_rejects_duplicates ... ok
+test segment_validation_rejects_unknown_namespaced_or_overlapping_segments ... ok
+test grant_lifecycle_only_affects_hash_when_applied ... ok
+test segments_and_grants_survive_backup_reload ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.55s
+
+     Running tests/single_instance/main.rs (target/debug/build/meshlet-server/6dc8c71492c87ae9/out/single_instance-6dc8c71492c87ae9)
+
+running 8 tests
+test revocation::revoked_device_cannot_reauthorize_its_stale_plan ... ok
+test hub_restart::hub_key_rotation_converges_devices_after_restart ... ok
+test route_cascade::deleting_a_lan_route_cascades_managed_kernel_objects ... ok
+test revocation::rolling_back_a_failed_revoke_does_not_reopen_access ... ok
+test hub_restart::hub_reboot_rebuilds_managed_kernel_state_by_identity ... ok
+test backup_restore::restoring_a_backup_reconverges_the_kernel ... ok
+test forwarding::host_forward_agent_roundtrip_sources_and_cleanup ... ok
+test isolation::two_networks_isolate_reconcile_and_rollback_on_one_hub has been running for over 60 seconds
+test isolation::two_networks_isolate_reconcile_and_rollback_on_one_hub ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 75.82s
+
+     Running tests/status.rs (target/debug/build/meshlet-server/f71b2720cf2fd387/out/status-f71b2720cf2fd387)
+
+running 3 tests
+test status_payload_matches_contract_type ... ok
+test unknown_route_is_404_not_500 ... ok
+test status_endpoint_returns_ok_envelope ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests/task_dispatch.rs (target/debug/build/meshlet-server/1dcb46c009030df2/out/task_dispatch-1dcb46c009030df2)
+
+running 10 tests
+test stale_result_does_not_overwrite_terminal_state ... ok
+test auto_id_skips_collision_with_explicit_id ... ok
+test assign_foreign_network_id_is_not_found ... ok
+test user_confirm_and_retry_lifecycle ... ok
+test task_list_requires_authentication ... ok
+test dispatch_rejects_unknown_or_inactive_target ... ok
+test agent_endpoints_require_valid_token ... ok
+test dispatch_lifecycle_and_redispatch_idempotency ... ok
+test label_routed_dispatch_and_labels_endpoint ... ok
+test deep_chain_redispatch_respects_budget ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.01s
+
+     Running tests/transaction_boundary.rs (target/debug/build/meshlet-server/25cdcc719fc44d84/out/transaction_boundary-25cdcc719fc44d84)
+
+running 2 tests
+test audit_failure_rolls_back_all_business_resources ... ok
+test write_failures_preserve_memory_db_and_allow_retry ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.27s
+
+     Running tests/update_manifest.rs (target/debug/build/meshlet-server/403832a5945fd3c1/out/update_manifest-403832a5945fd3c1)
+
+running 1 test
+test update_manifest_is_public_and_reports_workspace_version ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running unittests src/lib.rs (target/debug/build/meshlet-store/2031922430a127e1/out/meshlet_store-2031922430a127e1)
+
+running 3 tests
+test tests::duplicate_revision_is_rejected_without_new_outbox_rows ... ok
+test tests::revision_and_outbox_are_persisted_atomically ... ok
+test tests::unacked_messages_survive_database_reopen ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/main.rs (target/debug/build/meshlet-tray/1989c6c061cef7a1/out/meshlet_tray-1989c6c061cef7a1)
+
+running 39 tests
+test config_io::tests::config_path_matches_install_script_convention ... ok
+test config_io::tests::save_config_handles_missing_optional_keys ... ok
+test config_io::tests::state_dir_matches_install_script_convention ... ok
+test config_io::tests::save_config_preserves_agent_managed_keys ... ok
+test exit_guard::tests::const_compare_covers_equal_diff_and_length_mismatch ... ok
+test exit_guard::tests::guard_path_matches_state_tray_convention ... ok
+test exit_guard::tests::hex_roundtrip_and_rejects_bad_input ... ok
+test exit_guard::tests::hash_is_salted_and_deterministic_per_salt ... ok
+test exit_guard::tests::corrupt_guard_file_never_locks_quit ... ok
+test i18n::tests::menu_texts_zh_and_en_cover_same_items ... ok
+test exit_guard::tests::old_version_guard_file_is_ignored ... ok
+test i18n::tests::peers_summary_counts_connected ... ok
+test i18n::tests::summary_line_appends_peer_counts_only_when_known ... ok
+test i18n::tests::tier_label_defaults_to_zh_for_unknown_lang ... ok
+test i18n::tests::tray_lang_mirror_defaults_to_chinese ... ok
+test i18n::tests::tray_lang_path_matches_state_dir_convention ... ok
+test state::tests::goto_zone_js_rejects_non_whitelisted_zones ... ok
+test state::tests::goto_zone_js_quotes_whitelisted_zones ... ok
+test state::tests::icon_for_state_prefers_16px_variant ... ok
+test state::tests::state_tier_maps_agent_states ... ok
+test state::tests::tunnel_interface_matches_install_conventions ... ok
+test state::tests::state_tier_maps_real_producer_strings ... ok
+test tests::tray_activate_due_allows_events_after_window ... ok
+test tests::tray_activate_due_allows_first_activation ... ok
+test tests::tray_activate_due_swallows_events_within_window ... ok
+test tests::tray_activate_sequence_first_true_then_false ... ok
+test windows::tests::dark_background_is_opaque_and_matches_dom_root ... ok
+test exit_guard::tests::set_verify_clear_lifecycle_requires_current_password ... ok
+test windows::tests::focus_loss_after_guard_hides ... ok
+test windows::tests::focus_loss_before_reveal_does_not_hide ... ok
+test windows::tests::focus_loss_without_reveal_does_not_hide ... ok
+test windows::tests::focus_loss_inside_guard_does_not_hide ... ok
+test windows::tests::toggle_does_not_hide_minimized_window ... ok
+test windows::tests::toggle_hides_only_visible_unminimized_window ... ok
+test windows::tests::toggle_reveals_hidden_window ... ok
+test windows::tests::exit_guard_window_is_built_when_missing ... ok
+test tests::second_instance_focus_builds_settings_window_when_missing ... ok
+test tests::second_instance_focus_reuses_existing_settings_window ... ok
+test windows::tests::exit_guard_window_is_reused_when_present ... ok
+
+test result: ok. 39 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/meshlet-updater/e8af77d34789f40d/out/meshlet_updater-e8af77d34789f40d)
+
+running 35 tests
+test channel::tests::all_candidates_unparseable_offers_nothing ... ok
+test channel::tests::channel_parse_and_serde_round_trip ... ok
+test channel::tests::dev_channel_ignores_stable_releases ... ok
+test channel::tests::empty_index_is_up_to_date ... ok
+test channel::tests::garbage_candidates_are_skipped_good_ones_still_win ... ok
+test channel::tests::equal_and_lower_versions_are_not_offered ... ok
+test channel::tests::index_json_round_trip_keeps_channel_tags ... ok
+test channel::tests::highest_same_channel_wins ... ok
+test channel::tests::same_channel_newer_version_is_available_with_url_and_digest ... ok
+test channel::tests::malformed_index_body_parses_to_none ... ok
+test channel::tests::semver_prerelease_precedence_is_obeyed ... ok
+test channel::tests::stable_channel_ignores_dev_releases ... ok
+test channel::tests::unparseable_current_version_is_indeterminate ... ok
+test check::tests::available_decision_sets_pending_and_status ... ok
+test check::tests::due_again_after_interval_elapses ... ok
+test check::tests::failed_check_keeps_pending ... ok
+test check::tests::handoff_before_download_is_refused ... ok
+test check::tests::indeterminate_check_keeps_pending_too ... ok
+test check::tests::mark_downloaded_without_pending_is_an_error ... ok
+test check::tests::never_checked_is_due_immediately ... ok
+test check::tests::not_due_inside_interval ... ok
+test check::tests::check_state_round_trips_through_json ... ok
+test check::tests::stage_progression_detected_to_downloaded_to_handed_off ... ok
+test check::tests::uptodate_decision_clears_stale_pending ... ok
+test check::tests::zero_interval_checks_every_time ... ok
+test check::tests::missing_or_newer_schema_reads_as_none ... ok
+test tests::clear_marker_is_idempotent ... ok
+test check::tests::verify_sha256_accepts_exact_digest_and_rejects_the_rest ... ok
+test tests::apply_replacement_swaps_with_backup ... ok
+test tests::orchestrate_refuses_while_agent_alive ... ok
+test tests::plan_rejects_wrong_staging_directory ... ok
+test tests::orchestrate_failed_start_leaves_marker ... ok
+test tests::marker_round_trips_and_rejects_newer_schema ... ok
+test tests::orchestrate_user_hosting_does_not_touch_service ... ok
+test tests::orchestrate_service_order_is_stop_replace_start_clear ... ok
+
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests meshlet_agent
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests meshlet_api_types
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests meshlet_commands
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests meshlet_config
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests meshlet_domain
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests meshlet_executor
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests meshlet_local_ipc
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests meshlet_netdriver
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests meshlet_network
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests meshlet_operations
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests meshlet_planner
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests meshlet_publish
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests meshlet_server
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests meshlet_store
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests meshlet_updater
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

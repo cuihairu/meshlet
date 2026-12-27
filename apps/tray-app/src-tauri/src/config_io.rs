@@ -845,13 +845,15 @@ mod tests {
 
     #[test]
     fn state_dir_matches_install_script_convention() {
-        let got = state_dir_from_local(r"C:\ProgramData");
+        // Path::join uses the host separator, so normalise before comparing
+        // against the Windows convention asserted by the install script.
+        let got = state_dir_from_local(r"C:\ProgramData").replace('/', r"\");
         assert_eq!(got, r"C:\ProgramData\meshlet\state");
     }
 
     #[test]
     fn config_path_matches_install_script_convention() {
-        let got = config_path_from_local(r"C:\ProgramData");
+        let got = config_path_from_local(r"C:\ProgramData").replace('/', r"\");
         assert_eq!(got, r"C:\ProgramData\meshlet\agent.toml");
     }
 

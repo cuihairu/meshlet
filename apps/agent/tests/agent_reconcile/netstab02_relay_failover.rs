@@ -78,6 +78,7 @@ fn agent_for(node: &Node, state_dir: &str, server_url: &str) -> Agent {
         device_token: Some("test-token".into()),
         bootstrap_token: None,
         device_name: None,
+        services: meshlet_config::ServicesConfig::default(),
         tray: meshlet_config::TrayConfig::OFF,
         upgrade: meshlet_config::UpgradeConfig::default(),
         dataplane: DataplaneConfig {

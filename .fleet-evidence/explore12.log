@@ -1,0 +1,23 @@
+=== restore decision sites ===
+apps/agent/src/agent/reconcile.rs:17:        let last_good = match ledger.as_ref() {
+apps/agent/src/agent/reconcile.rs:18:            Ok(entry) => entry.last_good_plan.clone(),
+apps/agent/src/agent/reconcile.rs:167:                    last_good.as_ref(),
+apps/agent/src/agent/reconcile.rs:178:                last_good.as_ref(),
+apps/agent/src/agent/reconcile.rs:203:                last_good.as_ref(),
+apps/agent/src/agent/reconcile.rs:213:                    last_good.as_ref(),
+apps/agent/src/agent/reconcile.rs:219:                last_good.as_ref(),
+apps/agent/src/agent/reconcile.rs:308:        last_good: Option<&DevicePlan>,
+apps/agent/src/agent/reconcile.rs:311:        match last_good {
+apps/agent/src/agent/reconcile.rs:313:            Some(last_good) => {
+apps/agent/src/agent/reconcile.rs:316:                    last_good,
+apps/agent/src/agent/reconcile.rs:322:                        let restored = self
+apps/agent/src/agent/reconcile.rs:324:                            .device_plan_matches_sync(last_good, &direct_keys)
+apps/agent/src/agent/reconcile.rs:326:                        match restored {
+apps/agent/src/agent/reconcile.rs:330:                                "restored the last successful device plan"
+apps/agent/src/agent/reconcile.rs:332:                            // NET-STAB-01: count the restore (a failed transition
+apps/agent/src/agent/reconcile.rs:333:                            // rolled back to the last-good plan and the readback
+apps/agent/src/agent/reconcile.rs:335:                            self.slo.note_last_good_restore();
+apps/agent/src/agent/reconcile.rs:336:                            format!("{transition_error}; restored last good plan")
+apps/agent/src/agent/reconcile.rs:339:                            "{transition_error}; restore failed: kernel readback did not match last good plan"
+=== fail_transition ===
+306:    pub(super) fn fail_transition(

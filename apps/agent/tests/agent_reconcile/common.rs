@@ -610,6 +610,7 @@ pub(crate) fn agent_in(node: &Node, state_dir: &str) -> Agent {
         device_token: Some("test-token".into()),
         bootstrap_token: None,
         device_name: None,
+        services: meshlet_config::ServicesConfig::default(),
         tray: meshlet_config::TrayConfig::OFF,
         upgrade: meshlet_config::UpgradeConfig::default(),
         dataplane: DataplaneConfig {
@@ -658,6 +659,7 @@ pub(crate) fn agent_in_direct_with_trusted_underlays(
         device_token: Some(token.into()),
         bootstrap_token: None,
         device_name: None,
+        services: meshlet_config::ServicesConfig::default(),
         tray: meshlet_config::TrayConfig::OFF,
         upgrade: meshlet_config::UpgradeConfig::default(),
         dataplane: DataplaneConfig {

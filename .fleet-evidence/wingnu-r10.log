@@ -1,0 +1,16 @@
+warning: unused workspace dependency `tracing-appender`
+  --> Cargo.toml:38:1
+   |
+38 | tracing-appender = "0.2"
+   | ^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `tracing-appender`
+warning: workspace (manifest) generated 1 warning
+   Compiling meshlet-agent v0.1.0 (/home/cui/workspaces/meshlet/apps/agent)
+warning: meshlet-agent@0.1.0: skipping exe icon embedding: host is not Windows
+warning: meshlet-server@0.1.0: skipping exe icon embedding: host is not Windows
+   Compiling meshlet-tray v0.1.0 (/home/cui/workspaces/meshlet/apps/tray-app/src-tauri)
+warning: meshlet-cli@0.1.0: skipping exe icon embedding: host is not Windows
+    Checking meshlet-server v0.1.0 (/home/cui/workspaces/meshlet/apps/server)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.14s

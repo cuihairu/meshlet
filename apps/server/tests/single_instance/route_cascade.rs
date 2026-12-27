@@ -116,6 +116,7 @@ async fn deleting_a_lan_route_cascades_managed_kernel_objects() {
         device_token: Some(boot.tokens[0].clone()),
         bootstrap_token: None,
         device_name: None,
+        services: meshlet_config::ServicesConfig::default(),
         tray: meshlet_config::TrayConfig::OFF,
         upgrade: meshlet_config::AgentConfig::default().upgrade,
         dataplane: meshlet_config::DataplaneConfig {

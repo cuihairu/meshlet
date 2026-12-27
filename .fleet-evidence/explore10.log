@@ -1,0 +1,36 @@
+=== Timestamp API ===
+=== fetch_plan callers ===
+apps/agent/src/agent/mod.rs:614:        let plan = match server::fetch_plan(&self.server_url, &self.token) {
+apps/agent/src/server.rs:47:pub fn fetch_plan(server_url: &str, token: &str) -> Result<DevicePlan, String> {
+=== ControlPlaneHealth struct ===
+pub struct ControlPlaneHealth {
+    /// Last successful plan pull (Unix ms; `None` = none since boot).
+    pub last_plan_fetch_ok_at_ms: Option<u64>,
+    /// Age of that success (seconds).
+    pub last_plan_fetch_ok_age_secs: Option<u64>,
+    /// Last successful heartbeat delivery (Unix ms).
+    pub last_heartbeat_ok_at_ms: Option<u64>,
+    /// Age of that success (seconds).
+    pub last_heartbeat_ok_age_secs: Option<u64>,
+    /// Failed plan pulls since boot.
+    pub plan_fetch_failures_total: u64,
+    /// Failed heartbeat deliveries since boot.
+    pub heartbeat_failures_total: u64,
+}
+
+/// Config-apply and last-good recovery state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigStats {
+    /// Whether a last-good plan exists in the applied ledger (the rollback source).
+    pub last_good_plan_present: bool,
+    /// Ledger timestamp of the last successful apply (RFC3339 UTC; persistent across restarts).
+    pub last_apply_at: String,
+    /// Successful kernel replays since boot.
+    pub applies_total: u64,
+    /// Failed kernel replays since boot.
+    pub apply_failures_total: u64,
+    /// Last successful apply since boot (Unix ms).
+    pub last_apply_ok_at_ms: Option<u64>,
+    /// Last failed apply since boot (Unix ms).
+    pub last_apply_fail_at_ms: Option<u64>,
+    /// Last-good restorations since boot.

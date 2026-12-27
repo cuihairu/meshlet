@@ -1,0 +1,30 @@
+test corrupt_ledger_cleans_kernel_owned_objects_and_keeps_foreign ... ok
+test missing_ledger_cleans_kernel_owned_objects_and_keeps_foreign ... ok
+test deleted_mapping_replays_after_restart ... ok
+test a_matching_ledger_does_not_shield_kernel_drift ... ok
+test a_half_applied_route_change_from_a_killed_apply_converges ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.69s
+
+     Running tests/mcp_loopback.rs (target/debug/build/meshlet-agent/86f8f739d1928c44/out/mcp_loopback-86f8f739d1928c44)
+
+running 1 test
+test mcp_serves_read_only_facts_over_loopback_and_cleans_up ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/plan_recovery.rs (target/debug/build/meshlet-agent/6a0fac476814d7a5/out/plan_recovery-6a0fac476814d7a5)
+
+running 3 tests
+test route_failure_recovers_last_good_plan_and_keeps_foreign_objects ... ok
+test tunnel_failure_recovers_last_good_plan_and_keeps_receipt_failed ... ok
+test nat_failure_recovers_last_good_plan_and_retries_converge ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.14s
+
+   Doc-tests meshlet_agent
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

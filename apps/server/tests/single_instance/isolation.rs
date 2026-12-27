@@ -289,6 +289,7 @@ async fn two_networks_isolate_reconcile_and_rollback_on_one_hub() {
         device_token: Some(tokens[0].clone()),
         bootstrap_token: None,
         device_name: None,
+        services: meshlet_config::ServicesConfig::default(),
         tray: meshlet_config::TrayConfig::OFF,
         upgrade: meshlet_config::AgentConfig::default().upgrade,
         dataplane: meshlet_config::DataplaneConfig {

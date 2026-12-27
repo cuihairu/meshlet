@@ -1,0 +1,93 @@
+}
+
+pub(crate) const ALIAS_OWNER: &str = "meshlet alias al-1";
+
+// ---------------------------------------------------------------- agent assembly
+
+/// Run an agent instance inside a netns (the backend is injected into the netns; the private key is injected locally per ADR-010).
+pub(crate) fn agent_in(node: &Node, state_dir: &str) -> Agent {
+    let config = AgentConfig {
+        server_url: "http://127.0.0.1:1".into(),
+        state_dir: state_dir.into(),
+        device_token: Some("test-token".into()),
+        bootstrap_token: None,
+        device_name: None,
+        tray: meshlet_config::TrayConfig::OFF,
+        upgrade: meshlet_config::UpgradeConfig::default(),
+        dataplane: DataplaneConfig {
+            enabled: true,
+            ..DataplaneConfig::default()
+        },
+        ssh_config_sync: meshlet_config::SshConfigSyncConfig::OFF,
+        mcp: meshlet_config::McpConfig::OFF,
+    };
+    let backend = LinuxNetworkBackend::new()
+        .with_netns(&node.netns)
+        .with_sudo()
+        .with_interface("wg0");
+    Agent::with_backend(config, Some(node.private_key.clone()), backend)
+}
+
+pub(crate) fn temp_state_dir(name: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("meshlet-agent-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir.to_string_lossy().to_string()
+}
+
+/// An agent with direct-connect config (§12): `direct_connect.enabled` plus a fixed `listen_port` —
+/// reconcile binds the wg interface to that port, which is what direct peers send packets to.
+pub(crate) fn agent_in_direct(
+    node: &Node,
+    state_dir: &str,
+    listen_port: u16,
+    server_url: &str,
+    token: &str,
+) -> Agent {
+    agent_in_direct_with_trusted_underlays(node, state_dir, listen_port, server_url, token, &[])
+}
+
+pub(crate) fn agent_in_direct_with_trusted_underlays(
+    node: &Node,
+    state_dir: &str,
+    listen_port: u16,
+    server_url: &str,
+    token: &str,
+    trusted_underlays: &[&str],
+) -> Agent {
+    let config = AgentConfig {
+        server_url: server_url.into(),
+        state_dir: state_dir.into(),
+        device_token: Some(token.into()),
+        bootstrap_token: None,
+        device_name: None,
+        tray: meshlet_config::TrayConfig::OFF,
+        upgrade: meshlet_config::UpgradeConfig::default(),
+        dataplane: DataplaneConfig {
+            enabled: true,
+=== plan_recovery agent() ===
+
+    fn backend(&self) -> LinuxNetworkBackend {
+        LinuxNetworkBackend::new()
+            .with_netns(&self.ns.0)
+            .with_sudo()
+            .with_interface("wg0")
+    }
+
+    fn agent(&self) -> Agent {
+        let config = AgentConfig {
+            server_url: "http://127.0.0.1:1".into(),
+            state_dir: self.state_dir.clone(),
+            device_token: Some("test-token".into()),
+            bootstrap_token: None,
+            device_name: None,
+            tray: TrayConfig::OFF,
+            dataplane: DataplaneConfig {
+                enabled: true,
+                ..DataplaneConfig::default()
+            },
+            upgrade: meshlet_config::UpgradeConfig::default(),
+            ssh_config_sync: meshlet_config::SshConfigSyncConfig::OFF,
+            mcp: meshlet_config::McpConfig::OFF,
+        };
+        Agent::with_backend(config, Some(self.private_key.clone()), self.backend())
+    }

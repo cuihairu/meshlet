@@ -1,0 +1,32 @@
+warning: unused workspace dependency `tracing-appender`
+  --> Cargo.toml:39:1
+   |
+39 | tracing-appender = "0.2"
+   | ^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `tracing-appender`
+warning: workspace (manifest) generated 1 warning
+   Compiling meshlet-domain v0.1.0 (/home/cui/workspaces/meshlet/crates/meshlet-domain)
+   Compiling meshlet-agent v0.1.0 (/home/cui/workspaces/meshlet/apps/agent)
+   Compiling meshlet-publish v0.1.0 (/home/cui/workspaces/meshlet/crates/meshlet-publish)
+   Compiling meshlet-updater v0.1.0 (/home/cui/workspaces/meshlet/crates/meshlet-updater)
+   Compiling meshlet-config v0.1.0 (/home/cui/workspaces/meshlet/crates/meshlet-config)
+   Compiling meshlet-netdriver v0.1.0 (/home/cui/workspaces/meshlet/crates/meshlet-netdriver)
+   Compiling meshlet-network v0.1.0 (/home/cui/workspaces/meshlet/crates/meshlet-network)
+   Compiling meshlet-netjournal v0.1.0 (/home/cui/workspaces/meshlet/crates/meshlet-netjournal)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 25.28s
+     Running tests/agent_reconcile.rs (target/debug/build/meshlet-agent/6fb038398af0d91c/out/agent_reconcile-6fb038398af0d91c)
+
+running 8 tests
+test direct_connect::agent_direct_connect_establishes_and_falls_back_to_hub ... ok
+test direct_connect::agent_trusted_underlay_establishes_direct_connect ... ok
+test netstab03_trust_gate::netstab03_voided_authorization_withholds_last_good_restore ... ok
+test netstab06_arbitration::netstab06_arbitration_under_real_blackholes ... ok
+test netstab08_lifecycle::netstab08_corrupt_ledgers_sweep_foreign_peer ... ok
+test netstab08_lifecycle::netstab08_corrupt_state_replays_clean ... ok
+test netstab08_lifecycle::netstab08_restart_converges_without_replay ... ok
+test plan_replay::agent_applies_the_plan_and_replays_after_a_reboot ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 174.39s
+

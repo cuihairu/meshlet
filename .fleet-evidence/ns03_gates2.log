@@ -1,0 +1,29 @@
+=== clippy ===
+   Compiling meshlet-agent v0.1.0 (/home/cui/workspaces/meshlet/apps/agent)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.16s
+=== agent full ===
+warning: unused workspace dependency `tracing-appender`
+  --> Cargo.toml:38:1
+   |
+38 | tracing-appender = "0.2"
+   | ^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `tracing-appender`
+warning: workspace (manifest) generated 1 warning
+   Compiling meshlet-agent v0.1.0 (/home/cui/workspaces/meshlet/apps/agent)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.48s
+     Running unittests src/lib.rs (target/debug/build/meshlet-agent/02723d9a16b7a8bc/out/meshlet_agent-02723d9a16b7a8bc)
+     Running unittests src/main.rs (target/debug/build/meshlet-agent/ac6498d080912fbe/out/meshlet_agent-ac6498d080912fbe)
+     Running tests/agent_reconcile.rs (target/debug/build/meshlet-agent/8effe07567ceea39/out/agent_reconcile-8effe07567ceea39)
+     Running tests/instance_lock.rs (target/debug/build/meshlet-agent/5f2c1b6f6ff669c5/out/instance_lock-5f2c1b6f6ff669c5)
+     Running tests/instance_lock_fork_window.rs (target/debug/build/meshlet-agent/32b6f95aad4873ac/out/instance_lock_fork_window-32b6f95aad4873ac)
+     Running tests/instance_lock_semantics.rs (target/debug/build/meshlet-agent/2273ec6958703eeb/out/instance_lock_semantics-2273ec6958703eeb)
+     Running tests/ledger_recovery.rs (target/debug/build/meshlet-agent/a6d2d770238d3e93/out/ledger_recovery-a6d2d770238d3e93)
+     Running tests/mcp_loopback.rs (target/debug/build/meshlet-agent/86f8f739d1928c44/out/mcp_loopback-86f8f739d1928c44)
+     Running tests/plan_recovery.rs (target/debug/build/meshlet-agent/6a0fac476814d7a5/out/plan_recovery-6a0fac476814d7a5)
+   Doc-tests meshlet_agent
+10
+=== workspace ===
+84
+exit=0

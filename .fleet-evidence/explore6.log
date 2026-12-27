@@ -1,0 +1,15 @@
+=== direct_report callers ===
+apps/agent/src/agent/heartbeat.rs:27:        let direct = self.direct_report();
+=== is_private_ip / EndpointKind ===
+crates/meshlet-domain/src/presence/p2p/endpoint.rs:79:pub fn is_private_ip(ip: Ipv4Addr) -> bool {
+=== heartbeat tests exist? ===
+apps/agent/src/lan_discovery.rs:380:mod tests {
+=== Agent struct fields region ===
+179:    last_desktop_state: std::cell::RefCell<Option<TrayState>>,
+213:    lan_discovery: Option<crate::lan_discovery::LanDiscoveryRuntime>,
+383:        let lan_discovery = if dc.enabled && dc.lan_discovery {
+394:                Some(key) => crate::lan_discovery::LanDiscoveryRuntime::start(
+395:                    dc.lan_discovery_port,
+399:                    dc.lan_discovery_psk.clone(),
+422:            last_desktop_state: std::cell::RefCell::new(None),
+436:            lan_discovery,

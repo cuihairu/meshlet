@@ -1007,6 +1007,7 @@ pub(crate) fn tick_agent(
         device_token: Some(token.to_string()),
         bootstrap_token: None,
         device_name: None,
+        services: meshlet_config::ServicesConfig::default(),
         tray: meshlet_config::TrayConfig::OFF,
         upgrade: meshlet_config::AgentConfig::default().upgrade,
         dataplane: meshlet_config::DataplaneConfig {

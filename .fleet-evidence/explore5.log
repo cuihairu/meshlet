@@ -1,0 +1,25 @@
+=== lan_addresses_sync callers ===
+apps/agent/src/agent/mod.rs:388:                .lan_addresses_sync()
+apps/agent/src/agent/heartbeat.rs:64:            self.backend.lan_addresses_sync().unwrap_or_default(),
+crates/meshlet-netdriver/src/linux/operations.rs:114:    pub fn lan_addresses_sync(&self) -> Result<Vec<Ipv4Addr>, NetworkError> {
+crates/meshlet-netdriver/src/linux/operations.rs:128:    /// decision): same source as [`lan_addresses_sync`], but keeping the prefix
+crates/meshlet-netdriver/src/linux/operations.rs:147:    /// [`lan_addresses_sync`] this intentionally includes virtual overlay
+crates/meshlet-netdriver/src/macos/system.rs:151:    pub fn lan_addresses_sync(&self) -> Result<Vec<Ipv4Addr>, NetworkError> {
+crates/meshlet-netdriver/src/macos/system.rs:152:        self.base.lan_addresses_sync()
+crates/meshlet-netdriver/src/unsupported.rs:135:    pub fn lan_addresses_sync(&self) -> Result<Vec<Ipv4Addr>, NetworkError> {
+crates/meshlet-network/src/windows/backend.rs:187:    /// [Self::lan_addresses_sync]). Without the adapter (it dies with the handle
+crates/meshlet-network/src/windows/backend.rs:287:    /// the same convention as [Self::lan_addresses_sync]).
+crates/meshlet-network/src/windows/backend.rs:353:    pub fn lan_addresses_sync(&self) -> Result<Vec<Ipv4Addr>, NetworkError> {
+crates/meshlet-network/src/windows/backend.rs:367:    /// [`Self::lan_addresses_sync`], but keeping the prefix length (same-segment
+crates/meshlet-network/src/windows/backend.rs:390:    /// interfaces (unlike [`Self::lan_addresses_sync`]) — but only addresses inside
+=== tick fn region ===
+apps/agent/src/agent/heartbeat.rs:6:use crate::agent::direct_report::direct_report_from;
+apps/agent/src/agent/heartbeat.rs:12:    pub(super) fn report_heartbeat(&self, plan: Option<&DevicePlan>) -> bool {
+apps/agent/src/agent/heartbeat.rs:13:        match self.heartbeat(plan) {
+apps/agent/src/agent/heartbeat.rs:25:    pub fn heartbeat(&self, plan: Option<&DevicePlan>) -> Result<(), String> {
+apps/agent/src/agent/heartbeat.rs:35:        server::heartbeat(
+apps/agent/src/agent/heartbeat.rs:62:        direct_report_from(
+apps/agent/src/agent/mod.rs:585:    pub fn tick(&mut self) -> Result<(), String> {
+apps/agent/src/agent/mod.rs:600:                self.slo.note_heartbeat(self.report_heartbeat(None));
+apps/agent/src/agent/mod.rs:649:        let control_ok = self.report_heartbeat(Some(&plan));
+apps/agent/src/agent/mod.rs:650:        self.slo.note_heartbeat(control_ok);

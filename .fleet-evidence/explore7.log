@@ -1,0 +1,21 @@
+=== Agent construction sites ===
+apps/agent/src/server.rs:35:pub(crate) fn http_agent() -> &'static ureq::Agent {
+apps/agent/src/agent/mod.rs:156:pub struct Agent {
+apps/agent/tests/plan_recovery.rs:168:    fn agent(&self) -> Agent {
+apps/agent/tests/ledger_recovery.rs:190:    fn agent(&self) -> Agent {
+apps/agent/tests/agent_reconcile/common.rs:557:pub(crate) fn agent_in(node: &Node, state_dir: &str) -> Agent {
+apps/agent/tests/agent_reconcile/common.rs:594:) -> Agent {
+apps/agent/tests/agent_reconcile/common.rs:605:) -> Agent {
+=== RefCell field area ===
+    /// on the first round).
+    last_direct_probe: Option<Instant>,
+    /// R-DIAG-2 direct-RTT background runtime: pings direct peers on its own
+    /// thread (does not block the tick).
+    direct_rtt: crate::direct_rtt::DirectRttRuntime,
+    /// Plan A LAN neighbour discovery runtime (`None` when disabled or socket
+    /// bind failed): broadcasts our direct face on the LAN and caches beacons
+    /// from neighbours. Beacons only enrich peers already authorized by the hub.
+    lan_discovery: Option<crate::lan_discovery::LanDiscoveryRuntime>,
+    /// MT-002 task channel: a background worker (its own thread pulls pending
+    /// tasks and ack → execute → receipt). The main-loop tick only submits via
+    /// [kick](crate::tasks::TaskRuntime::kick) and returns immediately, so a

@@ -1,0 +1,109 @@
+=== fmt ===
+Diff in /home/cui/workspaces/meshlet/apps/agent/src/agent/heartbeat.rs:215:
+             T0 + 30,
+         );
+         // DHCP handed out .21: advertised on the very next beacon without a restart.
+-        assert_eq!(ledger.live(T0 + 30), vec![lan("192.168.1.20"), lan("192.168.1.21")]);
++        assert_eq!(
++            ledger.live(T0 + 30),
++            vec![lan("192.168.1.20"), lan("192.168.1.21")]
++        );
+     }
+ 
+     #[test]
+Diff in /home/cui/workspaces/meshlet/apps/agent/src/agent/heartbeat.rs:223:
+         let mut ledger = EndpointLedger::new();
+         feed_endpoint_ledger(&mut ledger, &scan(&["192.168.1.20"]), PORT, T0);
+         for i in 1..4u64 {
+-            feed_endpoint_ledger(&mut ledger, &Err("enumerate failed".to_string()), PORT, T0 + i * 100);
++            feed_endpoint_ledger(
++                &mut ledger,
++                &Err("enumerate failed".to_string()),
++                PORT,
++                T0 + i * 100,
++            );
+         }
+         // Inside the TTL the last-known set still serves the beacon.
+-        assert_eq!(ledger.live(T0 + ENDPOINT_TTL_SECS - 1), vec![lan("192.168.1.20")]);
++        assert_eq!(
++            ledger.live(T0 + ENDPOINT_TTL_SECS - 1),
++            vec![lan("192.168.1.20")]
++        );
+         // Failures never re-stamp: past the TTL with no successful scan, quiet.
+         assert!(ledger.live(T0 + ENDPOINT_TTL_SECS).is_empty());
+     }
+Diff in /home/cui/workspaces/meshlet/apps/agent/src/agent/heartbeat.rs:243:
+         // The NIC holding .21 disappeared: this scan no longer lists it, yet the
+         // beacon must not drop it on that fact alone.
+         feed_endpoint_ledger(&mut ledger, &scan(&["192.168.1.20"]), PORT, T0 + 30);
+-        assert_eq!(ledger.live(T0 + 30), vec![lan("192.168.1.20"), lan("192.168.1.21")]);
+-        assert!(ledger.live(T0 + ENDPOINT_TTL_SECS - 1).contains(&lan("192.168.1.21")));
+-        assert!(!ledger.live(T0 + ENDPOINT_TTL_SECS).contains(&lan("192.168.1.21")));
++        assert_eq!(
++            ledger.live(T0 + 30),
++            vec![lan("192.168.1.20"), lan("192.168.1.21")]
++        );
++        assert!(ledger
++            .live(T0 + ENDPOINT_TTL_SECS - 1)
++            .contains(&lan("192.168.1.21")));
++        assert!(!ledger
++            .live(T0 + ENDPOINT_TTL_SECS)
++            .contains(&lan("192.168.1.21")));
+     }
+ 
+     #[test]
+Diff in /home/cui/workspaces/meshlet/apps/agent/src/agent/heartbeat.rs:256:
+         // served immediately, the old one lingers only until its own TTL.
+         feed_endpoint_ledger(&mut ledger, &scan(&["192.168.1.20"]), 52931, T0 + 60);
+         let live = ledger.live(T0 + 60);
+-        assert!(live.contains(&EndpointCandidate::lan("192.168.1.20".parse().unwrap(), 52931)));
++        assert!(live.contains(&EndpointCandidate::lan(
++            "192.168.1.20".parse().unwrap(),
++            52931
++        )));
+         assert!(live.contains(&lan("192.168.1.20")));
+         assert_eq!(ledger.expire(T0 + ENDPOINT_TTL_SECS), 1);
+         assert_eq!(
+Diff in /home/cui/workspaces/meshlet/apps/agent/src/agent/heartbeat.rs:263:
+             ledger.live(T0 + ENDPOINT_TTL_SECS),
+-            vec![EndpointCandidate::lan("192.168.1.20".parse().unwrap(), 52931)]
++            vec![EndpointCandidate::lan(
++                "192.168.1.20".parse().unwrap(),
++                52931
++            )]
+         );
+     }
+ 
+Diff in /home/cui/workspaces/meshlet/apps/agent/src/lan_discovery.rs:415:
+     ) -> Option<Self> {
+         Some(Self {
+             cache: Arc::new(Mutex::new(BTreeMap::new())),
+-            beacon: Arc::new(Mutex::new(LanBeacon::new(public_key, listen_port, addresses))),
++            beacon: Arc::new(Mutex::new(LanBeacon::new(
++                public_key,
++                listen_port,
++                addresses,
++            ))),
+             stop: Arc::new(AtomicBool::new(false)),
+             handle: None,
+             port: 0,
+Diff in /home/cui/workspaces/meshlet/apps/agent/src/lan_discovery.rs:696:
+ 
+         let mut beacon = LanBeacon::new("K".into(), 51820, vec!["192.168.1.5".parse().unwrap()]);
+         let signed = broadcast_payload(&mut beacon, b"psk", now).expect("non-empty broadcasts");
+-        assert!(beacon.ts == now && !beacon.sig.is_empty(), "signed for the MAC");
++        assert!(
++            beacon.ts == now && !beacon.sig.is_empty(),
++            "signed for the MAC"
++        );
+         let decoded = LanBeacon::decode(&signed).unwrap();
+         assert!(decoded.verify(b"psk", now));
+     }
+=== clippy all-targets ===
+warning: workspace (manifest) generated 1 warning
+   Compiling meshlet-agent v0.1.0 (/home/cui/workspaces/meshlet/apps/agent)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 13.09s
+=== windows-gnu check ===
+warning: meshlet-agent@0.1.0: skipping exe icon embedding: host is not Windows
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 7.60s
+gates done exit=0

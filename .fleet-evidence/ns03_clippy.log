@@ -1,0 +1,43 @@
+warning: unused workspace dependency `tracing-appender`
+  --> Cargo.toml:38:1
+   |
+38 | tracing-appender = "0.2"
+   | ^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `tracing-appender`
+warning: workspace (manifest) generated 1 warning
+    Checking meshlet-agent v0.1.0 (/home/cui/workspaces/meshlet/apps/agent)
+error: called `.err().expect()` on a `Result` value
+   --> apps/agent/src/server.rs:330:14
+    |
+330 |               .err()
+    |  ______________^
+331 | |             .expect("classified")
+    | |___________________^ help: try: `expect_err`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#err_expect
+    = note: `-D clippy::err-expect` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::err_expect)]`
+
+error: called `.err().expect()` on a `Result` value
+   --> apps/agent/src/server.rs:344:10
+    |
+344 |           .err()
+    |  __________^
+345 | |         .expect("classified")
+    | |_______________^ help: try: `expect_err`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#err_expect
+
+error: called `.err().expect()` on a `Result` value
+   --> apps/agent/src/server.rs:356:14
+    |
+356 |               .err()
+    |  ______________^
+357 | |             .expect("classified");
+    | |___________________^ help: try: `expect_err`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#err_expect
+
+error: could not compile `meshlet-agent` (lib test) due to 3 previous errors

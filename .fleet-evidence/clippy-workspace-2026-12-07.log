@@ -1,0 +1,43 @@
+warning: unused workspace dependency `tracing-appender`
+  --> Cargo.toml:39:1
+   |
+39 | tracing-appender = "0.2"
+   | ^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `tracing-appender`
+warning: workspace (manifest) generated 1 warning
+    Checking meshlet-domain v0.1.0 (/home/cui/workspaces/meshlet/crates/meshlet-domain)
+    Checking rusqlite v0.32.1
+    Checking meshlet-local-ipc v0.1.0 (/home/cui/workspaces/meshlet/crates/meshlet-local-ipc)
+   Compiling meshlet-agent v0.1.0 (/home/cui/workspaces/meshlet/apps/agent)
+   Compiling sqlx-sqlite v0.8.6
+    Checking meshlet-api-types v0.1.0 (/home/cui/workspaces/meshlet/crates/meshlet-api-types)
+   Compiling meshlet-server v0.1.0 (/home/cui/workspaces/meshlet/apps/server)
+   Compiling cssparser-macros v0.7.1
+    Checking meshlet-commands v0.1.0 (/home/cui/workspaces/meshlet/crates/meshlet-commands)
+   Compiling meshlet-cli v0.1.0 (/home/cui/workspaces/meshlet/apps/cli)
+    Checking meshlet-planner v0.1.0 (/home/cui/workspaces/meshlet/crates/meshlet-planner)
+    Checking meshlet-executor v0.1.0 (/home/cui/workspaces/meshlet/crates/meshlet-executor)
+   Compiling cssparser v0.37.0
+   Compiling selectors v0.38.0
+    Checking meshlet-publish v0.1.0 (/home/cui/workspaces/meshlet/crates/meshlet-publish)
+    Checking meshlet-updater v0.1.0 (/home/cui/workspaces/meshlet/crates/meshlet-updater)
+   Compiling dom_query v0.28.0
+    Checking meshlet-config v0.1.0 (/home/cui/workspaces/meshlet/crates/meshlet-config)
+   Compiling sqlx-macros-core v0.8.6
+    Checking meshlet-netdriver v0.1.0 (/home/cui/workspaces/meshlet/crates/meshlet-netdriver)
+   Compiling tauri-utils v2.10.2
+   Compiling sqlx-macros v0.8.6
+    Checking sqlx v0.8.6
+    Checking meshlet-store v0.1.0 (/home/cui/workspaces/meshlet/crates/meshlet-store)
+    Checking meshlet-network v0.1.0 (/home/cui/workspaces/meshlet/crates/meshlet-network)
+    Checking meshlet-netjournal v0.1.0 (/home/cui/workspaces/meshlet/crates/meshlet-netjournal)
+    Checking meshlet-operations v0.1.0 (/home/cui/workspaces/meshlet/crates/meshlet-operations)
+   Compiling tauri-build v2.7.4
+   Compiling tauri-codegen v2.7.4
+   Compiling tauri v2.12.5
+   Compiling tauri-macros v2.7.4
+   Compiling meshlet-tray v0.1.0 (/home/cui/workspaces/meshlet/apps/tray-app/src-tauri)
+    Checking tauri-plugin-single-instance v2.5.5
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 24.99s

@@ -1,0 +1,17 @@
+=== Timestamp def ===
+=== AutonomyLedger tests use Timestamp how ===
+28://! [crate::entities::Timestamp]; durations are computed with chrono like
+31:use crate::entities::Timestamp;
+108:    pub credential_expires_at: Option<&'a Timestamp>,
+110:    pub now: &'a Timestamp,
+183:    offline_since: Option<Timestamp>,
+207:    pub fn record(&mut self, effect: ControlPlaneEffect, now: &Timestamp) {
+231:    fn close_window(&mut self, now: &Timestamp) {
+268:    fn ts(s: &str) -> Timestamp {
+274:        expires_at: Option<&'a Timestamp>,
+275:        now: &'a Timestamp,
+    fn ts(s: &str) -> Timestamp {
+        s.to_string()
+    }
+
+    fn inputs<'a>(

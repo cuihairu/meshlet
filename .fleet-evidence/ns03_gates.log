@@ -1,0 +1,14 @@
+=== fmt apply+check ===
+FMT_OK
+=== clippy ===
+
+error: could not compile `meshlet-agent` (lib test) due to 3 previous errors
+=== windows-gnu ===
+warning: meshlet-agent@0.1.0: skipping exe icon embedding: host is not Windows
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.13s
+=== agent full ===
+10
+test result: FAILED. 246 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.01s
+=== workspace ===
+WORKSPACE_NO_FAILURES
+exit=0

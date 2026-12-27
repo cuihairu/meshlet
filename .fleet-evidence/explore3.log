@@ -1,0 +1,16 @@
+=== LanBeacon::new call sites ===
+apps/agent/src/agent/direct.rs:92:        // authorized (matched by WireGuard public key). Unknown beacons are
+apps/agent/src/agent/mod.rs:211:    /// bind failed): broadcasts our direct face on the LAN and caches beacons
+apps/agent/src/agent/reconcile.rs:94:                    // config. Keep LAN beacons honest about the real listening
+=== local addr scan ===
+apps/agent/src/backoff.rs:123:    /// built as a single snapshot to avoid rescanning peer by peer).
+apps/agent/src/lib.rs:31:pub mod local_ipc;
+apps/agent/src/local_ipc.rs:10:use meshlet_local_ipc::{Request, Response, Server};
+apps/agent/src/local_ipc.rs:17:    meshlet_local_ipc::start_server(state_dir, move |request| handle(&owned, request))
+apps/agent/src/runner.rs:81:    let _local_ipc = match crate::local_ipc::start(&state_dir) {
+apps/agent/src/agent/direct_port.rs:15://! 4. Fallback window scan (starting at [`FALLBACK_PORT_BASE`]) → first bindable port; a snapshot port
+apps/agent/src/agent/direct_port.rs:26:/// Fallback scan window base: 52900. Deterministic (rescans on the same machine converge on the same port, keeping peer candidate faces stable);
+apps/agent/src/agent/direct_port.rs:30:/// Fallback scan window size: `52900..=53099`, 200 candidates.
+apps/agent/src/agent/direct_port.rs:78:    // ④ Fallback window scan; a snapshot port inside the window = active-binding evidence (kept even if the ledger is lost).
+apps/agent/src/agent/direct_port.rs:188:        // Only the configured port probed once (the anti-self-occupancy active-binding check runs first); no fallback-window scan.
+apps/agent/src/agent/direct_port.rs:192:    /// ④ Both configured and ledger ports unavailable (tunnel absent): scan the fallback window for the first bindable port.

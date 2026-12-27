@@ -1,0 +1,17 @@
+warning: unused workspace dependency `tracing-appender`
+  --> Cargo.toml:38:1
+   |
+38 | tracing-appender = "0.2"
+   | ^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `tracing-appender`
+warning: workspace (manifest) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.53s
+     Running tests/mcp_loopback.rs (target/debug/build/meshlet-agent/86f8f739d1928c44/out/mcp_loopback-86f8f739d1928c44)
+
+running 1 test
+test mcp_serves_read_only_facts_over_loopback_and_cleans_up ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+

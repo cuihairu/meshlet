@@ -1,0 +1,84 @@
+=== plan fetch sites ===
+apps/agent/src/tasks.rs:856:                    .unwrap_or((404, "{}".to_string()));
+apps/agent/src/server.rs:47:pub fn fetch_plan(server_url: &str, token: &str) -> Result<DevicePlan, String> {
+apps/agent/src/server.rs:65:/// 401 / pending approval 404) are reported as `Err` and left to the caller - direct connect is a
+apps/agent/src/server.rs:253:    fn fetch_plan_rejects_malformed_json() {
+apps/agent/src/server.rs:260:    fn fetch_plan_requires_private_key_to_be_absent() {
+apps/agent/src/slo.rs:65:    pub last_plan_fetch_ok_ms: Option<u64>,
+apps/agent/src/slo.rs:69:    pub plan_fetch_failures_total: u64,
+apps/agent/src/slo.rs:91:    /// A plan pull succeeded (including the "pending approval" 404: the server answered).
+apps/agent/src/slo.rs:92:    pub fn note_plan_fetch(&mut self, ok: bool, now_ms: u64) {
+apps/agent/src/slo.rs:94:            self.last_plan_fetch_ok_ms = Some(now_ms);
+apps/agent/src/slo.rs:96:            self.plan_fetch_failures_total = self.plan_fetch_failures_total.saturating_add(1);
+apps/agent/src/slo.rs:245:    pub fn note_plan_fetch(&mut self, ok: bool) {
+apps/agent/src/slo.rs:247:        self.counters.note_plan_fetch(ok, now);
+apps/agent/src/slo.rs:400:    pub last_plan_fetch_ok_at_ms: Option<u64>,
+apps/agent/src/slo.rs:402:    pub last_plan_fetch_ok_age_secs: Option<u64>,
+apps/agent/src/slo.rs:408:    pub plan_fetch_failures_total: u64,
+apps/agent/src/slo.rs:504:        last_plan_fetch_ok_at_ms: input.counters.last_plan_fetch_ok_ms,
+apps/agent/src/slo.rs:505:        last_plan_fetch_ok_age_secs: age_secs(input.counters.last_plan_fetch_ok_ms, input.now_ms),
+apps/agent/src/slo.rs:508:        plan_fetch_failures_total: input.counters.plan_fetch_failures_total,
+apps/agent/src/slo.rs:710:        c.note_plan_fetch(true, NOW_MS - 5_000);
+apps/agent/src/slo.rs:909:            snap.control_plane.last_plan_fetch_ok_at_ms,
+apps/agent/src/slo.rs:912:        assert_eq!(snap.control_plane.last_plan_fetch_ok_age_secs, Some(5));
+apps/agent/src/slo.rs:914:        assert_eq!(snap.control_plane.plan_fetch_failures_total, 0);
+apps/agent/src/tray/sink.rs:28:    /// line = device name + virtual IPv4 + state. `None` while pending approval (no plan).
+apps/agent/src/tray/sink.rs:196:        // No device name: fall back to the interface name; no IP (pending approval): no empty placeholder.
+apps/agent/src/agent/publish.rs:64:    /// expected publish state for this device. `None` (pending approval, no plan) = disable everything.
+apps/agent/src/agent/mod.rs:587:        let plan = match server::fetch_plan(&self.server_url, &self.token) {
+apps/agent/src/agent/mod.rs:589:                self.slo.note_plan_fetch(true);
+apps/agent/src/agent/mod.rs:593:            // returns 404 with a message containing "pending approval"
+apps/agent/src/agent/mod.rs:596:            Err(e) if e.contains("pending approval") => {
+=== heartbeat sites ===
+apps/agent/src/lib.rs:6://! periodically heartbeats local handshake evidence.
+apps/agent/src/direct_rtt.rs:4://! could stop heartbeat/route reconciliation for seconds with several peers.
+apps/agent/src/direct_rtt.rs:71:    /// Stable string key (goes into the ledger / `direct-peers.json` / the heartbeat; the display layer translates).
+apps/agent/src/direct_rtt.rs:266:        // The source key is a stable string (goes into the ledger / direct-peers.json / the heartbeat).
+apps/agent/src/tasks.rs:16://! Boundary: tasks run inline in the agent main loop (synchronous tick), so a long task temporarily blocks heartbeats —
+apps/agent/src/tasks.rs:276:/// [DEFAULT_TIMEOUT_SECS], which would stall heartbeat/data-plane reconciliation if run inline; once backgrounded, heartbeats and
+apps/agent/src/bootstrap.rs:7://! heartbeats during the pending-approval period (so the control center can see the device is alive) -> after
+apps/agent/src/server.rs:7://! - `POST /api/v1/agent/heartbeat` -> reports local time + an optional handshake time + dataplane
+apps/agent/src/server.rs:27:/// environment. Every control-plane request here (plan / heartbeat / tasks /
+apps/agent/src/server.rs:159:#[allow(clippy::too_many_arguments)] // the heartbeat has many fields, matching the direct.rs/peers_endpoints.rs convention
+apps/agent/src/server.rs:160:pub fn heartbeat(
+apps/agent/src/server.rs:171:        "{}/api/v1/agent/heartbeat",
+apps/agent/src/direct.rs:48:    /// time (not re-read from the kernel at heartbeat time — the state
+apps/agent/src/direct.rs:261:    /// key, deterministic). Carried to the hub with the heartbeat (console
+apps/agent/src/agent/mod.rs:1://! The agent main body: pull plan → reconcile → apply → heartbeat, in a loop.
+apps/agent/src/agent/mod.rs:16:mod heartbeat;
+apps/agent/src/agent/mod.rs:155:/// Device-side agent: pull plan → reconcile → apply → heartbeat, in a loop.
+apps/agent/src/agent/mod.rs:217:    /// single task no longer blocks heartbeat/data-plane reconcile for up to
+apps/agent/src/agent/mod.rs:447:                // the main loop's heartbeat and data-plane reconcile.
+apps/agent/src/agent/mod.rs:581:    /// One round: pull plan → apply if needed → heartbeat report. While pending
+=== lan_discovery head ===
+71:pub struct LanBeacon {
+89:    pub fn new(public_key: String, listen_port: u16, addresses: Vec<Ipv4Addr>) -> Self {
+126:    pub fn sign(&mut self, psk: &[u8], now: u64) {
+135:    pub fn verify(&self, psk: &[u8], now: u64) -> bool {
+153:    pub fn encode(&self) -> Result<Vec<u8>, String> {
+160:    pub fn decode(bytes: &[u8]) -> Option<Self> {
+174:    pub fn candidates(&self) -> Vec<EndpointCandidate> {
+224:pub fn merge_discovered_faces(
+252:pub struct LanDiscoveryRuntime {
+265:    pub fn start(
+345:    pub fn snapshot(&self) -> BeaconCache {
+350:    pub fn enrich(&self, wanted: &[PeerEndpoints]) -> Vec<PeerEndpoints> {
+354:    pub fn port(&self) -> u16 {
+361:    pub fn set_listen_port(&self, listen_port: u16) {
+=== candidates.rs head ===
+48:    pub fn as_str(self) -> &'static str {
+65:pub struct FaceEntry {
+72:pub struct CandidateTable {
+77:    pub fn new() -> Self {
+83:    pub fn sync_config(&mut self, wanted: &[PeerEndpoints], now_secs: u64) {
+101:    pub fn observe_roaming(
+127:    pub fn mark_discovered(
+143:    pub fn expire(&mut self, now_secs: u64) {
+151:    pub fn retain_peers(&mut self, wanted: &[PeerEndpoints]) {
+161:    pub fn merge_into(&self, wanted: &[PeerEndpoints]) -> Vec<PeerEndpoints> {
+188:    pub fn faces(&self, public_key: &str) -> Vec<(EndpointCandidate, FaceSource)> {
+197:    pub fn roaming_faces(&self) -> Vec<(String, EndpointCandidate)> {
+210:    pub fn refresh_probe_evidence(
+221:    pub fn len(&self) -> usize {
+225:    pub fn is_empty(&self) -> bool {
+234:pub fn has_probe_healthy_face(
