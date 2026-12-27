@@ -122,6 +122,84 @@ pub fn init_config(path: &str, opts: &AgentInitOptions) -> Result<InitOutcome, S
     Ok(outcome)
 }
 
+/// Called by the elevated registration dialog. Never put a bootstrap code
+/// in the process arguments, the tray's WebView, or the saved TOML.
+pub fn register_from_stdin(path: &str) -> Result<String, String> {
+    #[derive(serde::Deserialize)]
+    struct Input {
+        server_url: String,
+        device_name: String,
+        hub_endpoint: String,
+        bootstrap_token: String,
+    }
+    let input: Input = serde_json::from_reader(std::io::stdin().lock())
+        .map_err(|_| "Invalid registration input")?;
+    if !input.server_url.starts_with("https://")
+        || input.device_name.trim().is_empty()
+        || input.bootstrap_token.trim().is_empty()
+        || input.hub_endpoint.trim().is_empty()
+    {
+        return Err(
+            "HTTPS server, device name, hub endpoint and bootstrap token are required".into(),
+        );
+    }
+    let guard = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(Path::new(path).with_extension("registration.lock"))
+        .map_err(|e| e.to_string())?;
+    guard
+        .try_lock()
+        .map_err(|_| "Another registration is running")?;
+    let source = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let original = meshlet_config::AgentConfig::from_toml(&source).map_err(|e| e.to_string())?;
+    if original.device_token.is_some()
+        || original.bootstrap_token.is_some()
+        || crate::bootstrap::device_token_path(&original.state_dir)
+            .try_exists()
+            .map_err(|e| e.to_string())?
+    {
+        return Err("Device already configured".into());
+    }
+    let mut table = source
+        .parse::<toml::Table>()
+        .map_err(|_| "Invalid machine configuration")?;
+    let server = input.server_url.trim_end_matches('/');
+    table.insert("server_url".into(), server.into());
+    table.insert("device_name".into(), input.device_name.into());
+    let plane = table
+        .get_mut("dataplane")
+        .and_then(toml::Value::as_table_mut)
+        .ok_or("Missing dataplane")?;
+    plane.insert("hub_endpoint".into(), input.hub_endpoint.into());
+    if let Some(upgrade) = table.get_mut("upgrade").and_then(toml::Value::as_table_mut) {
+        upgrade.insert(
+            "index_url".into(),
+            format!("{server}/api/v1/release-index").into(),
+        );
+    }
+    let text = toml::to_string_pretty(&table).map_err(|e| e.to_string())?;
+    let mut config = meshlet_config::AgentConfig::from_toml(&text).map_err(|e| e.to_string())?;
+    let key = config
+        .dataplane
+        .private_key_file
+        .clone()
+        .ok_or("Missing key path")?;
+    let tmp = Path::new(path).with_extension("register-tmp");
+    write_secret(&tmp, &text)?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    config.bootstrap_token = Some(input.bootstrap_token);
+    if let Err(error) = crate::resolve_device_token(config) {
+        // A typo or rejected code must not redirect the next service start.
+        write_secret(&tmp, &source)?;
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+        return Err(error);
+    }
+    let private = std::fs::read_to_string(key).map_err(|e| e.to_string())?;
+    meshlet_network::keys::public_from_private(private.trim())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

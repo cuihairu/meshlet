@@ -48,7 +48,7 @@ impl StatusCache {
         let guard = self.0.read().unwrap_or_else(|e| e.into_inner());
         guard.as_ref().map(|c| {
             json!({
-                "state": c.status.state.accessible_name(),
+                "state": c.status.accessible_name,
                 "tooltip": c.status.tooltip,
                 "details": c.status.details,
                 "updated_at": c.updated_at,

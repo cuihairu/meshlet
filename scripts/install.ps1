@@ -1,4 +1,4 @@
-<#
+﻿<#
 Install the Meshlet agent on Windows from the rolling nightly release.
 Requires an elevated PowerShell (Run as Administrator).
 
@@ -9,6 +9,7 @@ Usage:
   .\install.ps1 -ServerUrl https://meshlet.example.com -HubEndpoint 203.0.113.10:51820 `
                 -BootstrapToken TOKEN -DeviceName home-windows
   .\install.ps1                 # upgrade: refresh binaries, keep the existing config
+  .\install.ps1 -CleanupLegacyOnly  # stop per-user programs without installing
 
 Offline/staged installs: set both $env:MESHLET_INSTALL_ARCHIVE (the Windows
 zip) and $env:MESHLET_INSTALL_SHA256SUMS (the SHA256SUMS file) before running.
@@ -48,6 +49,10 @@ param(
     [string]$BootstrapToken = '',
     [string]$DeviceName = '',
     [string]$Interface = 'wg-meshlet',
+    [switch]$FromSetup,
+    [switch]$UseInstalledBinaries,
+    [switch]$CleanupLegacyOnly,
+    [switch]$RegisterDevice,
     [switch]$NoStart,
     [switch]$NoStartTray
 )
@@ -117,27 +122,30 @@ function Verify-FileHash([string]$Path, [string]$Expected) {
     if ($actual -ne $Expected.ToLowerInvariant()) { Fail "checksum failed for $Path" }
 }
 
-function Stop-InstalledProcess([string]$Name) {
+function Stop-InstalledProcess([string]$Name, [string[]]$Directories, [switch]$IgnoreOther) {
     $deadline = (Get-Date).AddSeconds(10)
     do {
         $processes = @(Get-Process -Name $Name -ErrorAction SilentlyContinue)
-        if (-not $processes) { return }
-        $processes | Stop-Process -Force
+        $stopped = $false
+        foreach ($process in $processes) {
+            if (!$process.Path) { Fail "Cannot verify path for $Name PID $($process.Id)" }
+            if ((Split-Path $process.Path) -notin $Directories) {
+                if ($IgnoreOther) { continue }
+                Fail "Unexpected $Name process $($process.Id) at $($process.Path). Close it before installing."
+            }
+            $process | Stop-Process -Force
+            $stopped = $true
+        }
+        if (!$stopped) { return }
         Start-Sleep -Milliseconds 250
     } while ((Get-Date) -lt $deadline)
     Fail "could not stop the running $Name process"
 }
 
 function Disable-LegacyScheduledTask([string]$Name) {
-    $existing = schtasks /Query /TN $Name /FO LIST 2>$null
-    $queryCode = $LASTEXITCODE
-    $global:LASTEXITCODE = 0
-    if ($queryCode -ne 0 -or -not $existing) { return $false }
-    schtasks /Change /TN $Name /DISABLE 2>$null | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning "could not disable legacy scheduled task '$Name' (exit $LASTEXITCODE); disable it manually in Task Scheduler"
-    }
-    $global:LASTEXITCODE = 0
+    $task = $legacyTasks | Where-Object TaskName -eq $Name
+    if (!$task -or $task.State -eq 'Disabled') { return $false }
+    $task | Disable-ScheduledTask -ErrorAction Stop | Out-Null
     return $true
 }
 
@@ -155,7 +163,7 @@ function Ensure-AgentService {
         # would double-quote paths containing spaces (Program Files).
         $svc = Get-CimInstance Win32_Service -Filter "Name='MeshletAgent'"
         $result = Invoke-CimMethod -InputObject $svc -MethodName Change -Arguments @{
-            StartMode = 'Auto'
+            StartMode = 'Automatic'
             PathName  = $binPath
         }
         if ($result.ReturnValue -ne 0) {
@@ -166,9 +174,27 @@ function Ensure-AgentService {
     $global:LASTEXITCODE = 0
 }
 
-function Converge-LegacyInstall {
+function Converge-LegacyInstall([System.Collections.IDictionary]$Backups) {
+    $directories = @($legacyDir, "$legacyDir\tray")
+    foreach ($dir in $directories) {
+        if ((Test-Path -LiteralPath $dir) -and
+            ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Fail "Refusing to clean linked directory $dir"
+        }
+    }
+    $oldService = Get-CimInstance Win32_Service -Filter "Name='meshlet-agent'"
+    if ($oldService) {
+        $oldPath = [regex]::Match($oldService.PathName, '^\s*(?:"([^"]+)"|(\S+))').Value.Trim().Trim('"')
+        if ($oldPath -ne "$legacyDir\meshlet-agent.exe" -and
+            ($CleanupLegacyOnly -or $oldPath -ne $agentExe)) {
+            Fail "Unexpected legacy service path: $oldPath"
+        }
+        Set-Service -Name 'meshlet-agent' -StartupType Disabled
+        Stop-Service -Name 'meshlet-agent' -Force
+    }
     # Retire the legacy per-user layout and the retired MSI/tray-host tasks.
-    foreach ($legacy in 'MeshletUpgrade', 'MeshletTray', 'MeshletTrayHost', 'meshlet-tray') {
+    $legacyTasks = Get-ScheduledTask -ErrorAction Stop | Where-Object TaskPath -eq '\'
+    foreach ($legacy in 'MeshletTrayApp', 'MeshletAgentDeploy', 'MeshletAgent', 'meshlet-agent', 'MeshletUpgrade', 'MeshletTray', 'MeshletTrayHost', 'meshlet-tray') {
         if (Disable-LegacyScheduledTask $legacy) {
             Write-Host "Disabled legacy scheduled task: $legacy"
         }
@@ -176,25 +202,174 @@ function Converge-LegacyInstall {
     $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
     Remove-ItemProperty -Path $runKey -Name 'meshlet-agent' -ErrorAction SilentlyContinue
     Remove-ItemProperty -Path $runKey -Name 'meshlet-tray-host' -ErrorAction SilentlyContinue
-
-    # Move legacy binaries out of %LOCALAPPDATA% so two copies never coexist;
-    # keep a timestamped backup for rollback.
-    if (Test-Path -LiteralPath $legacyDir) {
-        $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-        $backup = Join-Path $dataDir ("legacy-per-user-" + $stamp)
-        try {
-            Move-Item -LiteralPath $legacyDir -Destination $backup -ErrorAction Stop
-            # The backup may contain the old agent.key; restrict it to Admins/SYSTEM.
-            icacls $backup /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' /grant '*S-1-5-18:(OI)(CI)F' | Out-Null
-            $global:LASTEXITCODE = 0
-            Write-Host "Retired legacy per-user directory: $legacyDir -> $backup"
+    foreach ($name in 'meshlet-tray-host', 'meshlet-tray', 'meshlet-agent') {
+        Stop-InstalledProcess $name $directories -IgnoreOther
+        foreach ($dir in $directories) {
+            $file = Join-Path $dir "$name.exe"
+            if (!(Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+            # Retire absolute launch paths as well as tasks. Keep the backup
+            # outside the old tree so the directory can be removed separately.
+            $backup = Join-Path $env:LOCALAPPDATA ("$name.retired-" + [guid]::NewGuid().ToString('N') + '.bak')
+            Move-Item -LiteralPath $file -Destination $backup -ErrorAction Stop
+            $Backups[$file] = $backup
+            Write-Host "Retired $file -> $backup"
         }
-        catch {
-            Write-Warning "could not move legacy $legacyDir; leaving it in place: $($_.Exception.Message)"
+        Stop-InstalledProcess $name $directories -IgnoreOther
+    }
+    return $oldService
+}
+
+function Restore-LegacyFiles([System.Collections.IDictionary]$Backups) {
+    foreach ($file in $Backups.Keys) {
+        # Never put the retired host back on an executable launch path.
+        if ([IO.Path]::GetFileName($file) -eq 'meshlet-tray-host.exe') { continue }
+        try {
+            if (Test-Path -LiteralPath $file) { throw "Destination already exists" }
+            Move-Item -LiteralPath $Backups[$file] -Destination $file -ErrorAction Stop
+        } catch {
+            Write-Warning "Could not restore $file from $($Backups[$file]): $_"
         }
     }
 }
 
+# The tray launches this installed script through UAC. Only the administrator
+# sees the registration code, which is passed to the agent over stdin.
+function Show-DeviceRegistration {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    [Windows.Forms.Application]::EnableVisualStyles()
+    $zh = [Globalization.CultureInfo]::CurrentUICulture.Name -like 'zh*'
+    $form = New-Object Windows.Forms.Form
+    $form.Text = if ($zh) { 'Meshlet · 注册或恢复设备' } else { 'Meshlet · Register or recover device' }
+    $form.ClientSize = New-Object Drawing.Size(560, 312)
+    $form.StartPosition = 'CenterScreen'
+    $form.FormBorderStyle = 'FixedDialog'
+    $form.MaximizeBox = $false
+    $form.Font = New-Object Drawing.Font('Microsoft YaHei UI', 10)
+    $form.AutoScaleMode = 'Dpi'
+    $labels = if ($zh) { '控制中心 (HTTPS)', 'Hub 地址', '设备名称', '注册码' }
+              else { 'Server (HTTPS)', 'Hub endpoint', 'Device name', 'Bootstrap token' }
+    $defaults = @($ServerUrl, '', $env:COMPUTERNAME, '')
+    $config = Get-Content -Raw -Encoding UTF8 -LiteralPath $configPath
+    $fields = @('server_url','hub_endpoint','device_name')
+    for ($i = 0; $i -lt 3; $i++) {
+        if ($config -match ('(?m)^\s*' + $fields[$i] + '\s*=\s*["'']([^"''\r\n]+)["'']')) {
+            $defaults[$i] = $Matches[1]
+        }
+    }
+    $boxes = @()
+    for ($i = 0; $i -lt 4; $i++) {
+        $label = New-Object Windows.Forms.Label
+        $label.Text = $labels[$i]
+        $label.SetBounds(20, (25 + 43 * $i), 155, 26)
+        $box = New-Object Windows.Forms.TextBox
+        $box.SetBounds(176, (21 + 43 * $i), 360, 30)
+        $box.Text = $defaults[$i]
+        $box.UseSystemPasswordChar = $i -eq 3
+        $boxes += $box
+        $form.Controls.AddRange(@($label, $box))
+    }
+    $hint = New-Object Windows.Forms.Label
+    $hint.SetBounds(20, 198, 516, 55)
+    $hint.Text = if ($zh) { 'Hub 地址示例为 vpn.example.com:51820。请核对控制中心地址。提交后需管理员核对公钥并批准。' }
+                 else { 'Example endpoint: vpn.example.com:51820. Verify the server address before submitting. An administrator must approve the request.' }
+    $submit = New-Object Windows.Forms.Button
+    $submit.SetBounds(390, 257, 146, 36)
+    $submit.Text = if ($zh) { '提交申请' } else { 'Submit request' }
+    $submit.DialogResult = 'OK'
+    $form.AcceptButton = $submit
+    $form.Controls.AddRange(@($hint, $submit))
+    try {
+        while ($form.ShowDialog() -eq 'OK') {
+            $payload = @{
+                server_url = $boxes[0].Text.Trim()
+                hub_endpoint = $boxes[1].Text.Trim()
+                device_name = $boxes[2].Text.Trim()
+                bootstrap_token = $boxes[3].Text.Trim()
+            } | ConvertTo-Json -Compress
+            $proc = New-Object Diagnostics.Process
+            $proc.StartInfo.FileName = $agentExe
+            $proc.StartInfo.Arguments = '--register-device "{0}"' -f $configPath
+            $proc.StartInfo.UseShellExecute = $false
+            $proc.StartInfo.CreateNoWindow = $true
+            $proc.StartInfo.RedirectStandardInput = $true
+            $proc.StartInfo.RedirectStandardOutput = $true
+            $proc.StartInfo.RedirectStandardError = $true
+            [void]$proc.Start()
+            $bytes = [Text.Encoding]::UTF8.GetBytes($payload)
+            $proc.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+            $proc.StandardInput.BaseStream.Close()
+            $public = $proc.StandardOutput.ReadToEnd().Trim()
+            $errorText = $proc.StandardError.ReadToEnd().Trim()
+            $proc.WaitForExit()
+            $exitCode = $proc.ExitCode
+            $proc.Dispose()
+            if ($exitCode -ne 0) {
+                [void][Windows.Forms.MessageBox]::Show($errorText, $form.Text, 'OK', 'Warning')
+                continue
+            }
+            Restart-Service -Name MeshletAgent -ErrorAction Stop
+            $message = if ($zh) { '已提交。请让管理员核对以下公钥并批准申请。' }
+                       else { 'Submitted. Ask the administrator to verify this public key and approve.' }
+            [void][Windows.Forms.MessageBox]::Show(($message + [Environment]::NewLine + $public), $form.Text)
+            break
+        }
+    } finally {
+        $form.Dispose()
+    }
+}
+
+if ($RegisterDevice) {
+    try {
+        Assert-Administrator
+        if ($PSBoundParameters.Count -ne 1 -or $PSScriptRoot -ne $installDir) {
+            Fail 'Use -RegisterDevice only with the installed script.'
+        }
+        Show-DeviceRegistration
+    } catch {
+        Add-Type -AssemblyName System.Windows.Forms
+        [void][Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Meshlet', 'OK', 'Error')
+        exit 1
+    }
+    return
+}
+
+$legacyBackups = @{}
+if ($CleanupLegacyOnly) {
+    if ($PSBoundParameters.Count -ne 1) { Fail 'Use -CleanupLegacyOnly by itself.' }
+    Assert-Administrator
+    try {
+        $null = Converge-LegacyInstall $legacyBackups
+    } catch {
+        Restore-LegacyFiles $legacyBackups
+        throw
+    }
+    Write-Host 'Legacy cleanup complete. Configuration, keys and state retained. No new service started.'
+    return
+}
+
+# The MSI Finish button runs in the interactive user's session. Elevate only
+# the machine copy, so that legacy files are resolved under that same account.
+if ($FromSetup) {
+    try {
+        if ($PSScriptRoot -ne $installDir) { Fail "Expected installer in $installDir" }
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+        if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            $argsLine = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -FromSetup -UseInstalledBinaries' -f $PSCommandPath
+            if ($UseInstalledBinaries) { Fail 'Administrator rights required' }
+            Start-Process -FilePath "$PSHOME\powershell.exe" -Verb RunAs -ArgumentList $argsLine -WindowStyle Normal
+            return
+        }
+        & $PSCommandPath -UseInstalledBinaries -NoStartTray
+        Start-Process -FilePath "$env:WINDIR\explorer.exe" -ArgumentList ('"{0}"' -f $trayExe)
+    } catch {
+        Write-Host $_.Exception.Message -ForegroundColor Red
+        Read-Host 'Press Enter to close'
+        exit 1
+    }
+    return
+}
 Assert-Administrator
 
 # --- Determine fresh vs upgrade vs legacy migration before touching anything ---
@@ -205,17 +380,34 @@ $configExists = Test-Path -LiteralPath $configPath
 $configIsSkeleton = $false
 if ($configExists) {
     $existingText = Get-Content -Raw -LiteralPath $configPath
-    $configIsSkeleton = $existingText -notmatch '(?m)^\s*(bootstrap_token|device_token)\s*='
+    $configIsSkeleton = $existingText -notmatch '(?m)^\s*(bootstrap_token|device_token)\s*=\s*["'']\s*[^\s"'']'
 }
-$replaceSkeleton = $configIsSkeleton -and [bool]$BootstrapToken
+$machineToken = Join-Path $stateDir 'device_token'
 $legacyConfig = Join-Path $legacyDir 'agent.toml'
-$migratingPerUser = (-not $configExists) -and (Test-Path -LiteralPath $legacyConfig)
+$legacyKey = Join-Path $legacyDir 'agent.key'
+$legacyToken = Join-Path $legacyDir 'state\device_token'
+$unclaimed = (!$configExists -or $configIsSkeleton) -and !(Test-Path $machineToken) -and !(Test-Path $keyPath)
+$replaceSkeleton = $configIsSkeleton -and $unclaimed -and [bool]$BootstrapToken
+$migratingPerUser = $unclaimed -and (Test-Path -LiteralPath $legacyConfig)
+$awaitingRegistration = (!$configExists -or $configIsSkeleton) -and !(Test-Path $machineToken) -and !$migratingPerUser -and !$BootstrapToken
+if ($migratingPerUser -and ($BootstrapToken -or !(Test-Path $legacyKey))) {
+    Fail 'Migration requires the original agent.key and no new bootstrap token.'
+}
+if ($UseInstalledBinaries) {
+    foreach ($name in 'meshlet-agent.exe','meshlet-cli.exe','meshlet-tray.exe','wireguard.dll') {
+        if (!(Test-Path -LiteralPath (Join-Path $installDir $name) -PathType Leaf)) {
+            Fail "Missing $installDir\$name. Install the MSI in $installDir first."
+        }
+    }
+    $Version = 'from installed files'
+}
+if ($configIsSkeleton -and (Test-Path $keyPath) -and !(Test-Path $machineToken) -and $BootstrapToken) {
+    Fail 'Run install.ps1 -RegisterDevice to reuse the existing private key.'
+}
 if (((-not $configExists) -and -not $migratingPerUser) -or $replaceSkeleton) {
     if (-not $ServerUrl) { Fail '-ServerUrl was passed empty; omit it to use the default hub' }
     if ($ServerUrl -notmatch '^https?://') { Fail '-ServerUrl must use http:// or https://' }
-    if (-not $HubEndpoint) { Fail 'a new agent install requires -HubEndpoint' }
-    if (-not $BootstrapToken) { Fail 'a new agent install requires -BootstrapToken' }
-    if (-not $DeviceName) { Fail 'a new agent install requires -DeviceName' }
+    if (-not $DeviceName) { $DeviceName = $env:COMPUTERNAME }
 }
 
 New-Item -ItemType Directory -Force -Path $installDir, $dataDir, $stateDir | Out-Null
@@ -227,135 +419,219 @@ Set-DirectoryAcl $stateDir 'M'
 $work = Join-Path ([IO.Path]::GetTempPath()) ('meshlet-install-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
-    $archivePath = Join-Path $work $asset
-    $archive = $env:MESHLET_INSTALL_ARCHIVE
-    $checksums = $env:MESHLET_INSTALL_SHA256SUMS
-    if ($archive -or $checksums) {
-        if (-not ($archive -and $checksums)) {
-            Fail 'staged installs require both archive and checksum environment variables'
+    if (!$UseInstalledBinaries) {
+        $archivePath = Join-Path $work $asset
+        $archive = $env:MESHLET_INSTALL_ARCHIVE
+        $checksums = $env:MESHLET_INSTALL_SHA256SUMS
+        if ($archive -or $checksums) {
+            if (-not ($archive -and $checksums)) {
+                Fail 'staged installs require both archive and checksum environment variables'
+            }
+            if (-not ((Test-Path $archive) -and (Test-Path $checksums))) {
+                Fail 'staged archive or checksum file is missing'
+            }
+            Write-Host "Verifying staged Meshlet $Version..."
+            Verify-FileHash $archive (Select-Checksum $checksums $asset)
+            Copy-Item $archive $archivePath
         }
-        if (-not ((Test-Path $archive) -and (Test-Path $checksums))) {
-            Fail 'staged archive or checksum file is missing'
+        else {
+            Write-Host "Downloading Meshlet $Version..."
+            $base = "https://github.com/$Repo/releases/download/$Version"
+            $sumsPath = Join-Path $work 'SHA256SUMS'
+            Invoke-RestMethod -Uri "$base/SHA256SUMS" -OutFile $sumsPath
+            Invoke-RestMethod -Uri "$base/$asset" -OutFile $archivePath
+            Verify-FileHash $archivePath (Select-Checksum $sumsPath $asset)
         }
-        Write-Host "Verifying staged Meshlet $Version..."
-        Verify-FileHash $archive (Select-Checksum $checksums $asset)
-        Copy-Item $archive $archivePath
-    }
-    else {
-        Write-Host "Downloading Meshlet $Version..."
-        $base = "https://github.com/$Repo/releases/download/$Version"
-        $sumsPath = Join-Path $work 'SHA256SUMS'
-        Invoke-RestMethod -Uri "$base/SHA256SUMS" -OutFile $sumsPath
-        Invoke-RestMethod -Uri "$base/$asset" -OutFile $archivePath
-        Verify-FileHash $archivePath (Select-Checksum $sumsPath $asset)
-    }
 
-    Expand-Archive -Path $archivePath -DestinationPath (Join-Path $work 'package') -Force
-    foreach ($name in 'meshlet-agent.exe', 'meshlet-cli.exe', 'meshlet-tray.exe', 'wireguard.dll') {
-        if (-not (Test-Path (Join-Path $work "package\$name"))) {
-            Fail "release archive is incomplete: $name missing"
+        Expand-Archive -Path $archivePath -DestinationPath (Join-Path $work 'package') -Force
+        foreach ($name in 'meshlet-agent.exe', 'meshlet-cli.exe', 'meshlet-tray.exe', 'wireguard.dll') {
+            if (-not (Test-Path (Join-Path $work "package\$name"))) {
+                Fail "release archive is incomplete: $name missing"
+            }
         }
+    }
+    # Validate with the incoming binary while the old agent can still serve.
+    if ($migratingPerUser) {
+        $initializer = if ($UseInstalledBinaries) { $agentExe } else { Join-Path $work 'package\meshlet-agent.exe' }
+        $pending = Join-Path $work 'agent.migration.toml'
+        Copy-Item -LiteralPath $legacyConfig -Destination $pending
+        $initLine = '--init-config "{0}" --state-dir "{1}" --private-key-file "{2}" --relocate-existing' -f `
+            $pending, $stateDir, $keyPath
+        $initProc = Start-Process -FilePath $initializer -ArgumentList $initLine -Wait -PassThru -WindowStyle Hidden
+        if ($initProc.ExitCode -ne 0) {
+            Fail "Cannot relocate $legacyConfig (exit $($initProc.ExitCode)). Existing agent left running."
+        }
+        Copy-Item -LiteralPath $pending -Destination (Join-Path $dataDir 'agent.migration.toml') -Force
     }
     $service = Get-Service -Name 'MeshletAgent' -ErrorAction SilentlyContinue
     if ($service -and $service.Status -ne 'Stopped') {
         Stop-Service -Name 'MeshletAgent' -Force -ErrorAction Stop
     }
-    Stop-InstalledProcess 'meshlet-agent'
-    Stop-InstalledProcess 'meshlet-tray'
-    Stop-InstalledProcess 'meshlet-tray-host'
-    Copy-Item (Join-Path $work 'package\meshlet-agent.exe') $agentExe -Force
-    $cliSource = Join-Path $work 'package\meshlet-cli.exe'
-    Copy-Item $cliSource (Join-Path $installDir 'meshlet-cli.exe') -Force
-    # `meshlet` is the documented command name; Windows resolves .exe from PATH.
-    Copy-Item $cliSource (Join-Path $installDir 'meshlet.exe') -Force
-    Copy-Item (Join-Path $work 'package\meshlet-tray.exe') $trayExe -Force
-    # WebView2 loader: required only when the tray links it dynamically. msvc
-    # embeds it (WebView2LoaderStatic); windows-gnu imports WebView2Loader.dll
-    # and the tray aborts at load time with 0xC0000135 without it.
-    $wvLoader = Join-Path $work 'package\WebView2Loader.dll'
-    if (Test-Path $wvLoader) {
-        Copy-Item $wvLoader (Join-Path $installDir 'WebView2Loader.dll') -Force
+    $oldService = Converge-LegacyInstall $legacyBackups
+    foreach ($name in 'meshlet-agent', 'meshlet-tray', 'meshlet-tray-host') {
+        Stop-InstalledProcess $name @($installDir)
     }
-    Copy-Item (Join-Path $work 'package\wireguard.dll') (Join-Path $installDir 'wireguard.dll') -Force
-    Copy-Item (Join-Path $work 'package\wireguard-nt-LICENSE.txt') (Join-Path $installDir 'wireguard-nt-LICENSE.txt') -Force
+    $oldHost = Join-Path $installDir 'meshlet-tray-host.exe'
+    if (Test-Path -LiteralPath $oldHost -PathType Leaf) {
+        Rename-Item -LiteralPath $oldHost -NewName ('meshlet-tray-host.retired-' + [guid]::NewGuid().ToString('N') + '.bak')
+    }
+    if (!$UseInstalledBinaries) {
+        Copy-Item (Join-Path $work 'package\meshlet-agent.exe') $agentExe -Force
+        $cliSource = Join-Path $work 'package\meshlet-cli.exe'
+        Copy-Item $cliSource (Join-Path $installDir 'meshlet-cli.exe') -Force
+        # `meshlet` is the documented command name; Windows resolves .exe from PATH.
+        Copy-Item $cliSource (Join-Path $installDir 'meshlet.exe') -Force
+        Copy-Item (Join-Path $work 'package\meshlet-tray.exe') $trayExe -Force
+        # WebView2 loader: required only when the tray links it dynamically. msvc
+        # embeds it (WebView2LoaderStatic); windows-gnu imports WebView2Loader.dll
+        # and the tray aborts at load time with 0xC0000135 without it.
+        $wvLoader = Join-Path $work 'package\WebView2Loader.dll'
+        if (Test-Path $wvLoader) {
+            Copy-Item $wvLoader (Join-Path $installDir 'WebView2Loader.dll') -Force
+        }
+        Copy-Item (Join-Path $work 'package\wireguard.dll') (Join-Path $installDir 'wireguard.dll') -Force
+        Copy-Item (Join-Path $work 'package\wireguard-nt-LICENSE.txt') (Join-Path $installDir 'wireguard-nt-LICENSE.txt') -Force
+    }
+}
+catch {
+    Restore-LegacyFiles $legacyBackups
+    throw
 }
 finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
 
-# --- Configuration and key: the agent generates/relocates its own agent.toml ---
-# Installers pass launch parameters only; meshlet-config owns the TOML schema,
-# defaults and validation via `meshlet-agent --init-config`. No script writes TOML.
-if ($migratingPerUser) {
-    Write-Host "Migrating per-user configuration from $legacyDir to $dataDir..."
-    $legacyKey = Join-Path $legacyDir 'agent.key'
-    $legacyState = Join-Path $legacyDir 'state'
-    if ((Test-Path -LiteralPath $legacyKey) -and -not (Test-Path -LiteralPath $keyPath)) {
-        Copy-Item -LiteralPath $legacyKey -Destination $keyPath -ErrorAction Stop
+try {
+    # --- Configuration and key: the agent generates/relocates its own agent.toml ---
+    # Installers pass launch parameters only; meshlet-config owns the TOML schema,
+    # defaults and validation via `meshlet-agent --init-config`. No script writes TOML.
+    if ($migratingPerUser) {
+        Write-Host "Migrating per-user configuration from $legacyDir to $dataDir..."
+        $pending = Join-Path $dataDir 'agent.migration.toml'
+        $initLine = $null
     }
-    if ((Test-Path -LiteralPath $legacyState) -and -not (Test-Path -LiteralPath $stateDir)) {
-        Copy-Item -LiteralPath $legacyState -Destination $stateDir -Recurse -ErrorAction Stop
+    elseif ($configExists -and -not $replaceSkeleton) {
+        Write-Host "Preserving existing configuration: $configPath"
+        $initLine = $null
     }
-    Copy-Item -LiteralPath $legacyConfig -Destination $configPath -ErrorAction Stop
-    $initLine = '--init-config "{0}" --state-dir "{1}" --private-key-file "{2}" --relocate-existing' -f `
-        $configPath, $stateDir, $keyPath
+    else {
+        if ($replaceSkeleton) {
+            Write-Host "Completing bootstrap-ready skeleton: $configPath"
+            Remove-Item -LiteralPath $configPath -Force
+        }
+        $wg = Get-Command 'wg.exe' -ErrorAction SilentlyContinue
+        if (-not $wg) {
+            $candidate = Join-Path $env:ProgramFiles 'WireGuard\wg.exe'
+            if (Test-Path $candidate) { $wg = $candidate }
+        }
+        if ($wg -and -not (Test-Path -LiteralPath $keyPath)) {
+            & $wg genkey | Set-Content -Path $keyPath -Encoding ascii
+        }
+        elseif (-not (Test-Path -LiteralPath $keyPath)) {
+            Write-Host 'agent.key absent; meshlet-agent will generate it on first boot.'
+        }
+        $initLine = '--init-config "{0}" --server-url "{1}" --state-dir "{2}" --bootstrap-token "{3}" --device-name "{4}" --hub-endpoint "{5}" --private-key-file "{6}" --interface "{7}" --channel "{8}"' -f `
+            $configPath, $ServerUrl, $stateDir, $BootstrapToken, $DeviceName, $HubEndpoint, $keyPath, $Interface, $channel
+    }
+
+    if ($initLine) {
+        $initProc = Start-Process -FilePath $agentExe -ArgumentList $initLine -Wait -PassThru -WindowStyle Hidden
+        if ($initProc.ExitCode -ne 0) {
+            Fail "meshlet-agent --init-config failed (exit $($initProc.ExitCode))"
+        }
+    }
+    if ($migratingPerUser) {
+        # Exclude stale IPC endpoints, locks and updater handoffs.
+        Copy-Item -LiteralPath $legacyKey -Destination $keyPath
+        Set-KeyAcl $keyPath
+        if (Test-Path -LiteralPath $legacyToken) {
+            Copy-Item -LiteralPath $legacyToken -Destination $machineToken
+            Set-KeyAcl $machineToken
+        }
+        Move-Item -LiteralPath $pending -Destination $configPath -Force
+    }
+    Set-KeyAcl $keyPath
+    Set-DirectoryAcl $stateDir 'M'
+
+    # --- Autostart: SCM owns the agent; HKCU Run owns only the interactive tray ---
+    $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    if (!(Test-Path $runKey)) { New-Item -Path $runKey | Out-Null }
+    Set-ItemProperty -Path $runKey -Name 'meshlet' -Value "`"$trayExe`""
+    Remove-ItemProperty -Path $runKey -Name 'meshlet-agent' -ErrorAction SilentlyContinue
+
+    Ensure-AgentService
+    Set-KeyAcl $keyPath
+
+    if (-not $NoStart) {
+        Start-Service -Name 'MeshletAgent' -ErrorAction Stop
+        $running = Get-CimInstance Win32_Service -Filter "Name='MeshletAgent'"
+        if ($running.State -ne 'Running' -or !$running.ProcessId -or
+            (Get-Process -Id $running.ProcessId).Path -ne $agentExe) {
+            Fail "MeshletAgent did not start from $agentExe. Legacy files retained."
+        }
+    }
+} catch {
+    Restore-LegacyFiles $legacyBackups
+    throw
 }
-elseif ($configExists -and -not $replaceSkeleton) {
-    Write-Host "Preserving existing configuration: $configPath"
-    $initLine = $null
-}
-else {
-    if ($replaceSkeleton) {
-        Write-Host "Completing bootstrap-ready skeleton: $configPath"
-        Remove-Item -LiteralPath $configPath -Force
-    }
-    $wg = Get-Command 'wg.exe' -ErrorAction SilentlyContinue
-    if (-not $wg) {
-        $candidate = Join-Path $env:ProgramFiles 'WireGuard\wg.exe'
-        if (Test-Path $candidate) { $wg = $candidate }
-    }
-    if ($wg -and -not (Test-Path -LiteralPath $keyPath)) {
-        & $wg genkey | Set-Content -Path $keyPath -Encoding ascii
-    }
-    elseif (-not (Test-Path -LiteralPath $keyPath)) {
-        Write-Host 'agent.key absent; meshlet-agent will generate it on first boot.'
-    }
-    $initLine = '--init-config "{0}" --server-url "{1}" --state-dir "{2}" --bootstrap-token "{3}" --device-name "{4}" --hub-endpoint "{5}" --private-key-file "{6}" --interface "{7}" --channel "{8}"' -f `
-        $configPath, $ServerUrl, $stateDir, $BootstrapToken, $DeviceName, $HubEndpoint, $keyPath, $Interface, $channel
+if (-not $NoStart -and $oldService) {
+    sc.exe delete meshlet-agent | Out-Null
+    if ($LASTEXITCODE) { Fail 'Could not unregister legacy service meshlet-agent' }
 }
 
-if ($initLine) {
-    $initProc = Start-Process -FilePath $agentExe -ArgumentList $initLine -Wait -PassThru
-    if ($initProc.ExitCode -ne 0) {
-        Fail "meshlet-agent --init-config failed (exit $($initProc.ExitCode))"
+function Get-MeshletPath([string]$Value, [switch]$Machine) {
+    $retired = @($legacyDir, "$legacyDir\tray", $installDir)
+    $parts = @(
+        if ($Machine) { $installDir }
+        if ($Value) {
+            foreach ($entry in $Value.Split(';')) {
+                $dir = [Environment]::ExpandEnvironmentVariables($entry.Trim().Trim('"')).TrimEnd('\')
+                if ($dir -notin $retired) { $entry }
+            }
+        }
+    )
+    return $parts -join ';'
+}
+
+$pathChanged = $false
+foreach ($scope in 'Machine', 'User') {
+    $machine = $scope -eq 'Machine'
+    $key = if ($machine) {
+        Get-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+    } else {
+        Get-Item 'HKCU:\Environment'
+    }
+    # Preserve expandable entries such as %SystemRoot% and their registry type.
+    $raw = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+    $updated = Get-MeshletPath $raw -Machine:$machine
+    if ($updated -cne $raw) {
+        if ($updated) {
+            $kind = if ($raw) { $key.GetValueKind('Path') } else { 'ExpandString' }
+            Set-ItemProperty -LiteralPath $key.PSPath -Name Path -Value $updated -Type $kind
+        } else {
+            Remove-ItemProperty -LiteralPath $key.PSPath -Name Path
+        }
+        $pathChanged = $true
+        Write-Host "Updated $scope PATH for Meshlet."
     }
 }
-Set-KeyAcl $keyPath
-Set-DirectoryAcl $stateDir 'M'
-
-# --- PATH (machine scope, idempotent) ---
-$machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-$pathParts = @($machinePath -split ';' | Where-Object { $_ })
-if ($pathParts -notcontains $installDir) {
-    [Environment]::SetEnvironmentVariable('Path', "$machinePath;$installDir", 'Machine')
-    Write-Host "Added $installDir to the machine PATH (new terminals pick it up)."
+$env:Path = Get-MeshletPath $env:Path -Machine
+if ($pathChanged) {
+    # Registry writes alone leave Explorer launching terminals with stale PATH.
+    if (!('Meshlet.EnvironmentChange' -as [type])) {
+        Add-Type -Namespace Meshlet -Name EnvironmentChange -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern System.IntPtr SendMessageTimeout(System.IntPtr hwnd, uint message,
+    System.UIntPtr wParam, string lParam, uint flags, uint timeout, out System.UIntPtr result);
+'@
+    }
+    $result = [UIntPtr]::Zero
+    [void][Meshlet.EnvironmentChange]::SendMessageTimeout(
+        [IntPtr]0xffff, 0x1a, [UIntPtr]::Zero, 'Environment', 2, 1000, [ref]$result)
 }
 
-# --- Autostart: SCM owns the agent; HKCU Run owns only the interactive tray ---
-$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-New-Item -Path $runKey -Force | Out-Null
-Set-ItemProperty -Path $runKey -Name 'meshlet' -Value "`"$trayExe`""
-Remove-ItemProperty -Path $runKey -Name 'meshlet-agent' -ErrorAction SilentlyContinue
-
-Converge-LegacyInstall
-Ensure-AgentService
-Set-KeyAcl $keyPath
-
-if (-not $NoStart) {
-    Start-Service -Name 'MeshletAgent' -ErrorAction Stop
-}
 if (-not $NoStartTray -and -not (Get-Process -Name 'meshlet-tray' -ErrorAction SilentlyContinue)) {
-    Start-Process -FilePath $trayExe
+    Start-Process -FilePath $trayExe -WorkingDirectory $installDir
 }
 
 if (-not (Test-Path -LiteralPath $configPath)) {
@@ -363,10 +639,14 @@ if (-not (Test-Path -LiteralPath $configPath)) {
 }
 Write-Host "Installed Meshlet $Version (per-machine) into $installDir"
 Write-Host "Machine data: $dataDir (agent.toml, agent.key, state)"
-$keyState = if (Test-Path -LiteralPath $keyPath) { 'present (SYSTEM + Administrators only)' } else { 'generated by agent on first boot' }
+$keyState = if (Test-Path -LiteralPath $keyPath) { 'present (SYSTEM + Administrators only)' } else { 'generated during registration' }
 Write-Host "Configuration: $configPath (agent.key: $keyState)"
 Write-Host 'Service: MeshletAgent (LocalSystem, Automatic, restart on failure)'
 Write-Host 'Tray autostart: HKCU Run "meshlet" -> Program Files tray (per interactive user)'
 if ($NoStart) { Write-Host 'Agent not started (-NoStart).' }
+if ($awaitingRegistration) {
+    Write-Host 'The service requests enrollment automatically. Verify the request in the console and approve it.'
+    return
+}
 Write-Host 'Approve this device in the console, then apply the network revision.'
 Write-Host 'Note: data-plane apply is rejected on Windows until real-machine acceptance passes (see README).'

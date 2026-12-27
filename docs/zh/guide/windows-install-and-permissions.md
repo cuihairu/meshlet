@@ -73,7 +73,7 @@ Administrators/SYSTEM 开放写权限、对 Users 开放读权限。tray 设置�
 - 随包安装文档到 `C:\Program Files\Meshlet\docs\`：
   `windows-install-and-permissions.html`（双击浏览器可读，开始菜单快捷方式指向它）、
   `windows-install-and-permissions.md`（本文源码）、`README.zh.md`、`LICENSE`；
-- **安装末尾自动生成配置**：MSI 在 `InstallFinalize` 后调用
+- **安装末尾自动生成配置**：MSI 复制文件后以提权的延迟动作调用
   `meshlet-agent.exe --init-config`（由 agent 代码生成 TOML，安装器不手写），
   首次安装生成 `C:\ProgramData\meshlet\agent.toml` 的待引导骨架（默认
   `server_url = "https://meshlet.cuihairu.site"`、`channel = "dev"`），
@@ -92,14 +92,31 @@ msiexec /i meshlet-nightly-windows-x86_64.msi /qn `
 
 可用属性：`MESHLET_SERVER_URL`、`MESHLET_CHANNEL`、`MESHLET_HUB_ENDPOINT`、
 `MESHLET_BOOTSTRAP_TOKEN`、`MESHLET_DEVICE_TOKEN`、`MESHLET_DEVICE_NAME`。
-若双击安装生成的是无凭据骨架，之后以管理员运行
-`.\install.ps1 -BootstrapToken <TOKEN> -DeviceName <名称>`（可同时指定
-`-ServerUrl` / `-HubEndpoint`）即可补全凭据：脚本识别骨架配置文件，仍交由 agent
-的 `--init-config` 生成最终 TOML。
 
-**服务入口**：MSI 当前只负责二进制、ACL、配置生成与快捷方式，不注册
-`MeshletAgent` 服务或 tray 自启动；装完后以管理员执行一次 `install.ps1`
-（无参数即可保留现有配置并补齐服务与自启）。
+### 设备注册与重装恢复
+
+请先更新服务端和控制台，确认数据库已执行迁移 027 和 028。只有一个启用的网络时，
+服务端自动选择该网络。多个网络时，管理员需要在服务端设置环境变量
+`MESHLET_AUTO_REGISTER_NETWORK` 指定目标网络 ID。
+
+1. 安装完成时保留默认勾选并允许管理员提权。静默安装由 MSI 直接启动服务。
+2. 没有凭据时，Windows 服务自动生成密钥，使用计算机名向默认控制中心提交申请。
+   Hub 默认使用控制中心主机名和端口 51820，部署地址不同时可指定 `MESHLET_HUB_ENDPOINT`。
+3. 在托盘设置查看申请状态。管理员在控制台核对申请 ID、设备名和公钥后批准。
+   审批前本机服务仍可用，设备无法加入网络。批准后服务自动保存凭据并继续启动。
+4. 网络中断或重启会复用已保存的申请信息。被拒绝的申请不会自动重新排队。
+   保留机器配置和凭据的重装直接复用身份。凭据丢失时，匹配机器指纹的恢复申请
+   需要管理员明确确认替换，保留原设备 ID 和 IP。仅名称相同不会自动接管设备。
+
+**已有设备升级**时，保留 MSI 完成页的迁移勾选并允许管理员提权。完成迁移后，
+脚本将服务设为自动启动并切换托盘。静默安装或跳过勾选时，在原用户的
+管理员 PowerShell 中执行以下命令。切换服务会短暂中断连接。
+
+```powershell
+& "$env:ProgramFiles\Meshlet\install.ps1" -UseInstalledBinaries
+```
+
+此模式不下载 nightly。
 
 卸载：控制面板「程序和功能」→ Meshlet → 卸载，或
 `msiexec /x <ProductCode>`。卸载不会删除 `C:\ProgramData\meshlet` 中的配置与密钥，
@@ -110,7 +127,10 @@ msiexec /i meshlet-nightly-windows-x86_64.msi /qn `
 在**管理员 PowerShell** 中运行：
 
 ```powershell
-# 全新安装
+# 全新安装，自动提交申请
+.\install.ps1
+
+# 可选，使用注册码引导
 .\install.ps1 -ServerUrl https://meshlet.cuihairu.site `
               -HubEndpoint 203.0.113.10:51820 `
               -BootstrapToken <TOKEN> -DeviceName home-windows
@@ -151,11 +171,28 @@ msiexec /i meshlet-nightly-windows-x86_64.msi /qn `
 首次启动时生成（`bootstrap.rs::register`），安装器仅在系统装有 `wg.exe` 时预生成；
 私钥 ACL 仅允许 SYSTEM + Administrators。
 
-从旧 per-user 布局迁移时，`install.ps1` 先复制旧配置/密钥/state 到 ProgramData，
-再调用带 `--relocate-existing` 的 `--init-config`：只重写 `state_dir` 与
-`dataplane.private_key_file`，设备 token、设备名、发布服务等字段全部保留，不重新注册
-设备；旧 `%LOCALAPPDATA%\meshlet` 整个移到
-`C:\ProgramData\meshlet\legacy-per-user-<时间戳>` 作为可回退备份（仅管理员可读）。
+若机器尚无设备身份，`install.ps1` 会识别 MSI 空配置，迁移旧用户的 `agent.toml`、
+`agent.key` 和 `state\device_token`，通过 `--relocate-existing` 更新路径。旧目录保留以便回退。
+脚本禁用 `MeshletTrayApp`、`MeshletAgentDeploy` 等旧启动任务，确认服务从 Program Files
+启动后移除旧服务，并清理系统和当前用户 PATH 中的旧目录。MSI 即使静默安装也会将
+新版 CLI 目录放在系统 PATH 首位。静默安装不会执行完成页的迁移操作。
+关闭所有终端窗口后重新打开，执行 `where.exe meshlet-cli` 和 `meshlet-cli --version`
+核对首个路径和构建号。
+
+### 单独清理旧版
+
+若旧版仍在运行、文件被占用，管理员可在新版脚本所在目录执行以下命令。
+
+```powershell
+.\install.ps1 -CleanupLegacyOnly
+```
+
+此命令会禁用已知旧启动项，停止当前用户旧目录中的 agent 和托盘进程，
+将这些程序移到 `%LOCALAPPDATA%` 下带随机后缀的 `.bak` 文件中。
+可以重复执行。它不会安装或启动新服务。若旧 agent 正在承载隧道，清理会中断连接。
+请保留旧目录中的配置、密钥和 `state`，直到确认设备身份已迁移。
+正常安装会自动执行同一清理步骤。若清理或新服务启动失败，脚本会尝试还原已移走的程序文件，
+不会自动重新启用旧启动项或重启旧进程。
 
 ## 5. 服务与自启动
 

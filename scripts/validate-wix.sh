@@ -63,12 +63,12 @@ for name, (w, h) in {
         sys.exit(1)
 print("wix branding asset dimensions OK")
 
-# MSI runs the agent's own init-config at InstallFinalize to generate
+# MSI runs the agent's own init-config after InstallFiles to generate
 # C:\ProgramData\meshlet\agent.toml; guard that contract against regressions.
 for must in (
     "Id='MeshletInitConfig'",
     "--init-config",
-    "After='InstallFinalize'",
+    "After='InstallFiles'",
     "[MESHLET_SERVER_URL]",
     "[MESHLET_BOOTSTRAP_TOKEN]",
     "Id='MeshletProgramDataFolder'",
@@ -78,6 +78,23 @@ for must in (
         print(f"MISSING wxs init-config contract: {must}")
         sys.exit(1)
 print("wxs init-config custom action OK")
+
+# wixl skips Environment below. Check CLI priority independently of activation.
+import xml.etree.ElementTree as ET
+ns = {"w": "http://schemas.microsoft.com/wix/2006/wi"}
+agent = ET.fromstring(text).find(".//w:Component[@Id='MeshletAgentExe']", ns)
+service = agent.find("w:ServiceInstall[@Name='MeshletAgent']", ns)
+if (service is None or service.get("Start") != "auto" or
+        agent.find("w:ServiceControl[@Name='MeshletAgent'][@Start='install']", ns) is None or
+        service.get("Arguments") != r'--service "[CommonAppDataFolder]meshlet\agent.toml"' or
+        agent.find("w:File[@Id='MeshletAgentFile'][@KeyPath='yes']", ns) is None):
+    sys.exit("MSI must register MeshletAgent using the installed agent and machine configuration")
+entry = ET.fromstring(text).find(".//w:Component[@Id='MeshletCliExe']/w:Environment[@Id='MeshletCliPath']", ns)
+if entry is None or any(entry.get(k) != v for k, v in {
+    "Name": "PATH", "Action": "set", "Part": "first", "System": "yes",
+    "Value": "[ProgramFiles64Folder]Meshlet",
+}.items()):
+    sys.exit("MSI must put the installed CLI first on the machine PATH")
 
 # WiX v3's standard UI draws black Tahoma Title/Description text over these
 # rectangles of the two WixUI bitmaps. If custom artwork makes any pixel there
@@ -131,8 +148,8 @@ sed "s|\$(var.CargoTargetBinDir)\\\\|$stub/bin/|g" "$wxs" > "$stub/main.wxs"
 sed -i "/util:CloseApplication/d" "$stub/main.wxs"
 # wixl also lacks util:PermissionEx and exe CustomActions; strip them from the
 # dry run (candle/light on Windows CI validates the real manifest).
-sed -i "/util:PermissionEx/d" "$stub/main.wxs"
-sed -i "/<CustomAction /d" "$stub/main.wxs"
+sed -i "/util:PermissionEx/d; /<Environment /d" "$stub/main.wxs"
+sed -i '/<CustomAction /, /\/>/d; /<UI>/, /<\/UI>/d; /<SetDirectory /d' "$stub/main.wxs"
 sed -i "/<InstallExecuteSequence>/,/<\/InstallExecuteSequence>/d" "$stub/main.wxs"
 
 # wixl and cargo-wix must agree on the version define: cargo-wix injects

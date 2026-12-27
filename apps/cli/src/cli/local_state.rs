@@ -187,30 +187,23 @@ pub(crate) fn cmd_config() {
 }
 
 pub(crate) fn state_dir() -> std::path::PathBuf {
-    // Same convention as the installer/agent/tray: status lives in `%LOCALAPPDATA%\meshlet\state`
-    // (install.ps1's state_dir; the tray's `meshlet_state_dir` is the same source). The old
-    // ProgramData/config.toml cannot see real agent state, so it is retired.
-    state_dir_from_local(&local_appdata().to_string_lossy())
+    state_dir_from_local(&agent_data_root().to_string_lossy())
 }
 
 pub(crate) fn config_path() -> std::path::PathBuf {
-    // Same convention as the installer/agent/tray: agent config is `%LOCALAPPDATA%\meshlet\agent.toml`
-    // (install.ps1 writes that path; the tray's `config_path_from_local` is the same source).
-    config_path_from_local(&local_appdata().to_string_lossy())
+    config_path_from_local(&agent_data_root().to_string_lossy())
 }
 
-/// The per-user local app-data directory, as the OS reports it.
-///
-/// `dirs::data_local_dir()` calls `SHGetKnownFolderPath(FOLDERID_LocalAppData)` on
-/// Windows, so the answer does not depend on whether `%LOCALAPPDATA%` happens to be
-/// present in the calling process's environment.
-///
-/// When the OS cannot name it, the returned path is empty and the callers below
-/// find no files — that is the honest outcome. Earlier this fell back to
-/// `C:/Users/Public/AppData/Local`, a shared, world-readable directory: the CLI
-/// then read an empty look-alike tree instead of the agent's real state, which is
-/// indistinguishable from "the agent has written nothing".
-fn local_appdata() -> std::path::PathBuf {
+#[cfg(windows)]
+fn agent_data_root() -> std::path::PathBuf {
+    std::env::var_os("ProgramData")
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| r"C:\ProgramData".into())
+}
+
+#[cfg(not(windows))]
+fn agent_data_root() -> std::path::PathBuf {
     dirs::data_local_dir().unwrap_or_default()
 }
 
