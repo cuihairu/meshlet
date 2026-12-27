@@ -386,19 +386,21 @@ pub fn ip_allowed(allow_ips: &[String], client_ip: &str) -> bool {
 }
 
 fn os_identity() -> (String, String) {
+    // Each branch is a tail expression: explicit `return` would trip
+    // clippy::needless_return under -D warnings.
     #[cfg(target_os = "windows")]
     {
-        return windows_os_identity();
+        windows_os_identity()
     }
     #[cfg(target_os = "macos")]
     {
         let name = run_trimmed("sw_vers", &["-productName"]).unwrap_or_else(|| "macOS".into());
         let version = run_trimmed("sw_vers", &["-productVersion"]).unwrap_or_default();
-        return (name, version);
+        (name, version)
     }
     #[cfg(target_os = "linux")]
     {
-        return linux_os_identity();
+        linux_os_identity()
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
