@@ -295,7 +295,7 @@ async fn provision(ctx: &Ctx, device_name: &str) -> (String, String, String) {
         ctx,
         "/api/v1/device-registrations",
         json!({
-            "bootstrap_token": raw,
+            "machine_fingerprint": meshlet_domain::generate_token(), "registration_secret": meshlet_domain::generate_token(), "bootstrap_token": raw,
             "device_name": device_name,
             "public_key": "test-public-key",
             "platform": "linux",
@@ -334,7 +334,7 @@ async fn add_device(
         ctx,
         "/api/v1/device-registrations",
         json!({
-            "bootstrap_token": token["token"].as_str().unwrap(),
+            "machine_fingerprint": meshlet_domain::generate_token(), "registration_secret": meshlet_domain::generate_token(), "bootstrap_token": token["token"].as_str().unwrap(),
             "device_name": device_name,
             "public_key": public_key,
             "platform": "linux",

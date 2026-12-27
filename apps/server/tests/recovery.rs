@@ -629,7 +629,7 @@ async fn pending_registrations_and_bootstrap_tokens_survive_restart() {
             "POST",
             "/api/v1/device-registrations",
             Some(json!({
-                "bootstrap_token": token["token"],
+                "machine_fingerprint": meshlet_domain::generate_token(), "registration_secret": meshlet_domain::generate_token(), "bootstrap_token": token["token"],
                 "device_name": "edge-restart",
                 "public_key": "pub-selfreg-recovery",
                 "platform": "linux",

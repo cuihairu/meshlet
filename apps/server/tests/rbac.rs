@@ -481,7 +481,7 @@ async fn anti_lockout_and_deactivation_revokes_sessions_and_tokens_immediately()
         None,
         None,
         Some(json!({
-            "bootstrap_token": bt["token"],
+            "machine_fingerprint": meshlet_domain::generate_token(), "registration_secret": meshlet_domain::generate_token(), "bootstrap_token": bt["token"],
             "device_name": "owner2-laptop",
             "public_key": "owner2-laptop-pub",
             "platform": "linux"

@@ -53,10 +53,102 @@ fn init_logging(config: &AgentConfig) {
 /// Wait for an SCM STOP while no reconcile loop is running (dataplane-off
 /// status-only mode). Keeps the local IPC guard alive so tray clients still
 /// have an honest endpoint until the service is stopped.
-fn wait_for_shutdown(flag: &AtomicBool) {
+fn wait_for_shutdown(flag: Option<&AtomicBool>) {
+    let Some(flag) = flag else {
+        // No stop mechanism (a foreground agent): there is nothing to wait for.
+        return;
+    };
     while !flag.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(200));
     }
+}
+
+fn awaiting_registration(config: &AgentConfig) -> bool {
+    let missing = |token: &Option<String>| token.as_deref().unwrap_or("").trim().is_empty();
+    missing(&config.device_token)
+        && missing(&config.bootstrap_token)
+        && matches!(
+            crate::bootstrap::device_token_path(&config.state_dir).try_exists(),
+            Ok(false)
+        )
+}
+
+fn service_defaults(config: &mut AgentConfig) {
+    if config
+        .device_name
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .is_empty()
+    {
+        config.device_name = crate::ssh_sync::local_hostname();
+    }
+    // A server-specified endpoint or plan hub_port still takes precedence.
+    if config.dataplane.hub_endpoints().is_empty() {
+        if let Ok(url) = url::Url::parse(&config.server_url) {
+            config.dataplane.hub_endpoint = url.host_str().map(|host| format!("{host}:51820"));
+        }
+    }
+}
+
+/// A never-stopped flag: a foreground agent has no stop request, and the wait
+/// loop must still have something to poll.
+static NO_SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+fn wait_for_approval(
+    config: &AgentConfig,
+    shutdown: Option<&AtomicBool>,
+    cache: &crate::tray::StatusCache,
+) -> bool {
+    use crate::bootstrap::Enrollment;
+    use crate::tray::{TrayState, TrayStatus};
+    let mut delay = 5;
+    let publish = |tooltip: String| {
+        cache.publish(&TrayStatus {
+            state: TrayState::Offline,
+            tooltip,
+            details: Vec::new(),
+            accessible_name: "Meshlet offline: registering",
+        })
+    };
+    publish("正在向控制中心提交设备申请 / Registering device".into());
+    // `None` shutdown (a foreground agent) means "no one is stopping this", so the
+    // loop simply never sees a stop request.
+    let shutdown_flag = shutdown.unwrap_or(&NO_SHUTDOWN);
+    let stopped = || shutdown_flag.load(Ordering::SeqCst);
+    while !stopped() {
+        match crate::bootstrap::automatic_registration(config) {
+            Ok(Enrollment::Active) => return true,
+            Ok(Enrollment::Denied) => {
+                publish("管理员已拒绝此申请，请联系管理员 / Registration denied".into());
+                wait_for_shutdown(shutdown);
+                return false;
+            }
+            Ok(Enrollment::Pending {
+                request_id,
+                public_key,
+            }) => {
+                publish(format!(
+                    "等待管理员审批 / Pending approval · {request_id} · {public_key}"
+                ));
+                delay = 10;
+            }
+            Err(error) => {
+                tracing::warn!(%error,"automatic registration unavailable; will retry");
+                publish(format!(
+                    "自动注册暂未成功，{delay} 秒后重试 / Registration retry in {delay}s"
+                ));
+            }
+        }
+        for _ in 0..delay * 5 {
+            if stopped() {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        delay = (delay * 2).min(120);
+    }
+    false
 }
 
 /// Run the full startup sequence and reconcile loop.
@@ -72,7 +164,11 @@ pub fn run<F: FnOnce()>(
     shutdown: Option<Arc<AtomicBool>>,
     on_ready: F,
 ) -> Result<(), String> {
-    let config = load_config(config_path.as_deref())?;
+    let mut config = load_config(config_path.as_deref())?;
+    if shutdown.is_some() {
+        service_defaults(&mut config);
+    }
+    let mut on_ready = Some(on_ready);
     init_logging(&config);
 
     let state_dir = PathBuf::from(&config.state_dir);
@@ -95,9 +191,9 @@ pub fn run<F: FnOnce()>(
             &config.dataplane.interface,
         ));
         tracing::info!("dataplane disabled: agent does not touch the kernel (see ADR-007)");
-        on_ready();
+        on_ready.take().expect("first ready")();
         if let Some(flag) = shutdown {
-            wait_for_shutdown(&flag);
+            wait_for_shutdown(Some(&flag));
         }
         return Ok(());
     }
@@ -120,6 +216,26 @@ pub fn run<F: FnOnce()>(
     };
     tracing::info!(instance_lock = %lock_display, "single-instance lock held");
 
+    // Keep local diagnostics available during approval, then replace the
+    // temporary IPC server with the live backend without restarting SCM.
+    //
+    // This is not a service-only path: an unattended agent has no way to hand
+    // its operator a temporary credential, so every path without a credential
+    // (service *or* foreground) must be able to auto-enroll and wait.
+    if awaiting_registration(&config) {
+        let cache = crate::tray::StatusCache::default();
+        let _ipc = crate::local_ipc::start_with_status(
+            &state_dir,
+            &config.dataplane.interface,
+            cache.clone(),
+        )?;
+        on_ready.take().expect("first ready")();
+        let flag = shutdown.as_ref().map(|arc| arc.as_ref());
+        if !wait_for_approval(&config, flag, &cache) {
+            return Ok(());
+        }
+    }
+
     let config = resolve_device_token(config)?;
     let private_key = read_private_key(&config.dataplane)?;
     let mut agent = match Agent::new(config, private_key) {
@@ -141,7 +257,9 @@ pub fn run<F: FnOnce()>(
         agent.doctor_runtime(),
         agent.host_info_cache(),
     ));
-    on_ready();
+    if let Some(ready) = on_ready {
+        ready();
+    }
     match shutdown {
         Some(flag) => agent.run_until(flag),
         None => agent.run(),
@@ -169,6 +287,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_an_unclaimed_config_can_wait_for_registration() {
+        let dir = std::env::temp_dir().join(format!("meshlet-unclaimed-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut config = AgentConfig {
+            state_dir: dir.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let key = dir.join("agent.key");
+        config.dataplane.private_key_file = Some(key.to_string_lossy().into_owned());
+        assert!(awaiting_registration(&config));
+        config.bootstrap_token = Some("bootstrap".into());
+        assert!(!awaiting_registration(&config));
+        config.bootstrap_token = None;
+        config.device_token = Some("device".into());
+        assert!(!awaiting_registration(&config));
+        config.device_token = None;
+        std::fs::write(&key, "test").unwrap();
+        // A failed first request leaves the key for a safe retry.
+        assert!(awaiting_registration(&config));
+        std::fs::remove_file(key).unwrap();
+        std::fs::write(dir.join("device_token"), "test").unwrap();
+        assert!(!awaiting_registration(&config));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn service_infers_hub_without_overriding_explicit_endpoint() {
+        let mut config = AgentConfig {
+            server_url: "https://mesh.example:8443/".into(),
+            ..Default::default()
+        };
+        service_defaults(&mut config);
+        assert_eq!(
+            config.dataplane.hub_endpoint.as_deref(),
+            Some("mesh.example:51820")
+        );
+        config.dataplane.hub_endpoint = Some("custom.example:1234".into());
+        service_defaults(&mut config);
+        assert_eq!(
+            config.dataplane.hub_endpoint.as_deref(),
+            Some("custom.example:1234")
+        );
+    }
+
+    #[test]
     fn load_config_without_path_uses_defaults() {
         let config = load_config(None).expect("defaults must load");
         assert!(
@@ -185,6 +348,6 @@ mod tests {
     #[test]
     fn a_pre_set_shutdown_flag_returns_immediately() {
         let flag = AtomicBool::new(true);
-        wait_for_shutdown(&flag);
+        wait_for_shutdown(Some(&flag));
     }
 }

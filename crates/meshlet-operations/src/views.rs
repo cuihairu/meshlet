@@ -178,6 +178,9 @@ pub struct BootstrapTokenView {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegisterDeviceRequest {
+    pub machine_fingerprint: String,
+    pub registration_secret: String,
+    #[serde(default)]
     pub bootstrap_token: String,
     pub device_name: String,
     pub public_key: String,
@@ -189,10 +192,9 @@ pub struct RegisterDeviceRequest {
 pub struct RegisterDeviceResponse {
     pub device_id: String,
     pub network_id: String,
-    /// Always `pending` (does not join the dataplane before control-center
-    /// approval).
+    /// Pending until approved. An authenticated retry can return active.
     pub status: String,
-    /// Agent API credential (Bearer): returned **only this once**. While pending
+    /// Agent API credential (Bearer), stable across exact retries. While pending
     /// it may send heartbeats (proof the agent is alive), but it cannot pull a
     /// plan — it does not enter the dataplane before approval.
     pub agent_token: String,
@@ -204,6 +206,8 @@ pub struct RegisterDeviceResponse {
 /// page and the device list; `status = "pending"`).
 #[derive(Debug, Clone, Serialize)]
 pub struct RegistrationView {
+    pub replaces_id: Option<String>,
+    pub automatic: bool,
     pub id: String,
     pub network_id: String,
     pub name: String,

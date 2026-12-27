@@ -423,7 +423,7 @@ async fn dispatch_rejects_unknown_or_inactive_target() {
                 .header("content-type", "application/json")
                 .body(Body::from(
                     serde_json::json!({
-                        "bootstrap_token": bt["token"].as_str().unwrap(),
+                        "machine_fingerprint": meshlet_domain::generate_token(), "registration_secret": meshlet_domain::generate_token(), "bootstrap_token": bt["token"].as_str().unwrap(),
                         "device_name": "edge-pending",
                         "public_key": "pub-edge-pending",
                         "platform": "linux",

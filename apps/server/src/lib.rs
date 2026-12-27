@@ -12,6 +12,7 @@
 //!   `/networks/{id}/diagnostics` (the thirteen §12.7 items, POST triggers and GET reads the latest snapshot),
 //!   `/system/backup` (§17.4, 503 when the directory is not configured).
 
+pub mod admin;
 pub mod agent;
 pub mod alias;
 pub mod api_token;

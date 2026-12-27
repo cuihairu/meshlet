@@ -36,11 +36,11 @@ async fn main() {
         )
         .init();
 
-    // Arguments: `restore <backup.db> [config.toml]` or `[config.toml]`;
-    // `--version`/`--help` must be handled up front — otherwise they are treated
-    // as a config file path, and `load_config` panics when it cannot read it
-    // (caught by real-device acceptance NIGHTLY-MSI-1: `meshlet-server
-    // --version` once exited 101).
+    // Arguments: `restore <backup.db> [config.toml]`, `admin <subcommand> ...`
+    // or `[config.toml]`; `--version`/`--help` must be handled up front —
+    // otherwise they are treated as a config file path, and `load_config`
+    // panics when it cannot read it (caught by real-device acceptance
+    // NIGHTLY-MSI-1: `meshlet-server --version` once exited 101).
     let mut args = std::env::args().skip(1).peekable();
     if let Some(flag) = args.peek().map(String::as_str) {
         match flag {
@@ -53,10 +53,21 @@ async fn main() {
                 println!();
                 println!("Usage: meshlet-server [config.toml]");
                 println!("       meshlet-server restore <backup.db> [config.toml]");
+                println!("       meshlet-server admin reset-password --email <email> [--password <pw>] [--config <path>]");
+                println!("       meshlet-server admin issue-api-token --email <email> [--name <name>] [--scope read|write] [--config <path>]");
+                println!("       meshlet-server admin list-accounts [--config <path>]");
                 return;
             }
             _ => {}
         }
+    }
+    // Offline admin (password rescue / API-token issuance). Unlike `restore`
+    // this runs fine while the service is up: it only writes the auth tables
+    // the server re-reads per request. It must not fall through to the
+    // resident path.
+    if args.peek().map(String::as_str) == Some("admin") {
+        args.next();
+        meshlet_server::admin::run(&args.collect::<Vec<_>>()).await;
     }
     let config = if args.peek().map(String::as_str) == Some("restore") {
         args.next();

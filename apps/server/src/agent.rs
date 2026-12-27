@@ -64,7 +64,10 @@ impl AgentTokenStore {
     /// Validate: exists and not revoked → device ID.
     pub async fn validate(&self, raw_token: &str) -> Result<Option<DeviceId>, sqlx::Error> {
         let row = sqlx::query_as::<_, (String, Option<String>)>(
-            "SELECT device_id, revoked_at FROM agent_tokens WHERE token_hash = ?",
+            "SELECT a.device_id, a.revoked_at FROM agent_tokens a WHERE a.token_hash = ?
+             AND NOT EXISTS (SELECT 1 FROM device_enrollments e
+                JOIN device_registrations r ON r.id=a.device_id
+                WHERE e.token_hash=a.token_hash AND e.automatic=1)",
         )
         .bind(token_hash(raw_token))
         .fetch_optional(&self.pool)

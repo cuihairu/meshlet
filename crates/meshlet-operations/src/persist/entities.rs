@@ -247,6 +247,52 @@ pub async fn commit_approve_registration(
     audit: &AuditDraft<'_>,
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
+    if registration.id != device.id {
+        // Rebind only the approved pending credential. The old identity and
+        // its address, segment, labels and policy references stay in place.
+        let changed = sqlx::query(
+            "UPDATE devices SET public_key=?, approved_at=?, last_seen_at=NULL,
+            last_handshake_at=NULL,last_report_at=NULL,dataplane_evidence=NULL
+            WHERE id=? AND network_id=? AND revoked_at IS NULL",
+        )
+        .bind(&device.public_key)
+        .bind(&device.approved_at)
+        .bind(&device.id.0)
+        .bind(&device.network_id.0)
+        .execute(&mut *tx)
+        .await?;
+        if changed.rows_affected() != 1 {
+            return Err(sqlx::Error::RowNotFound);
+        }
+        sqlx::query(
+            "UPDATE agent_tokens SET revoked_at=? WHERE device_id=? AND revoked_at IS NULL",
+        )
+        .bind(&device.approved_at)
+        .bind(&device.id.0)
+        .execute(&mut *tx)
+        .await?;
+        let rebound = sqlx::query("UPDATE agent_tokens SET device_id=? WHERE device_id=? AND revoked_at IS NULL
+            AND token_hash IN (SELECT token_hash FROM device_enrollments WHERE replaces_id=? AND network_id=?)")
+            .bind(&device.id.0).bind(&registration.id.0).bind(&device.id.0).bind(&device.network_id.0)
+            .execute(&mut *tx).await?;
+        if rebound.rows_affected() != 1 {
+            return Err(sqlx::Error::RowNotFound);
+        }
+        sqlx::query(
+            "UPDATE device_enrollments SET replaces_id=NULL WHERE replaces_id=? AND network_id=?",
+        )
+        .bind(&device.id.0)
+        .bind(&device.network_id.0)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM device_registrations WHERE id=?")
+            .bind(&registration.id.0)
+            .execute(&mut *tx)
+            .await?;
+        insert_revision_tx(&mut tx, revision).await?;
+        insert_audit_tx(&mut tx, audit).await?;
+        return tx.commit().await;
+    }
     sqlx::query(
         "INSERT INTO devices
             (id, network_id, name, virtual_ipv4, public_key, platform, status, segment_id,
@@ -618,6 +664,10 @@ pub async fn insert_registration(
 /// to roll back.
 pub async fn delete_registration_db(pool: &SqlitePool, id: &DeviceId) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
+    sqlx::query("INSERT OR IGNORE INTO denied_enrollments(token_hash,network_id)
+        SELECT e.token_hash,e.network_id FROM device_enrollments e JOIN agent_tokens a USING(token_hash)
+        WHERE a.device_id=? AND e.automatic=1")
+        .bind(&id.0).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM device_registrations WHERE id = ?")
         .bind(id.to_string())
         .execute(&mut *tx)

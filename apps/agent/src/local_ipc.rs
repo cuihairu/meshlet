@@ -22,10 +22,18 @@ use serde_json::{json, Value};
 /// fine, because only this path constructed `SystemBackend::new()` without
 /// `with_interface`).
 pub fn start(state_dir: &Path, interface: &str) -> Result<Server, String> {
+    start_with_status(state_dir, interface, StatusCache::default())
+}
+
+pub(crate) fn start_with_status(
+    state_dir: &Path,
+    interface: &str,
+    cache: StatusCache,
+) -> Result<Server, String> {
     start_with_backend(
         state_dir,
         SystemBackend::new().with_interface(interface),
-        StatusCache::default(),
+        cache,
         VersionsCache::default(),
         crate::doctor::DoctorRuntime::new(),
         crate::host_info::HostInfoCache::default(),
@@ -249,6 +257,14 @@ fn read_config_top(state_dir: &Path) -> Value {
             break;
         }
     }
+    // The config file may legitimately omit device_name — registration falls
+    // back to the machine hostname, so the display faces (tray / `meshlet
+    // info`) must apply the same default instead of showing "unknown".
+    if !map.contains_key("device_name") {
+        if let Some(hostname) = crate::ssh_sync::local_hostname() {
+            map.insert("device_name".into(), Value::String(hostname));
+        }
+    }
     Value::Object(map)
 }
 
@@ -348,6 +364,30 @@ mod tests {
         assert_eq!(config["server_url"], "https://example.test");
         assert!(config.get("device_token").is_none());
         assert!(config.get("interface").is_none());
+    }
+
+    #[test]
+    fn config_falls_back_to_hostname_when_device_name_is_absent() {
+        let dir = state_dir();
+        let root = dir.parent().unwrap();
+        std::fs::write(
+            root.join("agent.toml"),
+            "server_url = \"https://example.test\"\n",
+        )
+        .unwrap();
+        let config = read_config_top(&dir);
+        assert_eq!(
+            config["device_name"].as_str(),
+            crate::ssh_sync::local_hostname().as_deref()
+        );
+        // An explicit device_name in the file always wins over the fallback.
+        std::fs::write(
+            root.join("agent.toml"),
+            "server_url = \"https://example.test\"\ndevice_name = \"explicit-box\"\n",
+        )
+        .unwrap();
+        let config = read_config_top(&dir);
+        assert_eq!(config["device_name"], "explicit-box");
     }
 
     #[test]

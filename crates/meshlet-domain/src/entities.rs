@@ -577,7 +577,7 @@ impl DeviceRegistry {
         {
             return Err(RegistryError::DuplicateVirtualIp(device.virtual_ipv4));
         }
-        if self.name_taken(&device.name) {
+        if self.name_taken(&device.network_id, &device.name) {
             return Err(RegistryError::DuplicateName(device.name));
         }
         self.devices.push(device);
@@ -614,7 +614,7 @@ impl DeviceRegistry {
         &mut self,
         registration: DeviceRegistration,
     ) -> Result<(), RegistryError> {
-        if self.name_taken(&registration.name) {
+        if self.name_taken(&registration.network_id, &registration.name) {
             return Err(RegistryError::DuplicateName(registration.name));
         }
         if self.registrations.iter().any(|r| r.id == registration.id) {
@@ -631,9 +631,14 @@ impl DeviceRegistry {
     }
 
     /// Whether a name is already taken (on either the `devices` or `registrations` side).
-    pub fn name_taken(&self, name: &str) -> bool {
-        self.devices.iter().any(|d| d.name == name)
-            || self.registrations.iter().any(|r| r.name == name)
+    pub fn name_taken(&self, network: &NetworkId, name: &str) -> bool {
+        self.devices
+            .iter()
+            .any(|d| &d.network_id == network && d.name == name)
+            || self
+                .registrations
+                .iter()
+                .any(|r| &r.network_id == network && r.name == name)
     }
 
     /// Network-scoped COW commit: replace only `network_id`'s devices and

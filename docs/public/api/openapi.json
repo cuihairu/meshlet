@@ -4286,15 +4286,22 @@
           "device_name": {
             "type": "string"
           },
+          "machine_fingerprint": {
+            "type": "string"
+          },
           "platform": {
             "type": "string"
           },
           "public_key": {
             "type": "string"
+          },
+          "registration_secret": {
+            "type": "string"
           }
         },
         "required": [
-          "bootstrap_token",
+          "machine_fingerprint",
+          "registration_secret",
           "device_name",
           "public_key",
           "platform"
@@ -4304,7 +4311,7 @@
       "RegisterDeviceResponse": {
         "properties": {
           "agent_token": {
-            "description": "Agent API credential (Bearer): returned **only this once**. While pending\nit may send heartbeats (proof the agent is alive), but it cannot pull a\nplan — it does not enter the dataplane before approval.",
+            "description": "Agent API credential (Bearer), stable across exact retries. While pending\nit may send heartbeats (proof the agent is alive), but it cannot pull a\nplan — it does not enter the dataplane before approval.",
             "type": "string"
           },
           "device_id": {
@@ -4317,7 +4324,7 @@
             "type": "string"
           },
           "status": {
-            "description": "Always `pending` (does not join the dataplane before control-center\napproval).",
+            "description": "Pending until approved. An authenticated retry can return active.",
             "type": "string"
           }
         },
@@ -4362,6 +4369,9 @@
       "RegistrationView": {
         "description": "Registration-request view pending approval (shared by the console device\npage and the device list; `status = \"pending\"`).",
         "properties": {
+          "automatic": {
+            "type": "boolean"
+          },
           "dataplane_evidence": {
             "oneOf": [
               {
@@ -4394,11 +4404,18 @@
           "public_key": {
             "type": "string"
           },
+          "replaces_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "requested_at": {
             "type": "string"
           }
         },
         "required": [
+          "automatic",
           "id",
           "network_id",
           "name",
@@ -7412,10 +7429,20 @@
                 }
               }
             },
-            "description": "Register a device"
+            "description": "Idempotent retry"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisterDeviceResponse"
+                }
+              }
+            },
+            "description": "New pending request"
           }
         },
-        "summary": "Device bootstrap registration (public endpoint; the device arrives with a\nbootstrap token, no user session). Records a Pending request and issues the\nagent credentials — the credentials are returned **exactly once** (§11.3).",
+        "summary": "Device bootstrap registration (public endpoint; the device arrives with a\nbootstrap token, no user session). Records a Pending request and issues the\nsame agent credential only on an exact authenticated replay.",
         "tags": [
           "registrations"
         ]
@@ -7936,7 +7963,7 @@
             "description": "Approve a registration"
           }
         },
-        "summary": "Approve a registration: the Pending request is promoted to a device (this is\nwhen the overlay address gets allocated), and a new revision is pushed along\nwith the desired config; the Pending credential is voided and replaced with\na fresh one (returned exactly once).",
+        "summary": "Approve a registration: the Pending request is promoted to a device (this is\nwhen the overlay address gets allocated). Recovery requires explicit\nconfirmation and rebinds the pending credential to the original device.",
         "tags": [
           "registrations"
         ]

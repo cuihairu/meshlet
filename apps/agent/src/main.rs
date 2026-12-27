@@ -44,6 +44,21 @@ fn main() -> std::process::ExitCode {
             }
             // The agent generates and owns its own config file; installers pass
             // launch parameters only and never write TOML themselves.
+            "--register-device" => {
+                let Some(path) = std::env::args().nth(2) else {
+                    return std::process::ExitCode::FAILURE;
+                };
+                return match meshlet_agent::init_config::register_from_stdin(&path) {
+                    Ok(public_key) => {
+                        println!("{public_key}");
+                        std::process::ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::ExitCode::FAILURE
+                    }
+                };
+            }
             "--init-config" => {
                 use meshlet_agent::init_config::{init_config, parse_init_args, InitOutcome};
                 let argv: Vec<String> = std::env::args().skip(1).collect();

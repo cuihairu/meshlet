@@ -284,6 +284,8 @@ export interface BootstrapToken {
  * device is not in the dataplane until approved; it has no `devices` row yet.
  */
 export interface DeviceRegistration {
+  replaces_id?: string | null;
+  automatic?: boolean;
   id: string;
   network_id: string;
   name: string;
@@ -710,10 +712,10 @@ export const api = {
   listRegistrations: (networkId: string) =>
     request<DeviceRegistration[]>('GET', `/networks/${networkId}/registrations`),
   /** Approves a pending registration: allocates the overlay IP, records a revision. */
-  approveRegistration: (networkId: string, deviceId: string) =>
+  approveRegistration: (networkId: string, deviceId: string, replace?: string | null) =>
     request<ApproveRegistration>(
       'POST',
-      `/networks/${networkId}/devices/${deviceId}/approve`,
+      `/networks/${networkId}/devices/${deviceId}/approve${replace ? `?replace=${encodeURIComponent(replace)}` : ''}`,
     ),
   /** Denies (drops) a pending registration; the device may re-register later. */
   denyRegistration: (networkId: string, deviceId: string) =>

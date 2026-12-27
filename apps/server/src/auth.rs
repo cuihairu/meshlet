@@ -93,6 +93,8 @@ pub struct AppState {
     /// Audit log (Archive §16.5): stored in the same database as the credentials.
     pub audit: crate::audit::AuditStore,
     pub login_limiter: Arc<RateLimiter>,
+    pub automatic_registration_network: Option<String>,
+    pub registration_limiter: Arc<RateLimiter>,
     pub cookie_secure: bool,
     /// Config apply/rollback backend factory (§10.3 idempotency, §10.4 rollback
     /// boundary); the dataplane is not wired up by default (explicit failure), and
@@ -174,6 +176,10 @@ impl AppState {
             agent_tokens,
             api_tokens,
             audit,
+            automatic_registration_network: std::env::var("MESHLET_AUTO_REGISTER_NETWORK")
+                .ok()
+                .filter(|id| !id.is_empty()),
+            registration_limiter: Arc::new(RateLimiter::new(30, Duration::from_secs(60))),
             login_limiter: Arc::new(RateLimiter::new(LOGIN_MAX_ATTEMPTS, LOGIN_WINDOW)),
             cookie_secure,
             apply_backend: crate::revision::unconfigured_backend_factory(),

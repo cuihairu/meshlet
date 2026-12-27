@@ -129,9 +129,9 @@ pub(crate) fn read_response(
 pub struct RegisterDeviceResponse {
     pub device_id: String,
     pub network_id: String,
-    /// Always `pending` (it does not take part in the dataplane before control-center approval).
+    /// A pending request or an active device on retry after approval.
     pub status: String,
-    /// Agent API credential, issued **this one time only**.
+    /// The same bearer credential is returned on exact retries.
     pub agent_token: String,
     pub requested_at: String,
 }
@@ -146,18 +146,24 @@ pub fn register_device(
     device_name: &str,
     public_key: &str,
     platform: &str,
+    machine_fingerprint: &str,
+    registration_secret: &str,
 ) -> Result<RegisterDeviceResponse, String> {
     let url = format!(
         "{}/api/v1/device-registrations",
         server_url.trim_end_matches('/')
     );
-    let payload = serde_json::json!({
-        "bootstrap_token": bootstrap_token,
+    let mut payload = serde_json::json!({
+        "machine_fingerprint": machine_fingerprint,
+        "registration_secret": registration_secret,
         "device_name": device_name,
         "public_key": public_key,
         "platform": platform,
-    })
-    .to_string();
+    });
+    if !bootstrap_token.is_empty() {
+        payload["bootstrap_token"] = bootstrap_token.into();
+    }
+    let payload = payload.to_string();
     let req = http_agent()
         .post(&url)
         .set("content-type", "application/json")

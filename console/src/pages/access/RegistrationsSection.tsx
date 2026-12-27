@@ -50,7 +50,8 @@ export function RegistrationsSection({
     setError(null);
     try {
       if (action === 'approve') {
-        const res = await api.approveRegistration(networkId, deviceId);
+        const target = registrations?.find((r) => r.id === deviceId)?.replaces_id;
+        const res = await api.approveRegistration(networkId, deviceId, target);
         setNotice(
           t('registrations.approvedNotice', {
             name,
@@ -73,7 +74,9 @@ export function RegistrationsSection({
   };
 
   const columns: TableProps<import('../../api').DeviceRegistration>['columns'] = [
-    { title: t('registrations.colName'), key: 'name', render: (_, r) => r.name },
+    { title: t('registrations.colName'), key: 'name', render: (_, r) => r.replaces_id
+      ? <><strong>{t('registrations.recover', { id: r.replaces_id })}</strong><div>{r.name}</div><code>{r.public_key}</code></>
+      : r.automatic ? <><strong>{r.name}</strong><div>{t('registrations.automatic')}</div><code>{r.public_key}</code></> : r.name },
     { title: t('registrations.colPlatform'), key: 'platform', render: (_, r) => r.platform },
     {
       title: t('registrations.colId'),
@@ -105,12 +108,12 @@ export function RegistrationsSection({
           <>
             <Button
               size="small"
-              danger={confirmingRow.action === 'deny'}
+              danger={confirmingRow.action === 'deny' || !!r.replaces_id}
               loading={busy}
               onClick={() => act(r.id, r.name, confirmingRow.action)}
             >
               {confirmingRow.action === 'approve'
-                ? t('registrations.confirmApprove')
+                ? t(r.replaces_id ? 'registrations.confirmRecover' : 'registrations.confirmApprove')
                 : t('registrations.confirmDeny')}
             </Button>{' '}
             <Button size="small" type="link" onClick={() => setConfirming(null)}>
@@ -128,7 +131,7 @@ export function RegistrationsSection({
                 setError(null);
               }}
             >
-              {t('registrations.approve')}
+              {t(r.replaces_id ? 'registrations.rekey' : 'registrations.approve')}
             </Button>{' '}
             <Button
               size="small"

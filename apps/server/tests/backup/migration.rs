@@ -125,6 +125,15 @@ async fn version_eight_backup_is_upgraded_in_staging_before_restore() {
     ] {
         sqlx::query(stmt).execute(&pool).await.unwrap();
     }
+    // 027_device_enrollments + 028_automatic_registration: drop the enrollment
+    // tables so staged restore re-runs 027/028 (028's ALTER depends on the table
+    // 027 creates, so the rollback must drop it fully).
+    for stmt in [
+        "DROP TABLE denied_enrollments",
+        "DROP TABLE device_enrollments",
+    ] {
+        sqlx::query(stmt).execute(&pool).await.unwrap();
+    }
     sqlx::query("DELETE FROM _sqlx_migrations WHERE version >= 9")
         .execute(&pool)
         .await
@@ -156,7 +165,7 @@ async fn version_eight_backup_is_upgraded_in_staging_before_restore() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(version, 26);
+    assert_eq!(version, 28);
     let default_segments: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM segments")
         .fetch_one(&pool)
         .await

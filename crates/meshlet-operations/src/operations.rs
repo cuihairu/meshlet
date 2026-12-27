@@ -335,6 +335,33 @@ pub fn register_device(
     state: &mut MeshState,
     req: RegisterDeviceRequest,
 ) -> Result<RegisterDeviceResponse, ServiceError> {
+    // Locate the bootstrap code by summary and validate it (done atomically while holding the lock, closing the concurrency race).
+    let token = state
+        .bootstrap_tokens
+        .get_mut(&token_hash(&req.bootstrap_token))
+        .ok_or(ServiceError::InvalidBootstrapToken)?;
+    if token.revoked_at.is_some() {
+        return Err(ServiceError::InvalidBootstrapToken);
+    }
+    if let Some(max) = token.max_uses {
+        if token.used_count >= max {
+            return Err(ServiceError::InvalidBootstrapToken);
+        }
+    }
+    token.used_count += 1;
+    let network_id = token.network_id.to_string();
+
+    create_pending_registration(state, req, network_id)
+}
+
+/// The caller selects the network under its write gate. A pending row
+/// cannot participate in the dataplane until approved by a network admin.
+pub fn create_pending_registration(
+    state: &mut MeshState,
+    req: RegisterDeviceRequest,
+    network_id: String,
+) -> Result<RegisterDeviceResponse, ServiceError> {
+    state.network(&network_id)?;
     let platform = match req.platform.as_str() {
         "linux" => Platform::Linux,
         "windows" => Platform::Windows,
@@ -354,22 +381,6 @@ pub fn register_device(
             "public_key must not be empty".into(),
         ));
     }
-
-    // Locate the bootstrap code by summary and validate it (done atomically while holding the lock, closing the concurrency race).
-    let token = state
-        .bootstrap_tokens
-        .get_mut(&token_hash(&req.bootstrap_token))
-        .ok_or(ServiceError::InvalidBootstrapToken)?;
-    if token.revoked_at.is_some() {
-        return Err(ServiceError::InvalidBootstrapToken);
-    }
-    if let Some(max) = token.max_uses {
-        if token.used_count >= max {
-            return Err(ServiceError::InvalidBootstrapToken);
-        }
-    }
-    token.used_count += 1;
-    let network_id = token.network_id.to_string();
 
     let ts = now();
     let seq = state.registration_seq() + 1;
@@ -505,6 +516,8 @@ pub fn list_registrations(
         .iter()
         .filter(|r| r.network_id.to_string() == network_id)
         .map(|r| RegistrationView {
+            replaces_id: None,
+            automatic: false,
             id: r.id.to_string(),
             network_id: r.network_id.to_string(),
             name: r.name.clone(),

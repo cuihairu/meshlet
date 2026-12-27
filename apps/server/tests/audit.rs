@@ -459,7 +459,7 @@ async fn no_secret_material_in_audit() {
         None,
         false,
         Some(json!({
-            "bootstrap_token": bootstrap_token,
+            "machine_fingerprint": meshlet_domain::generate_token(), "registration_secret": meshlet_domain::generate_token(), "bootstrap_token": bootstrap_token,
             "device_name": "edge-audit",
             "public_key": "pub-audit-selfreg",
             "platform": "linux",
