@@ -37,3 +37,5 @@ docs/.vitepress/.temp/
 
 # Local test/build logs
 /cargo-*.log
+
+.wix/
