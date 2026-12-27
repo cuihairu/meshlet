@@ -864,12 +864,9 @@ mod exec {
         adapter_name: &str,
         abi: NtDllAbi,
     ) -> Result<wireguard_nt::Adapter, NetworkError> {
-        match wireguard_nt::Adapter::open(wireguard, adapter_name) {
-            Ok(adapter) => {
-                tracing::debug!(adapter = adapter_name, "nt: opened existing adapter");
-                return Ok(adapter);
-            }
-            Err(_) => {}
+        if let Ok(adapter) = wireguard_nt::Adapter::open(wireguard, adapter_name) {
+            tracing::debug!(adapter = adapter_name, "nt: opened existing adapter");
+            return Ok(adapter);
         }
         // Startup-disconnect tracing: a create here means the adapter did
         // not survive (or carries a stale DEVPKEY name from an older DLL),
