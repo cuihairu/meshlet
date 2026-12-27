@@ -42,7 +42,7 @@ outline: deep
 | 命令目录 | Command catalog | 渲染 CLI 帮助并钉住 CLI/托盘命令文案的唯一目录。 | `crates/meshlet-commands/src/lib.rs:14`、`:32` |
 | 运行指标 | Runtime metrics | 有界进程内计数与抓取时量规，输出 Prometheus。 | `apps/server/src/metrics.rs:31`、`:67` |
 | 诊断报告 | Diagnostics report | 覆盖控制面、隧道、路由、转发与 alias 的 13 项封闭检查；运行时落库并审计。 | `apps/server/src/diagnostics.rs:33`、`:60`、`:852` |
-| 本地状态图 | Local status graph | 供托盘宿主与 CLI status 消费的设备本地 JSON/PNG 输出。 | `apps/agent/src/tray.rs:344`、`apps/tray-host/src/panel.rs:313` |
+| 本地状态图 | Local status graph | 供 CLI status 与 Tauri 托盘文件兜底消费的设备本地 JSON/PNG 输出；托盘主路径使用 local IPC。 | `apps/agent/src/tray.rs`、`apps/tray-app/src-tauri/src/commands.rs` |
 | 控制台静态目录 | Console static directory | 可选的 server 文件系统目录，作为网页控制台 fallback 提供服务。 | `apps/server/src/lib.rs:1113` |
 | 数据面 systemd 模式 | Dataplane systemd mode | 仅在启用 hub 数据面时加网络 capability 与转发的 drop-in。 | `deploy/systemd/meshlet-server.service.d/dataplane.conf:1` |
 | 设备 systemd 生命周期 | Agent systemd lifecycle | 要求 dataplane、token 与私钥，且只授予网络管理/raw 访问 capability 的服务契约。 | `deploy/systemd/meshlet-agent.service:18`、`:35` |

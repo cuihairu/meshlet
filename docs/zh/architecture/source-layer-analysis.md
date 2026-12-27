@@ -50,7 +50,7 @@ agent 消费结构化计划、记录最近成功计划并对账内核。主循�
 
 Axum router 暴露公开、管理与 agent API。管理请求经用户认证，写请求还要 `WriteUser` 加 CSRF（`apps/server/src/auth.rs:504`、`:521`）；agent 请求使用独立 Bearer extractor（`apps/server/src/agent.rs:223`）。router 组合与可选控制台静态 fallback 明确（`apps/server/src/lib.rs:979`、`:1113`）。除 `crates/meshlet-api-types/src/lib.rs:8`、`docs/architecture/api-contract.md` 与 `docs/public/api/openapi.yaml` 外，没有通用 schema 文件。
 
-CLI 与本地 UI 是状态的独立消费者。CLI 读 agent 产生的文件，只在显式任务命令中调用 HTTP（`apps/cli/src/main.rs:78`、`:896`）；Tauri 托盘读写本地配置与状态 JSON（`apps/tray-app/src-tauri/src/main.rs:57`）；Windows tray host（2026-11-20 起退出发布面、由 Tauri 托盘接替；源码仍在 workspace 保留）不监听 agent 通道，而是轮询状态文件并重建菜单（`apps/tray-host/src/main.rs:106`、`:430`）。
+CLI 与本地 UI 是状态的独立消费者。CLI 读 agent 产生的文件，只在显式任务命令中调用 HTTP（`apps/cli/src/main.rs:78`、`:896`）；Tauri 托盘优先经 `local-agent.sock` 查询 agent，失败时回退到本地配置与状态文件（`apps/tray-app/src-tauri/src/commands.rs`）。旧 Win32 tray-host 已于 2026-12 再次从 workspace 删除；`meshlet-tray.exe` 是唯一托盘应用。
 
 ### 可观测与诊断层
 
@@ -69,7 +69,7 @@ systemd unit 定义 server 的两种模式：仅控制面与启用数据面。�
 5. **操作系统后端隔离**：所有调用方经平台 `SystemBackend` 别名（`crates/meshlet-network/src/lib.rs:89`），trait 承载 inspect/apply/rollback 语义（`crates/meshlet-network/src/lib.rs:707`）。
 6. **发布是独立边界**：有类型化校验和独立设备本地任务运行时（`crates/meshlet-publish/src/plan.rs:43`、`crates/meshlet-publish/src/runtime.rs:128`）。
 7. **任务是显式例外通道**：任务模块自身记录操作员下发命令对结构化计划纪律的例外（`apps/server/src/task.rs:13`）。
-8. **API 与本地接口通道分离**：管理认证、agent 认证与本地 UI 文件输入是不同边界（`apps/server/src/auth.rs:504`、`apps/server/src/agent.rs:223`、`apps/tray-host/src/main.rs:106`）。
+8. **API 与本地接口通道分离**：管理认证、agent 认证与本地 UI 的 IPC/文件输入是不同边界（`apps/server/src/auth.rs:504`、`apps/server/src/agent.rs:223`、`apps/tray-app/src-tauri/src/commands.rs`）。
 9. **证据只追加且来自运行**：指标、诊断、心跳、回执与探针报告独立于期望状态更新（`apps/server/src/metrics.rs:31`、`apps/server/src/diagnostics.rs:60`、`apps/server/src/publish.rs:1320`）。
 10. **生命周期安全按部署作用域拆分**：基础 server unit 无 capability，dataplane drop-in 与 agent unit 只加所需网络 capability（`deploy/systemd/meshlet-server.service:28`、`deploy/systemd/meshlet-server.service.d/dataplane.conf:2`、`deploy/systemd/meshlet-agent.service:35`）。
 

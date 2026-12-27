@@ -42,7 +42,7 @@ The definitions are anchored to the source read on 2026-11-07. The [layer analys
 | 命令目录 | Command catalog | Single catalog used to render CLI help and pin CLI/tray command wording. | `crates/meshlet-commands/src/lib.rs:14`, `:32` |
 | 运行指标 | Runtime metrics | Bounded in-process counters plus scrape-time gauges exposed in Prometheus format. | `apps/server/src/metrics.rs:31`, `:67` |
 | 诊断报告 | Diagnostics report | Thirteen closed checks across control-plane, tunnel, routing, forwarding, and alias layers; persisted and audited when run. | `apps/server/src/diagnostics.rs:33`, `:60`, `:852` |
-| 本地状态图 | Local status graph | Device-local JSON and PNG outputs consumed by tray hosts and CLI status commands. | `apps/agent/src/tray.rs:344`, `apps/tray-host/src/panel.rs:313` |
+| 本地状态图 | Local status graph | Device-local JSON and PNG outputs consumed by CLI status and the Tauri tray's file fallback; the tray's primary path is local IPC. | `apps/agent/src/tray.rs`, `apps/tray-app/src-tauri/src/commands.rs` |
 | 控制台静态目录 | Console static directory | Optional server filesystem directory served as the web console fallback. | `apps/server/src/lib.rs:1113` |
 | 数据面 systemd 模式 | Dataplane systemd mode | Drop-in that adds network capabilities and forwarding only when the hub dataplane is enabled. | `deploy/systemd/meshlet-server.service.d/dataplane.conf:1` |
 | 设备 systemd 生命周期 | Agent systemd lifecycle | Service contract requiring dataplane, token, and private key while limiting capabilities to network administration/raw access. | `deploy/systemd/meshlet-agent.service:18`, `:35` |
