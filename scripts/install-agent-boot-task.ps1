@@ -38,8 +38,8 @@ Usage (elevated PowerShell):
 #>
 param(
     [string]$TaskName = 'MeshletAgentDeploy',
-    [string]$AgentExe = (Join-Path $env:LOCALAPPDATA 'meshlet\meshlet-agent.exe'),
-    [string]$ConfigPath = (Join-Path $env:LOCALAPPDATA 'meshlet\agent.toml'),
+    [string]$AgentExe = (Join-Path $env:ProgramFiles 'Meshlet\meshlet-agent.exe'),
+    [string]$ConfigPath = (Join-Path $env:ProgramData 'meshlet\agent.toml'),
     [string]$UserId = "$env:COMPUTERNAME\$env:USERNAME"
 )
 

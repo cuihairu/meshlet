@@ -30,8 +30,8 @@ Usage (elevated PowerShell):
 param(
     [string]$ServiceName = 'MeshletAgent',
     [string]$DisplayName = 'Meshlet Agent',
-    [string]$AgentExe = (Join-Path $env:LOCALAPPDATA 'meshlet\meshlet-agent.exe'),
-    [string]$ConfigPath = (Join-Path $env:LOCALAPPDATA 'meshlet\agent.toml'),
+    [string]$AgentExe = (Join-Path $env:ProgramFiles 'Meshlet\meshlet-agent.exe'),
+    [string]$ConfigPath = (Join-Path $env:ProgramData 'meshlet\agent.toml'),
     [switch]$Uninstall,
     [switch]$NoStart
 )

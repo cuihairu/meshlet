@@ -47,9 +47,7 @@ Usage (elevated PowerShell):
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [string]$ServiceName = 'MeshletAgent',
-    # Empty = derive from LOCALAPPDATA below. A default that calls Join-Path with
-    # a null LOCALAPPDATA fails at parameter binding, before any message can
-    # explain what is wrong.
+    # Defaults use the machine installation.
     [string]$AgentExe = '',
     [string]$ConfigPath = '',
     # Scheduled tasks that launch the agent. Earlier installs used several names;
@@ -81,16 +79,8 @@ if ($WhatIfPreference -and -not (Test-Admin)) {
     Write-Warning 'Not elevated: this is a preview only (-WhatIf). Re-run elevated to apply.'
 }
 
-# Resolve paths now that the environment is known. LOCALAPPDATA is absent in
-# some elevated/service contexts, so fall back to the profile directory rather
-# than failing on a null path.
-$localAppData = $env:LOCALAPPDATA
-if (-not $localAppData) {
-    $localAppData = Join-Path $env:USERPROFILE 'AppData\Local'
-    Write-Verbose "LOCALAPPDATA is not set; using $localAppData"
-}
-if (-not $AgentExe) { $AgentExe = Join-Path $localAppData 'meshlet\meshlet-agent.exe' }
-if (-not $ConfigPath) { $ConfigPath = Join-Path $localAppData 'meshlet\agent.toml' }
+if (-not $AgentExe) { $AgentExe = Join-Path $env:ProgramFiles 'Meshlet\meshlet-agent.exe' }
+if (-not $ConfigPath) { $ConfigPath = Join-Path $env:ProgramData 'meshlet\agent.toml' }
 
 if (-not (Test-Path -LiteralPath $AgentExe)) { Fail "agent executable not found: $AgentExe" }
 if (-not (Test-Path -LiteralPath $ConfigPath)) { Fail "agent config not found: $ConfigPath" }
