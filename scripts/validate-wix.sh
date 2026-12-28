@@ -148,6 +148,17 @@ sed "s|\$(var.CargoTargetBinDir)\\\\|$stub/bin/|g" "$wxs" > "$stub/main.wxs"
 sed -i "/util:CloseApplication/d" "$stub/main.wxs"
 # wixl also lacks util:PermissionEx and exe CustomActions; strip them from the
 # dry run (candle/light on Windows CI validates the real manifest).
+# WixVariable carries the WixUI banner/dialog bitmaps. wixl treats it as an
+# unknown Product child and aborts (wix.vala: unhandled child Product node
+# WixVariable) instead of rejecting it gracefully. Strip it from the dry run;
+# the real candle/light run on Windows CI validates it with WixExtension,
+# and step 1 above still verifies every bitmap exists at its declared path
+# with the exact 493x58 / 493x312 dimensions.
+sed -i "/<WixVariable /d" "$stub/main.wxs"
+# wixl bundles only WixUI_Minimal (wixl-data ships no WixUI_InstallDir), so the
+# WixUI_InstallDir UIRef cannot resolve in the dry run; strip it. The real
+# candle run on Windows CI resolves it from the WixExtension package.
+sed -i "/<UIRef /d" "$stub/main.wxs"
 sed -i "/util:PermissionEx/d; /<Environment /d" "$stub/main.wxs"
 sed -i '/<CustomAction /, /\/>/d; /<UI>/, /<\/UI>/d; /<SetDirectory /d' "$stub/main.wxs"
 sed -i "/<InstallExecuteSequence>/,/<\/InstallExecuteSequence>/d" "$stub/main.wxs"
