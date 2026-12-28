@@ -218,9 +218,23 @@ jobs:
             throw "MSI did not generate $configPath via meshlet-agent --init-config"
           }
           $config = Get-Content -Raw -LiteralPath $configPath
-          $stateDir = ((Join-Path $dataDir 'state') -replace '\\', '\\')
-          $keyPath = ((Join-Path $dataDir 'agent.key') -replace '\\', '\\')
-          foreach ($needle in 'server_url = "https://meshlet.cuihairu.site"', "state_dir = `"$stateDir`"", "private_key_file = `"$keyPath`"", '[dataplane]', '[upgrade]', 'channel = "dev"') {
+          # The toml serializer writes Windows paths as literal strings:
+          # `state_dir = 'C:\ProgramData\meshlet\state'` (single quotes, single
+          # backslashes). The old `-replace '\\', '\\'` is a no-op in PowerShell
+          # and its needle demanded doubled backslashes inside double quotes — a
+          # shape the serializer never emits, so this check could only fail.
+          # Compare the parsed value instead of asserting a serialization form.
+          $stateDirValue = $null
+          if ($config -match "(?m)^state_dir = '([^']*)'") { $stateDirValue = $Matches[1] }
+          if ($stateDirValue -ne (Join-Path $dataDir 'state')) {
+            throw "MSI-generated agent.toml has a wrong state_dir: '$stateDirValue'"
+          }
+          $keyValue = $null
+          if ($config -match "(?m)^private_key_file = '([^']*)'") { $keyValue = $Matches[1] }
+          if ($keyValue -ne (Join-Path $dataDir 'agent.key')) {
+            throw "MSI-generated agent.toml has a wrong private_key_file: '$keyValue'"
+          }
+          foreach ($needle in 'server_url = "https://meshlet.cuihairu.site"', '[dataplane]', '[upgrade]', 'channel = "dev"') {
             if (-not $config.Contains($needle)) { throw "MSI-generated agent.toml is missing '$needle'" }
           }
           if ($config.Contains('[MESHLET_')) { throw 'unexpanded MSI property in agent.toml' }

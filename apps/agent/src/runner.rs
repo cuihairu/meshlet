@@ -151,6 +151,45 @@ fn wait_for_approval(
     false
 }
 
+/// Retry credential resolution while the service stays up.
+///
+/// A control center that is unreachable at boot (fresh install while the hub
+/// is down or restarting) must not turn `Start-Service` into a failure: the
+/// caller reports SERVICE_RUNNING and opens the status IPC first, then this
+/// loop publishes the retry state to the tray and keeps trying until SCM STOP.
+fn resolve_credential_or_wait(
+    config: AgentConfig,
+    shutdown: &AtomicBool,
+    cache: &crate::tray::StatusCache,
+) -> Option<AgentConfig> {
+    use crate::tray::{TrayState, TrayStatus};
+    let mut delay = 5;
+    loop {
+        if shutdown.load(Ordering::SeqCst) {
+            return None;
+        }
+        cache.publish(&TrayStatus {
+            state: TrayState::Offline,
+            tooltip: format!("控制中心暂不可达，{delay} 秒后重试 / Registration retry in {delay}s"),
+            details: Vec::new(),
+            accessible_name: "Meshlet offline: registering",
+        });
+        for _ in 0..delay * 5 {
+            if shutdown.load(Ordering::SeqCst) {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        match resolve_device_token(config.clone()) {
+            Ok(resolved) => return Some(resolved),
+            Err(error) => {
+                tracing::warn!(%error, "credential resolution failed; will retry");
+                delay = (delay * 2).min(120);
+            }
+        }
+    }
+}
+
 /// Run the full startup sequence and reconcile loop.
 ///
 /// - `shutdown = None`: normal path; the loop never returns.
@@ -158,7 +197,10 @@ fn wait_for_approval(
 ///   is set so the instance lock and IPC endpoint are released cleanly.
 /// - `on_ready` fires once, after all startup work and immediately before the
 ///   loop, letting the service host report SERVICE_RUNNING only when the agent
-///   is actually about to reconcile.
+///   is actually about to reconcile (or, when the control center is currently
+///   unreachable, as soon as the status-only IPC endpoint is up so installers
+///   and `Start-Service` see an honest Running service while registration
+///   retries in the background).
 pub fn run<F: FnOnce()>(
     config_path: Option<String>,
     shutdown: Option<Arc<AtomicBool>>,
@@ -234,9 +276,39 @@ pub fn run<F: FnOnce()>(
         if !wait_for_approval(&config, flag, &cache) {
             return Ok(());
         }
+        // Approved (Enrollment::Active): fall through to the normal run loop,
+        // which resolves the credential saved by the registration above.
     }
 
-    let config = resolve_device_token(config)?;
+    // The control center may be unreachable at boot (fresh install while the
+    // hub is down): a service reports SERVICE_RUNNING with the status-only IPC
+    // above and keeps retrying instead of failing `Start-Service`; a foreground
+    // agent keeps the historical fail-fast semantics.
+    let config = match resolve_device_token(config.clone()) {
+        Ok(resolved) => resolved,
+        Err(first_error) => {
+            let Some(shutdown_flag) = shutdown.as_ref().map(|arc| arc.as_ref()) else {
+                return Err(first_error);
+            };
+            tracing::warn!(
+                error = %first_error,
+                "control center unreachable at boot; serving status while registration retries"
+            );
+            let cache = crate::tray::StatusCache::default();
+            let _ipc = crate::local_ipc::start_with_status(
+                &state_dir,
+                &config.dataplane.interface,
+                cache.clone(),
+            )?;
+            if let Some(ready) = on_ready.take() {
+                ready();
+            }
+            let Some(resolved) = resolve_credential_or_wait(config, shutdown_flag, &cache) else {
+                return Ok(());
+            };
+            resolved
+        }
+    };
     let private_key = read_private_key(&config.dataplane)?;
     let mut agent = match Agent::new(config, private_key) {
         Ok(agent) => agent,
