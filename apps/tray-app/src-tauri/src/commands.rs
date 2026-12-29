@@ -257,6 +257,7 @@ fn read_config_from_file() -> meshlet_api_types::ConfigView {
         mcp_port: mcp.port,
         upgrade_enabled: upgrade.enabled,
         upgrade_check_interval_secs: upgrade.check_interval_secs,
+        upgrade_proxy: upgrade.proxy,
         tray_notifications: tray.notifications,
         tray_status_notifier_item: tray.status_notifier_item,
         ..meshlet_api_types::ConfigView::default()
@@ -708,14 +709,28 @@ pub(crate) fn set_mcp(enabled: bool, port: u16) -> Result<(), String> {
 }
 
 /// Persist the upgrade schedule to `agent.toml` `[upgrade]` (`enabled` +
-/// `check_interval_secs`; `channel` keeps its own [`set_channel`] path).
+/// `check_interval_secs` + `proxy`; `channel` keeps its own [`set_channel`]
+/// path).
 ///
 /// `check_interval_secs` must be ≥ 1 — the agent rejects smaller values at
-/// load, so validating here keeps a rejected config out of the file.
+/// load, so validating here keeps a rejected config out of the file. The same
+/// rule applies to `proxy`: it is validated with the agent's own
+/// [`meshlet_config::validate_upgrade_proxy`], and an empty string clears the
+/// key (the agent then falls back to `HTTP_PROXY`/`HTTPS_PROXY` env).
 #[tauri::command]
-pub(crate) fn set_upgrade(enabled: bool, check_interval_secs: u64) -> Result<(), String> {
+pub(crate) fn set_upgrade(
+    enabled: bool,
+    check_interval_secs: u64,
+    proxy: Option<String>,
+) -> Result<(), String> {
     if check_interval_secs < 1 {
         return Err("check_interval_secs must be at least 1".into());
+    }
+    if let Some(proxy_url) = proxy.as_deref() {
+        let trimmed = proxy_url.trim();
+        if !trimmed.is_empty() {
+            meshlet_config::validate_upgrade_proxy(trimmed).map_err(|error| error.to_string())?;
+        }
     }
     let existing = existing_config_for_set()?;
     let (server_url, device_name, hub_endpoint) = connection_fields_of(&existing);
@@ -727,6 +742,7 @@ pub(crate) fn set_upgrade(enabled: bool, check_interval_secs: u64) -> Result<(),
         &RebuildExtras {
             upgrade_enabled: Some(enabled),
             upgrade_check_interval_secs: Some(check_interval_secs),
+            upgrade_proxy: proxy.as_deref(),
             ..RebuildExtras::default()
         },
     );

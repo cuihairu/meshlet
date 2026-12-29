@@ -15,9 +15,10 @@ mod relay_agent;
 mod server;
 
 pub use agent::{
-    render_agent_toml, render_relocated_toml, AgentConfig, AgentInitOptions, DataplaneConfig,
-    DeviceTransportConfig, DirectConnectConfig, McpConfig, ProbeConfig, ServicePublishConfig,
-    ServicesConfig, SshConfigSyncConfig, TrayConfig, TunnelBackend, UpgradeConfig,
+    render_agent_toml, render_relocated_toml, validate_upgrade_proxy, AgentConfig,
+    AgentInitOptions, DataplaneConfig, DeviceTransportConfig, DirectConnectConfig, McpConfig,
+    ProbeConfig, ServicePublishConfig, ServicesConfig, SshConfigSyncConfig, TrayConfig,
+    TunnelBackend, UpgradeConfig,
 };
 pub use relay_agent::{RelayAgentConfig, RelayTransportConfig};
 pub use server::{

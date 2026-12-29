@@ -52,6 +52,7 @@ mod tests {
                     "mcp_port",
                     "upgrade_enabled",
                     "upgrade_check_interval_secs",
+                    "upgrade_proxy",
                     "tray_notifications",
                     "tray_status_notifier_item",
                 ],

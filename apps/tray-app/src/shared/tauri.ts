@@ -89,11 +89,12 @@ export interface Commands {
   /** Live MCP listener state from `mcp.json` + a loopback TCP probe. */
   get_mcp_status: { args: undefined; result: McpStatusView };
   /**
-   * Persist `[upgrade]` schedule (enabled / check_interval_secs ≥ 1);
+   * Persist `[upgrade]` schedule (enabled / check_interval_secs ≥ 1 /
+   * proxy — empty string clears it, `null` keeps the file's value);
    * `channel` has its own `set_channel` path.
    */
   set_upgrade: {
-    args: { enabled: boolean; checkIntervalSecs: number };
+    args: { enabled: boolean; checkIntervalSecs: number; proxy?: string | null };
     result: void;
   };
   /** Persist `[tray]` (notifications / status_notifier_item), applied on restart. */

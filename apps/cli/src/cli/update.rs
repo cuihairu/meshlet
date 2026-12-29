@@ -45,7 +45,7 @@ pub(crate) fn cmd_update(args: &[String]) {
     state.channel = channel;
 
     let now = unix_secs();
-    match fetch_index(&index_url) {
+    match fetch_index(&index_url, cfg.upgrade.proxy.as_deref()) {
         Ok(index) => {
             let decision = decide_update(current_version, channel, &index);
             state.record_decision(&decision, now);
@@ -118,14 +118,21 @@ fn resolve_upgrade_faces(
     Ok((channel, index_url))
 }
 
-/// Fetch and parse the release index document.
-fn fetch_index(url: &str) -> Result<ReleaseIndex, String> {
-    let agent = ureq::AgentBuilder::new()
-        .try_proxy_from_env(false)
+/// Fetch and parse the release index document. Same proxy rule as the agent's
+/// own check: `[upgrade] proxy` from agent.toml first, `HTTP_PROXY`/`HTTPS_PROXY`
+/// env as the fallback.
+fn fetch_index(url: &str, proxy: Option<&str>) -> Result<ReleaseIndex, String> {
+    let mut builder = ureq::AgentBuilder::new()
+        .try_proxy_from_env(proxy.is_none())
         .timeout_connect(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
-        .build();
-    let body = agent
+        .timeout(Duration::from_secs(30));
+    if let Some(proxy_url) = proxy {
+        let parsed = ureq::Proxy::new(proxy_url)
+            .map_err(|e| format!("invalid update proxy {proxy_url:?}: {e}"))?;
+        builder = builder.proxy(parsed);
+    }
+    let body = builder
+        .build()
         .get(url)
         .call()
         .map_err(|e| format!("fetch release index: {e}"))?

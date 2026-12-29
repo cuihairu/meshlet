@@ -33,7 +33,7 @@ const t = dictionary({
     autostart: 'Start with Windows', anim: 'Animations', lang: 'Language', logDir: 'Open log directory', logDirFailed: 'Open failed: ', autostartFailed: 'Autostart change failed: ', guardH2: 'Quit password', guard: 'Status', guardOn: 'On — password required to quit', guardOff: 'Not set', guardCurrent: 'Current password', guardNew: 'New password', guardSetBtn: 'Set password', guardChangeBtn: 'Change password', guardClearBtn: 'Remove password', guardMinLen: 'Password must be at least 4 characters', guardSetOk: 'Quit password set', guardChangeOk: 'Quit password changed', guardClearOk: 'Quit password removed', guardFailed: 'Operation failed: ', groupLabels: { connection: 'Connection management', diagnostics: 'Diagnostics', config: 'Configuration', service: 'Service control' }, copy: 'Copy',
     sshH2: 'SSH config', sshEnabled: 'Generate SSH config', sshInclude: 'Add Include line to ~/.ssh/config', sshHint: 'Writes every peer as an SSH host alias into ~/.meshlet/ssh_config, so `ssh <alias>` reaches its overlay address. The agent applies it on its next plan sync.', sshStatusInclude: 'Include line', sshFragment: 'Fragment file', sshHosts: 'Hosts synced', sshStatusNone: 'No sync status yet — it appears after the first sync round (turn the switch on and save).', sshIncludeOff: 'not needed (sync off)', sshIncludePresent: 'present', sshIncludeManaged: 'added by meshlet', sshIncludeManual: 'add manually', sshSaved: 'SSH config saved. The agent applies it on its next plan sync.', sshFailed: 'Save failed: ', backendSaved: 'Backend saved. Restart the agent to switch.', backendFailed: 'Backend change failed: ', backendRestartHint: 'The saved backend takes effect after the agent restarts.',
     mcpH2: 'Local MCP service', mcpEnabled: 'Enable MCP (loopback only)', mcpPort: 'Port (0 = random)', mcpHint: 'Lets AI clients query this machine’s mesh facts over loopback HTTP; the real port is written to mcp.json in the agent state directory. Off by default. Restart the agent to apply.', mcpRunning: 'Running', mcpStopped: 'Not running', mcpListen: 'Listen address', mcpPid: 'Agent PID', mcpEndpoint: 'Endpoint', mcpConfiguredPort: 'Configured port', mcpRandomPort: 'random', mcpReasonDisabled: 'MCP is disabled in agent.toml', mcpReasonNotRestarted: 'Saved; restart the agent to open the loopback listener', mcpReasonPortNotListening: 'Handoff file exists but the loopback port is not listening',
-    upgradeH2: 'Automatic upgrade', upgradeEnabled: 'Check for new releases', upgradeInterval: 'Check interval (seconds)', upgradeHint: 'How often the agent checks the selected release channel (the channel selector is above). Restart the agent to apply.', upgradeInvalidInterval: 'Interval must be at least 1 second',
+    upgradeH2: 'Automatic upgrade', upgradeEnabled: 'Check for new releases', upgradeInterval: 'Check interval (seconds)', upgradeProxy: 'Update proxy', upgradeProxyHint: 'HTTP proxy for release downloads only (e.g. http://127.0.0.1:7897). Leave empty to follow HTTP_PROXY/HTTPS_PROXY. The hub connection never uses it. Restart the agent to apply.', upgradeInvalidProxy: 'Proxy must be an http:// URL with a host', upgradeHint: 'How often the agent checks the selected release channel (the channel selector is above). Restart the agent to apply.', upgradeInvalidInterval: 'Interval must be at least 1 second',
     dcH2: 'Direct connect (P2P)', dcEnabled: 'Enable direct connect', dcPort: 'Listen port (UDP)', dcLan: 'LAN neighbour discovery', dcHint: 'Lets peers reach each other without the hub; the listen port must be allowed through the firewall. LAN discovery finds same-L2 neighbours by UDP broadcast — turn it on on every node of the segment. Restart the agent to apply.', dcInvalidPort: 'Listen port must be 1–65535',
     egressH2: 'Multi-egress failover', egressActive: 'Uplink priority (interface names, comma-separated)', egressMetered: 'Metered uplinks (comma-separated)', egressHint: 'Priority-ordered uplinks: the first is primary, the rest are backups; each name must carry its own default route, and every metered name must appear in the priority list. Leave both empty to leave the system default routes untouched (feature off). Restart the agent to apply.',
     trayH2: 'Desktop integration', trayNotify: 'Desktop notifications', traySni: 'StatusNotifierItem (Linux)', trayHint: 'Both are explicit opt-ins; by default the agent publishes no local popups. Restart the agent to apply.',
@@ -49,7 +49,7 @@ const t = dictionary({
     autostart: '开机自启', anim: '动效', lang: '语言', logDir: '打开日志目录', logDirFailed: '打开失败: ', autostartFailed: '自启设置失败: ', guardH2: '退出密码', guard: '状态', guardOn: '已开启（退出时需验证）', guardOff: '未设置', guardCurrent: '当前密码', guardNew: '新密码', guardSetBtn: '设置密码', guardChangeBtn: '修改密码', guardClearBtn: '清除密码', guardMinLen: '密码至少 4 位', guardSetOk: '退出密码已设置', guardChangeOk: '退出密码已修改', guardClearOk: '退出密码已清除', guardFailed: '操作失败: ', groupLabels: { connection: '连接管理', diagnostics: '诊断', config: '配置', service: '服务控制' }, copy: '复制',
     sshH2: 'SSH 配置', sshEnabled: '生成 SSH 配置', sshInclude: '自动写入 ~/.ssh/config 的 Include 行', sshHint: '把每个对端写成 SSH 主机别名（~/.meshlet/ssh_config），`ssh <别名>` 直达其 overlay 地址。agent 下一轮计划同步后生效。', sshStatusInclude: 'Include 行', sshFragment: '片段文件', sshHosts: '已同步主机', sshStatusNone: '暂无同步状态——打开开关并保存后，agent 完成第一轮同步即显示。', sshIncludeOff: '无需（同步关闭）', sshIncludePresent: '已存在', sshIncludeManaged: '由 meshlet 添加', sshIncludeManual: '需手动添加', sshSaved: 'SSH 配置已保存，agent 下一轮计划同步生效。', sshFailed: '保存失败: ', backendSaved: '后端已保存，重启 agent 生效。', backendFailed: '后端切换失败: ', backendRestartHint: '保存的后端在 agent 重启后生效。',
     mcpH2: '本地 MCP 服务', mcpEnabled: '开启 MCP（仅回环）', mcpPort: '端口（0 = 随机）', mcpHint: '让 AI 客户端通过回环 HTTP 查询本机的 mesh 信息；实际端口写入 agent 状态目录的 mcp.json。默认关闭。重启 agent 生效。', mcpRunning: '运行中', mcpStopped: '未运行', mcpListen: '监听地址', mcpPid: 'Agent PID', mcpEndpoint: '接入地址', mcpConfiguredPort: '配置端口', mcpRandomPort: '随机', mcpReasonDisabled: 'agent.toml 中未开启 MCP', mcpReasonNotRestarted: '已保存，重启 agent 后才会打开回环监听', mcpReasonPortNotListening: '存在握手文件，但回环端口未监听',
-    upgradeH2: '自动升级', upgradeEnabled: '检查新版本', upgradeInterval: '检查间隔（秒）', upgradeHint: 'agent 按此间隔检查所选发布渠道（渠道选择器在上方）。重启 agent 生效。', upgradeInvalidInterval: '间隔必须至少为 1 秒',
+    upgradeH2: '自动升级', upgradeEnabled: '检查新版本', upgradeInterval: '检查间隔（秒）', upgradeProxy: '更新代理', upgradeProxyHint: '仅用于下载新版本的 HTTP 代理（如 http://127.0.0.1:7897）。留空则跟随 HTTP_PROXY/HTTPS_PROXY 环境变量；连接 Hub 的流量不走此代理。重启 agent 生效。', upgradeInvalidProxy: '代理必须是带主机的 http:// URL', upgradeHint: 'agent 按此间隔检查所选发布渠道（渠道选择器在上方）。重启 agent 生效。', upgradeInvalidInterval: '间隔必须至少为 1 秒',
     dcH2: '直连（P2P）', dcEnabled: '开启直连', dcPort: '监听端口（UDP）', dcLan: '局域网邻居发现', dcHint: '让对端无需经过 hub 互联；监听端口需放行防火墙。邻居发现通过 UDP 广播找同网段节点——网段内每台节点都要开启。重启 agent 生效。', dcInvalidPort: '监听端口必须为 1–65535',
     egressH2: '多出口主备', egressActive: '上行优先级（接口名，逗号分隔）', egressMetered: '计费上行（逗号分隔）', egressHint: '按优先级排列上行：第一个为主用，其余为备用；每个名字需自带默认路由，且计费项必须出现在优先级列表中。两者都留空则不改动系统默认路由（功能关闭）。重启 agent 生效。',
     trayH2: '桌面集成', trayNotify: '桌面通知', traySni: 'StatusNotifierItem（Linux）', trayHint: '两项均为显式开启；默认 agent 不弹本地通知。重启 agent 生效。',
@@ -140,6 +140,7 @@ export function Settings() {
   // Upgrade schedule (channel lives in `set_channel` on the Connection tab).
   const [upgradeEnabled, setUpgradeEnabled] = useState(false);
   const [upgradeInterval, setUpgradeInterval] = useState('86400');
+  const [upgradeProxy, setUpgradeProxy] = useState('');
   const [upgradeSaving, setUpgradeSaving] = useState(false);
   // Desktop integration switches (agent `[tray]`, both off by default).
   const [trayNotify, setTrayNotify] = useState(false);
@@ -216,6 +217,7 @@ export function Settings() {
       setMcpPort(String(cfg.mcp_port ?? 0));
       setUpgradeEnabled(cfg.upgrade_enabled ?? false);
       setUpgradeInterval(String(cfg.upgrade_check_interval_secs ?? 86400));
+      setUpgradeProxy(cfg.upgrade_proxy ?? '');
       setTrayNotify(cfg.tray_notifications ?? false);
       setTraySni(cfg.tray_status_notifier_item ?? false);
     } catch { /* keep empty editable fields when config is unavailable */ }
@@ -508,10 +510,17 @@ export function Settings() {
       notify({ text: text.upgradeInvalidInterval, error: true });
       return;
     }
+    // Same rule the agent applies at load (validate_upgrade_proxy): only an
+    // absolute http:// URL with a host, or empty to clear (env fallback).
+    const proxy = upgradeProxy.trim();
+    if (proxy && !/^https?:\/\/[^/\s]+/i.test(proxy)) {
+      notify({ text: text.upgradeInvalidProxy, error: true });
+      return;
+    }
     setUpgradeSaving(true);
     try {
-      await invoke('set_upgrade', { enabled: upgradeEnabled, checkIntervalSecs: secs });
-      setConfig(config ? { ...config, upgrade_enabled: upgradeEnabled, upgrade_check_interval_secs: secs } : config);
+      await invoke('set_upgrade', { enabled: upgradeEnabled, checkIntervalSecs: secs, proxy });
+      setConfig(config ? { ...config, upgrade_enabled: upgradeEnabled, upgrade_check_interval_secs: secs, upgrade_proxy: proxy || null } : config);
       notify({ text: text.saved });
     } catch (error) {
       notify({ text: `${text.saveFailed}${String(error)}`, error: true });
@@ -700,6 +709,8 @@ export function Settings() {
       <h2>{text.upgradeH2}</h2><div className="card">
         <div className="row"><label htmlFor="upgrade-enabled">{text.upgradeEnabled}</label><input id="upgrade-enabled" type="checkbox" role="switch" checked={upgradeEnabled} onChange={(e) => setUpgradeEnabled(e.target.checked)}/></div>
         <div className="row"><label htmlFor="upgrade-interval">{text.upgradeInterval}</label><input id="upgrade-interval" type="number" min={1} value={upgradeInterval} onChange={(e) => setUpgradeInterval(e.target.value)}/></div>
+        <div className="row"><label htmlFor="upgrade-proxy">{text.upgradeProxy}</label><input id="upgrade-proxy" type="text" placeholder="http://127.0.0.1:7897" value={upgradeProxy} onChange={(e) => setUpgradeProxy(e.target.value)}/></div>
+        <p className="muted">{text.upgradeProxyHint}</p>
         <p className="muted">{text.upgradeHint}</p>
         <div className="row"><button className="btn btn-primary" disabled={upgradeSaving} onClick={() => void saveUpgrade()}>{text.save}</button></div>
         {message && <MessageBox message={message}/>}

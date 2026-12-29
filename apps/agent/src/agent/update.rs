@@ -124,7 +124,13 @@ pub(crate) fn run_background_update(
     // Without one, keep the legacy single-manifest behaviour so existing
     // installs are unaffected.
     let plan = if let Some(index_url) = job.upgrade.index_url.clone() {
-        match check_release_index(&job.state_dir, job.upgrade.channel, &index_url, current) {
+        match check_release_index(
+            &job.state_dir,
+            job.upgrade.channel,
+            &index_url,
+            job.upgrade.proxy.as_deref(),
+            current,
+        ) {
             Some(plan) => plan,
             None => return Ok(None),
         }
@@ -152,6 +158,7 @@ pub(crate) fn run_background_update(
         job.hosting,
         trusted_key.as_ref(),
         job.upgrade.require_signature,
+        job.upgrade.proxy.as_deref(),
         Some(cancel),
     );
     match staged {
@@ -176,12 +183,13 @@ fn check_release_index(
     state_dir_str: &str,
     channel: ReleaseChannel,
     index_url: &str,
+    proxy: Option<&str>,
     current_version: &str,
 ) -> Option<self_update::UpdatePlan> {
     let state_dir = Path::new(state_dir_str);
     let mut state = read_check_state(state_dir).unwrap_or_else(|| UpdateCheckState::new(channel));
     state.channel = channel;
-    let decision = match self_update::fetch_release_index(index_url) {
+    let decision = match self_update::fetch_release_index(index_url, proxy) {
         Ok(index) => decide_update(current_version, channel, &index),
         Err(error) => {
             state.record_failure(&error, unix_secs());

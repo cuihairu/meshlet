@@ -325,13 +325,14 @@ pub(crate) struct McpView {
     pub port: Option<u16>,
 }
 
-/// Pure: read `[upgrade] enabled` / `check_interval_secs` for the panel.
-/// `None` = absent (agent defaults: off, 86400s).
+/// Pure: read `[upgrade] enabled` / `check_interval_secs` / `proxy` for the
+/// panel. `None` = absent (agent defaults: off, 86400s, env-proxy fallback).
 pub(crate) fn upgrade_from_toml(text: &str) -> UpgradeView {
     UpgradeView {
         enabled: section_scalar(text, "upgrade", "enabled").map(|v| v == "true"),
         check_interval_secs: section_scalar(text, "upgrade", "check_interval_secs")
             .and_then(|v| v.parse().ok()),
+        proxy: section_scalar(text, "upgrade", "proxy"),
     }
 }
 
@@ -343,6 +344,9 @@ pub(crate) struct UpgradeView {
     pub enabled: Option<bool>,
     /// Absent = default `86400` (24h).
     pub check_interval_secs: Option<u64>,
+    /// Absent = no configured proxy (the downloader falls back to
+    /// `HTTP_PROXY`/`HTTPS_PROXY` env).
+    pub proxy: Option<String>,
 }
 
 /// Pure: read `[tray]` for the settings panel. `None` = absent (agent default:
@@ -404,6 +408,10 @@ pub(crate) struct RebuildExtras<'a> {
     /// `[upgrade] check_interval_secs`; `None` keeps the existing value. The
     /// agent rejects `< 1` at load, so the setter validates first.
     pub upgrade_check_interval_secs: Option<u64>,
+    /// `[upgrade] proxy`; `None` keeps the existing value, `Some("")` removes
+    /// the key (back to the env-proxy fallback), `Some(url)` sets it — the
+    /// agent validates the URL at load, so the setter validates first.
+    pub upgrade_proxy: Option<&'a str>,
     /// `[tray] notifications`; `None` keeps the existing value.
     pub tray_notifications: Option<bool>,
     /// `[tray] status_notifier_item`; `None` keeps the existing value.
@@ -606,10 +614,17 @@ pub(crate) fn rebuild_config(
         }
     }
 
-    // ---- [upgrade]: channel + schedule managed, everything else carried ----
+    // ---- [upgrade]: channel + schedule + proxy managed, everything else carried ----
     let existing_channel = parse_upgrade_channel(existing);
     let effective_channel = extras.channel.map(str::to_string).or(existing_channel);
     let existing_upgrade = upgrade_from_toml(existing);
+    // `None` = keep whatever the file has (rebuild_section carries the line);
+    // `Some(url)` writes it; `Some("")` writes `proxy = ""`, which the agent
+    // reads as "unset" (its loader trims blanks to `None`) — the clear path.
+    let effective_proxy = extras
+        .upgrade_proxy
+        .map(|value| quote(value))
+        .or_else(|| existing_upgrade.proxy.as_deref().map(quote));
     write_section(
         &mut out,
         rebuild_section(
@@ -631,6 +646,7 @@ pub(crate) fn rebuild_config(
                         .or(existing_upgrade.check_interval_secs)
                         .map(|v| v.to_string()),
                 ),
+                ("proxy", effective_proxy),
             ],
         ),
     );
@@ -1348,6 +1364,7 @@ mod tests {
             UpgradeView {
                 enabled: Some(true),
                 check_interval_secs: Some(900),
+                proxy: None,
             }
         );
         assert_eq!(
@@ -1619,6 +1636,62 @@ mod tests {
             parse_section_key(&rebuilt, "upgrade", "check_interval_secs"),
             Some("900".into())
         );
+    }
+
+    /// `[upgrade] proxy`: the panel can set it, clear it, and an untouched
+    /// proxy survives a save of another area — and whatever lands in the file
+    /// must parse with the agent's own loader (the exact rule `set_upgrade`
+    /// enforces via `meshlet_config::validate_upgrade_proxy`).
+    #[test]
+    fn upgrade_proxy_round_trips_set_clear_and_preserve() {
+        // Set: a fresh file gains the key.
+        let rebuilt = rebuild_config(
+            "server_url = \"https://hub\"\n",
+            "https://hub",
+            "node",
+            "1.2.3.4:51820",
+            &RebuildExtras {
+                upgrade_proxy: Some("http://127.0.0.1:7897"),
+                ..RebuildExtras::default()
+            },
+        );
+        assert_eq!(
+            parse_section_key(&rebuilt, "upgrade", "proxy"),
+            Some("http://127.0.0.1:7897".into())
+        );
+        meshlet_config::AgentConfig::from_toml(&rebuilt).unwrap();
+
+        // Preserve: a connection-form save (no proxy override) keeps the key.
+        let existing = "server_url = \"https://hub\"\n\
+                        [upgrade]\n\
+                        proxy = \"http://127.0.0.1:7897\"\n";
+        let rebuilt = rebuild_config(
+            existing,
+            "https://new",
+            "node",
+            "1.2.3.4:51820",
+            &RebuildExtras::default(),
+        );
+        assert_eq!(
+            parse_section_key(&rebuilt, "upgrade", "proxy"),
+            Some("http://127.0.0.1:7897".into()),
+            "an untouched proxy must survive a save of another area"
+        );
+
+        // Clear: `Some("")` writes `proxy = ""`, which the agent reads as unset.
+        let rebuilt = rebuild_config(
+            existing,
+            "https://hub",
+            "node",
+            "1.2.3.4:51820",
+            &RebuildExtras {
+                upgrade_proxy: Some(""),
+                ..RebuildExtras::default()
+            },
+        );
+        assert_eq!(parse_section_key(&rebuilt, "upgrade", "proxy"), None);
+        let parsed = meshlet_config::AgentConfig::from_toml(&rebuilt).unwrap();
+        assert_eq!(parsed.upgrade.proxy, None);
     }
 
     #[test]

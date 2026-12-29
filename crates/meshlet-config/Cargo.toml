@@ -12,3 +12,4 @@ toml = { workspace = true }
 meshlet-updater = { workspace = true }
 semver = { workspace = true }
 thiserror = { workspace = true }
+url = { workspace = true }

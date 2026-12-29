@@ -30,6 +30,9 @@ meshlet-local-ipc = { workspace = true }
 meshlet-network = { workspace = true }
 meshlet-domain = { workspace = true }
 meshlet-updater = { workspace = true }
+# `set_upgrade` validates `[upgrade] proxy` with the agent's own rule
+# (`validate_upgrade_proxy`) so a rejected URL never lands in agent.toml.
+meshlet-config = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
@@ -46,4 +49,3 @@ windows-sys = { workspace = true, features = [
 [dev-dependencies]
 # Mock runtime for the contract tests (MockRuntime is platform-independent, so both the host and cross-check legs compile).
 tauri = { version = "2", features = ["test"] }
-meshlet-config = { workspace = true }

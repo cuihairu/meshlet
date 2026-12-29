@@ -183,6 +183,11 @@ pub struct ConfigView {
     /// `[upgrade] check_interval_secs`; `None` = absent → default `86400`.
     #[serde(default)]
     pub upgrade_check_interval_secs: Option<u64>,
+    /// `[upgrade] proxy`; `None` = absent → the agent falls back to
+    /// `HTTP_PROXY`/`HTTPS_PROXY` env. Update traffic only (release index +
+    /// payload download); the hub control plane stays direct.
+    #[serde(default)]
+    pub upgrade_proxy: Option<String>,
     /// `[tray] notifications`; `None` = absent → default `false`.
     #[serde(default)]
     pub tray_notifications: Option<bool>,

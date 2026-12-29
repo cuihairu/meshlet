@@ -46,11 +46,33 @@ pub struct InstallResult {
     pub restart_requested: bool,
 }
 
+/// Build the HTTP agent for update traffic. `proxy` comes from
+/// `[upgrade] proxy` in agent.toml and applies to release-index fetches and
+/// payload downloads — the exact traffic that times out on networks where
+/// GitHub egress is throttled. With no configured proxy the behaviour is the
+/// historical one: honour `HTTP_PROXY`/`HTTPS_PROXY` from the environment
+/// (the way `curl` does). The hub control plane (manifest/heartbeat) never
+/// goes through this agent: it must stay direct so a stray proxy can never
+/// hijack enrollment.
+fn build_update_agent(proxy: Option<&str>) -> Result<ureq::Agent, String> {
+    let mut builder = ureq::AgentBuilder::new()
+        .try_proxy_from_env(proxy.is_none())
+        .timeout_connect(Duration::from_secs(10));
+    if let Some(proxy_url) = proxy {
+        let parsed = ureq::Proxy::new(proxy_url)
+            .map_err(|e| format!("invalid update proxy {proxy_url:?}: {e}"))?;
+        builder = builder.proxy(parsed);
+    }
+    Ok(builder.build())
+}
+
 pub fn fetch_manifest(server_url: &str) -> Result<UpdateManifest, String> {
     let url = format!(
         "{}/api/v1/update-manifest",
         server_url.trim_end_matches('/')
     );
+    // Control plane: direct, never proxied — the same rule as every other
+    // hub-facing fetch in this agent.
     let agent = ureq::AgentBuilder::new()
         .try_proxy_from_env(false)
         .timeout_connect(Duration::from_secs(10))
@@ -63,13 +85,16 @@ pub fn fetch_manifest(server_url: &str) -> Result<UpdateManifest, String> {
 /// Fetch a channel-tagged release index. Unlike the legacy single manifest this
 /// document carries every channel; [`meshlet_updater::decide_update`] isolates
 /// the node's own channel before any version comparison.
-pub fn fetch_release_index(index_url: &str) -> Result<meshlet_updater::ReleaseIndex, String> {
-    let agent = ureq::AgentBuilder::new()
-        .try_proxy_from_env(false)
-        .timeout_connect(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
-        .build();
-    let body = server::read_public(agent.get(index_url.trim()).call())?;
+pub fn fetch_release_index(
+    index_url: &str,
+    proxy: Option<&str>,
+) -> Result<meshlet_updater::ReleaseIndex, String> {
+    let body = server::read_public(
+        build_update_agent(proxy)?
+            .get(index_url.trim())
+            .timeout(Duration::from_secs(30))
+            .call(),
+    )?;
     meshlet_updater::ReleaseIndex::parse(&body)
         .ok_or_else(|| format!("parse release index from {index_url}"))
 }
@@ -78,8 +103,9 @@ pub fn download_binary(
     url: &str,
     expected_sha256: &str,
     timeout: Duration,
+    proxy: Option<&str>,
 ) -> Result<Vec<u8>, String> {
-    download_binary_cancellable(url, expected_sha256, timeout, None)
+    download_binary_cancellable(url, expected_sha256, timeout, proxy, None)
 }
 
 /// Chunked download with cooperative cancellation: checks `cancel` before the
@@ -88,14 +114,15 @@ pub fn download_binary(
 ///
 /// Unlike the control-plane fetches (hub index/manifest: direct, never
 /// proxied), the payload URL points at an external release host, where an
-/// operator-configured env proxy (`HTTPS_PROXY`/`https_proxy`) is often the
-/// only working path (direct GitHub egress is blocked or throttled on many
-/// networks). So the download honours the env proxy the way `curl` does by
-/// default; with no proxy configured the behaviour is identical to before.
+/// operator-configured proxy (`[upgrade] proxy`, else `HTTPS_PROXY`/
+/// `https_proxy` env) is often the only working path (direct GitHub egress is
+/// blocked or throttled on many networks); with neither configured the
+/// behaviour is identical to a plain direct download.
 pub fn download_binary_cancellable(
     url: &str,
     expected_sha256: &str,
     timeout: Duration,
+    proxy: Option<&str>,
     cancel: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<Vec<u8>, String> {
     let check_cancel =
@@ -108,13 +135,9 @@ pub fn download_binary_cancellable(
         };
     check_cancel(cancel)?;
     let expected = normalize_sha256(expected_sha256)?;
-    let agent = ureq::AgentBuilder::new()
-        .try_proxy_from_env(true)
-        .timeout_connect(Duration::from_secs(10))
-        .timeout(Duration::from_secs(300))
-        .build();
-    let response = agent
+    let response = build_update_agent(proxy)?
         .get(url)
+        .timeout(Duration::from_secs(300))
         .call()
         .map_err(|e| format!("download update: {e}"))?;
     let max_bytes = timeout.as_secs().saturating_mul(8 * 1024 * 1024);
@@ -181,6 +204,7 @@ pub fn stage_and_handoff(
     hosting: meshlet_updater::Hosting,
     trusted_key: Option<&ReleasePublicKey>,
     require_signature: Option<bool>,
+    proxy: Option<&str>,
 ) -> Result<InstallResult, String> {
     stage_and_handoff_cancellable(
         plan,
@@ -188,6 +212,7 @@ pub fn stage_and_handoff(
         hosting,
         trusted_key,
         require_signature,
+        proxy,
         None,
     )
 }
@@ -200,6 +225,7 @@ pub fn stage_and_handoff_cancellable(
     hosting: meshlet_updater::Hosting,
     trusted_key: Option<&ReleasePublicKey>,
     require_signature: Option<bool>,
+    proxy: Option<&str>,
     cancel: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<InstallResult, String> {
     // Canonical SemVer Display round-trips the exact signed version string.
@@ -231,8 +257,13 @@ pub fn stage_and_handoff_cancellable(
             );
         }
     }
-    let body =
-        download_binary_cancellable(&plan.url, &plan.sha256, Duration::from_secs(300), cancel)?;
+    let body = download_binary_cancellable(
+        &plan.url,
+        &plan.sha256,
+        Duration::from_secs(300),
+        proxy,
+        cancel,
+    )?;
     if cancel.is_some_and(|c| c.is_cancelled()) {
         return Err("update staging cancelled (shutdown)".into());
     }
@@ -362,7 +393,9 @@ mod tests {
             ..manifest()
         };
         assert!(plan_update("0.1.0", ReleaseChannel::Stable, bad).is_err());
-        assert!(download_binary("http://127.0.0.1:1", "bad", Duration::from_secs(1)).is_err());
+        assert!(
+            download_binary("http://127.0.0.1:1", "bad", Duration::from_secs(1), None).is_err()
+        );
     }
 
     /// P0: with a trusted key configured, an unsigned plan (or a tampered
@@ -400,6 +433,7 @@ mod tests {
             meshlet_updater::Hosting::User,
             Some(&pk),
             None,
+            None,
         )
         .unwrap_err();
         assert!(err.contains("unsigned release refused"), "{err}");
@@ -418,6 +452,7 @@ mod tests {
             meshlet_updater::Hosting::User,
             Some(&pk),
             Some(true),
+            None,
         )
         .unwrap_err();
         assert!(err.contains("does not match"), "{err}");
@@ -461,6 +496,7 @@ mod tests {
             &format!("http://{addr}/agent"),
             &digest,
             Duration::from_secs(10),
+            None,
             Some(&cancel),
         )
         .expect_err("cancelled download must fail");
@@ -478,7 +514,9 @@ mod tests {
         let mut response = fake_response(b"tampered");
         let actual = sha256_hex(&response);
         assert_ne!(actual, digest);
-        assert!(download_binary("http://127.0.0.1:1", &digest, Duration::from_secs(1)).is_err());
+        assert!(
+            download_binary("http://127.0.0.1:1", &digest, Duration::from_secs(1), None).is_err()
+        );
         response.clear();
     }
 

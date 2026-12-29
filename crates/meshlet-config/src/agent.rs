@@ -252,6 +252,11 @@ struct RawUpgradeConfig {
     /// Release index URL (the `{"releases":[{channel,version,url,sha256},...]}` document).
     /// Unset = the legacy single-manifest face from the hub (`/api/v1/update-manifest`).
     index_url: Option<String>,
+    /// Optional HTTP(S) proxy for update *traffic* (release index + payload
+    /// download). Unset = fall back to `HTTP_PROXY`/`HTTPS_PROXY` env. Only ever
+    /// applied to update requests — the control plane (hub) always connects
+    /// directly, so a stray proxy can never hijack enrollment or config pulls.
+    proxy: Option<String>,
     /// P0 independent release signature trust anchor: Ed25519 public key (64
     /// hex chars or base64 of 32 bytes). Overrides the build-embedded key.
     release_public_key: Option<String>,
@@ -402,6 +407,12 @@ pub struct UpgradeConfig {
     pub channel: ReleaseChannel,
     /// Release index URL; `None` = legacy single-manifest face from the hub.
     pub index_url: Option<String>,
+    /// Explicit proxy for update traffic only (release index + payload
+    /// download), e.g. `http://127.0.0.1:7897`. `None` = honour the
+    /// `HTTP_PROXY`/`HTTPS_PROXY` environment instead. The hub control plane
+    /// never uses it: a service account has no user-scope env proxy, which is
+    /// exactly why a GitHub payload download needs this escape hatch.
+    pub proxy: Option<String>,
     /// P0 trusted Ed25519 release public key (validated at config load).
     /// Overrides `EMBEDDED_RELEASE_PUBLIC_KEY_HEX` when set.
     pub release_public_key: Option<String>,
@@ -427,6 +438,31 @@ impl UpgradeConfig {
     }
 }
 
+/// Validate `[upgrade] proxy` at config load. Only absolute `http://` URLs
+/// with a host are accepted: that is the one proxy scheme ureq 2.x (default
+/// features — this workspace enables neither `socks-proxy` nor an https
+/// proxy transport) can actually act on, so a scheme typo fails here instead
+/// of silently disabling the update channel at download time.
+///
+/// Public so the tray settings page validates the field with the exact same
+/// rule before writing it (the agent would reject the file at load otherwise).
+pub fn validate_upgrade_proxy(value: &str) -> Result<(), ConfigError> {
+    let parsed = url::Url::parse(value)
+        .map_err(|e| ConfigError::InvalidUpgrade(format!("upgrade.proxy is not a URL: {e}")))?;
+    if parsed.scheme() != "http" {
+        return Err(ConfigError::InvalidUpgrade(format!(
+            "upgrade.proxy scheme must be \"http\", got {:?}",
+            parsed.scheme()
+        )));
+    }
+    if parsed.host_str().is_none_or(|host| host.is_empty()) {
+        return Err(ConfigError::InvalidUpgrade(
+            "upgrade.proxy must include a host".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl Default for UpgradeConfig {
     fn default() -> Self {
         Self {
@@ -434,6 +470,7 @@ impl Default for UpgradeConfig {
             check_interval_secs: 86_400,
             channel: ReleaseChannel::Stable,
             index_url: None,
+            proxy: None,
             release_public_key: None,
             require_signature: None,
         }
@@ -902,6 +939,13 @@ impl AgentConfig {
             .index_url
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        let proxy = raw_upgrade
+            .proxy
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(proxy_url) = proxy.as_deref() {
+            validate_upgrade_proxy(proxy_url)?;
+        }
         let release_public_key = raw_upgrade
             .release_public_key
             .map(|s| s.trim().to_string())
@@ -915,6 +959,7 @@ impl AgentConfig {
             check_interval_secs,
             channel,
             index_url,
+            proxy,
             release_public_key,
             require_signature: raw_upgrade.require_signature,
         };

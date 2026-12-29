@@ -96,6 +96,8 @@ export interface ConfigView {
   upgrade_enabled: boolean | null;
   /** `[upgrade] check_interval_secs`; `null` = absent → default 86400. */
   upgrade_check_interval_secs: number | null;
+  /** `[upgrade] proxy`; `null` = absent → env-proxy fallback (HTTP_PROXY/HTTPS_PROXY). */
+  upgrade_proxy: string | null;
   /** `[tray] notifications`; `null` = absent → default false. */
   tray_notifications: boolean | null;
   /** `[tray] status_notifier_item`; `null` = absent → default false. */

@@ -275,6 +275,28 @@ fn upgrade_index_url_parses_and_blank_becomes_none() {
 }
 
 #[test]
+fn upgrade_proxy_parses_and_validates_scheme_and_host() {
+    // The motivating case: a service account has no user-scope HTTPS_PROXY, so
+    // the operator pins the update proxy in agent.toml.
+    let c = AgentConfig::from_toml("[upgrade]\nproxy = \"http://127.0.0.1:7897\"").unwrap();
+    assert_eq!(c.upgrade.proxy.as_deref(), Some("http://127.0.0.1:7897"));
+
+    // Blank / absent = unset (env fallback in the downloader).
+    let c = AgentConfig::from_toml("[upgrade]\nproxy = \"  \"").unwrap();
+    assert_eq!(c.upgrade.proxy, None);
+    assert_eq!(AgentConfig::from_toml("").unwrap().upgrade.proxy, None);
+
+    // Only the scheme ureq 2.x (default features) can act on is accepted.
+    let err = AgentConfig::from_toml("[upgrade]\nproxy = \"socks5://127.0.0.1:1080\"").unwrap_err();
+    assert!(matches!(err, ConfigError::InvalidUpgrade(_)), "{err:?}");
+    let err = AgentConfig::from_toml("[upgrade]\nproxy = \"ftp://proxy.example\"").unwrap_err();
+    assert!(matches!(err, ConfigError::InvalidUpgrade(_)), "{err:?}");
+    // A proxy URL must carry a host (ureq would otherwise fail at download time).
+    let err = AgentConfig::from_toml("[upgrade]\nproxy = \"http://\"").unwrap_err();
+    assert!(matches!(err, ConfigError::InvalidUpgrade(_)), "{err:?}");
+}
+
+#[test]
 fn coexistence_config_parses_validates_and_defaults_to_yield() {
     use meshlet_domain::ProxyTunMode;
     // Omitted section: yield, no bypasses, inactive unless a proxy TUN is seen.
