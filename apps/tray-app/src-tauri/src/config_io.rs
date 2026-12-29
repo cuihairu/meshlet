@@ -623,7 +623,7 @@ pub(crate) fn rebuild_config(
     // reads as "unset" (its loader trims blanks to `None`) — the clear path.
     let effective_proxy = extras
         .upgrade_proxy
-        .map(|value| quote(value))
+        .map(quote)
         .or_else(|| existing_upgrade.proxy.as_deref().map(quote));
     write_section(
         &mut out,
