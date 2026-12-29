@@ -105,6 +105,85 @@ pub(crate) fn settings_window_unhealthy_now() -> bool {
     )
 }
 
+/// Ask the window to hide, as `Result` so callers can react to failure.
+///
+/// The hide normally succeeds on the window's own thread; it can fail when the
+/// request comes from a caller the window's integrity level rejects (an
+/// elevated tray receiving a close from a non-elevated caller) or when the
+/// HWND is already tearing down. `#[cfg(test)]` lets the contract tests inject
+/// the failure — MockRuntime otherwise reports success for every window call.
+fn request_hide<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Result<(), String> {
+    #[cfg(test)]
+    {
+        if mock_window::hide_should_fail() {
+            return Err("injected hide failure (test)".into());
+        }
+    }
+    window.hide().map_err(|error| error.to_string())
+}
+
+/// Test-only switch: make the next [`request_hide`] fail, so the
+/// destroy-instead-of-hide fallback is exercised on MockRuntime (whose hide
+/// never fails). Thread-local: each harness test runs on its own thread, so
+/// concurrently running tests cannot flip each other's injection.
+#[cfg(test)]
+pub(crate) mod mock_window {
+    use std::cell::Cell;
+    thread_local! {
+        static FAIL_HIDE: Cell<bool> = const { Cell::new(false) };
+    }
+    pub(super) fn hide_should_fail() -> bool {
+        FAIL_HIDE.with(|flag| flag.get())
+    }
+    pub(crate) fn set_hide_failure(fail: bool) {
+        FAIL_HIDE.with(|flag| flag.set(fail));
+    }
+}
+
+/// What a close/dismiss attempt actually did — observable by tests, ignored by
+/// production callers (which only care that the window is gone or hidden).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HideOutcome {
+    Hidden,
+    Destroyed,
+    Failed,
+}
+
+/// A close/dismiss request must always leave a window the user can get rid of.
+///
+/// `hide` failing silently (see [`request_hide`]) used to be swallowed with
+/// `let _ =`, which produced the unrecoverable trap behind the "cannot close
+/// the settings window" report: a window that stays visible, cannot be hidden
+/// by any later attempt (same failure), and blocks the rebuild path with
+/// `already exists` — invisible from the taskbar, unreachable from the menu's
+/// open action (which reveals the same stuck window). Destroying the window
+/// instead keeps it rebuildable: reopening the panel constructs a fresh one.
+///
+/// The popup shares the policy (its close/toggle paths route here too).
+pub(crate) fn destroy_instead_of_hide<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+) -> HideOutcome {
+    match request_hide(window) {
+        Ok(()) => HideOutcome::Hidden,
+        Err(error) => {
+            log_diag(&format!(
+                "hide window {} failed ({error}); destroying it instead so it stays closable",
+                window.label()
+            ));
+            match window.destroy() {
+                Ok(()) => HideOutcome::Destroyed,
+                Err(error) => {
+                    log_diag(&format!(
+                        "destroy window {} failed ({error}); it stays in place until a rebuild can clear it",
+                        window.label()
+                    ));
+                    HideOutcome::Failed
+                }
+            }
+        }
+    }
+}
+
 /// Runtime wrapper: evaluate the current focus-loss decision against the live
 /// reveal timestamp and the fixed guard window.
 pub(crate) fn popup_focus_lost_now() -> bool {
@@ -178,7 +257,7 @@ fn make_borderless<R: tauri::Runtime>(_window: &tauri::WebviewWindow<R>) {}
 pub(crate) fn toggle_popup_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("popup") {
         if window.is_visible().unwrap_or(false) {
-            let _ = window.hide();
+            destroy_instead_of_hide(&window);
             return;
         }
         // See the note in `borderless`: decorations(false) is a no-op here, so
@@ -308,7 +387,14 @@ fn rebuild_settings_window<R: tauri::Runtime>(
 ) {
     log_diag("settings window unhealthy: destroying and rebuilding");
     *SETTINGS_PAGE_READY_AT.lock().unwrap() = None;
-    let _ = window.destroy();
+    if let Err(error) = window.destroy() {
+        // Building anyway would fail with `already exists` and loop on every
+        // open; keeping the window at least preserves whatever it still shows.
+        log_diag(&format!(
+            "destroy settings window failed ({error}); keeping it — a rebuild cannot reuse its label"
+        ));
+        return;
+    }
     build_settings_window(app);
 }
 
@@ -426,6 +512,48 @@ pub(crate) fn open_exit_guard_window<R: tauri::Runtime>(app: &tauri::AppHandle<R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The hide-succeeds path must keep the window (hide, not destroy): the
+    /// normal close-to-tray behaviour must not start destroying windows.
+    #[test]
+    fn dismiss_keeps_the_window_when_hide_succeeds() {
+        mock_window::set_hide_failure(false);
+        let app = tauri::test::mock_app();
+        tauri::WebviewWindowBuilder::new(
+            app.handle(),
+            "settings",
+            tauri::WebviewUrl::App("index.html".into()),
+        )
+        .build()
+        .unwrap();
+        let window = app.get_webview_window("settings").unwrap();
+        assert_eq!(destroy_instead_of_hide(&window), HideOutcome::Hidden);
+        assert!(app.get_webview_window("settings").is_some());
+    }
+
+    /// Recovery contract: when the hide is refused (elevated-tray UIPI, torn
+    /// down HWND), the window must be destroyed so it stays closable —
+    /// swallowing the failure left an un-closable window that also blocked
+    /// every rebuild with `already exists`.
+    #[test]
+    fn hide_failure_destroys_the_window_instead() {
+        mock_window::set_hide_failure(true);
+        let app = tauri::test::mock_app();
+        tauri::WebviewWindowBuilder::new(
+            app.handle(),
+            "settings",
+            tauri::WebviewUrl::App("index.html".into()),
+        )
+        .build()
+        .unwrap();
+        let window = app.get_webview_window("settings").unwrap();
+        assert_eq!(
+            destroy_instead_of_hide(&window),
+            HideOutcome::Destroyed,
+            "a refused hide must fall back to destroying the window"
+        );
+        mock_window::set_hide_failure(false);
+    }
 
     /// The window + webview background must be an opaque #101821 that matches the
     /// popup DOM root. A drift in RGB, or a translucent alpha (which WebView2

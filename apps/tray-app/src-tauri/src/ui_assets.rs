@@ -347,10 +347,12 @@ mod tests {
     fn every_window_pins_the_dark_webview_theme() {
         let source = std::fs::read_to_string(tray_dir().join("src-tauri/src/windows.rs"))
             .expect("read windows.rs");
-        // Only production builders count: the test module builds a throwaway
-        // window too, and it never reaches a user's screen.
+        // Only production builders count: the tests module (and its throwaway
+        // window) never reaches a user's screen. Split on the module header —
+        // not on `#[cfg(test)]`, which also appears on test-only helpers
+        // interleaved with production code (e.g. request_hide's injection).
         let production = source
-            .split("#[cfg(test)]")
+            .split("mod tests {")
             .next()
             .expect("windows.rs must have production code before its tests");
         // One builder per window: popup, settings, exit-guard.

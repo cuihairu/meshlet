@@ -160,7 +160,12 @@ fn main() {
                         if label == "settings" || label == "popup" {
                             api.prevent_close();
                             if let Some(window) = app_handle.get_webview_window(&label) {
-                                let _ = window.hide();
+                                // Hide, falling back to destroy when the hide is
+                                // refused (elevated-tray UIPI) — a swallowed
+                                // hide failure used to leave an un-closable
+                                // window with no recovery path (see
+                                // destroy_instead_of_hide).
+                                crate::windows::destroy_instead_of_hide(&window);
                             }
                         }
                     }

@@ -1442,12 +1442,17 @@ pub(crate) fn open_log_dir() -> Result<(), String> {
 pub(crate) fn dismiss_window<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
 ) -> Result<(), String> {
-    let result = match window.label() {
-        "settings" | "popup" => window.hide(),
-        "exit-guard" => window.close(),
-        label => return Err(format!("cannot dismiss window {label}")),
-    };
-    result.map_err(|error| error.to_string())
+    match window.label() {
+        // Hide, but fall back to destroying the window when the hide is
+        // refused — otherwise a failed hide leaves a panel the user can never
+        // get rid of (same trap as CloseRequested; see destroy_instead_of_hide).
+        "settings" | "popup" => {
+            crate::windows::destroy_instead_of_hide(&window);
+            Ok(())
+        }
+        "exit-guard" => window.close().map_err(|error| error.to_string()),
+        label => Err(format!("cannot dismiss window {label}")),
+    }
 }
 
 #[tauri::command]
