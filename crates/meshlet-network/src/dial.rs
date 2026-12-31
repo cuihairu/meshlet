@@ -49,7 +49,9 @@ pub struct DirectDialRequest {
 pub struct DirectDialResult {
     pub request_id: String,
     pub ok: bool,
-    /// `p2p_direct` / `direct_pending` (success) / `hub_relay` (failure or relay).
+    /// `p2p_direct` / `direct_pending` (dial initiated, awaiting handshake; `ok=false`)
+    /// / `hub_relay` (failure or relay). `mode` remains three-valued so callers can
+    /// distinguish an in-progress dial from a failed path.
     pub mode: String,
     pub message: String,
     pub finished_at: String,

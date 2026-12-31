@@ -80,7 +80,7 @@ fn dial_node(state: &std::path::Path, views: Vec<DirectPeerView>, node: &str) {
                 if result.ok {
                     println!("ok: {} ({})", result.message, result.mode);
                 } else {
-                    eprintln!("failed: {}", result.message);
+                    eprintln!("failed: {} ({})", result.message, result.mode);
                     std::process::exit(1);
                 }
                 return;

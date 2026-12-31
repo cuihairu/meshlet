@@ -488,8 +488,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// `peer dial` verdict: Direct/Pending = success; Relay/unmanaged = failure (never
-    /// pretend to succeed).
+    /// `peer dial` verdict: only Direct (established) = success; Pending/Relay/unmanaged
+    /// = failure (never pretend a dial-in-progress is a working link, and keep the
+    /// `direct_pending` mode to distinguish "awaiting handshake" from "no direct path").
     #[test]
     fn dial_verdict_maps_state_to_success_or_failure() {
         use crate::direct::DirectPeer;
@@ -508,15 +509,19 @@ mod tests {
             last_direct: None,
             face_stability: Default::default(),
         };
-        let (ok, mode, _) = dial_verdict(Some(&peer(PeerLinkState::Direct)));
+        let (ok, mode, message) = dial_verdict(Some(&peer(PeerLinkState::Direct)));
         assert!(ok);
         assert_eq!(mode, "p2p_direct");
-        let (ok, mode, _) = dial_verdict(Some(&peer(PeerLinkState::DirectPending { attempts: 1 })));
-        assert!(ok);
+        assert_eq!(message, "direct link established");
+        let (ok, mode, message) =
+            dial_verdict(Some(&peer(PeerLinkState::DirectPending { attempts: 1 })));
+        assert!(!ok);
         assert_eq!(mode, "direct_pending");
-        let (ok, mode, _) = dial_verdict(Some(&peer(PeerLinkState::Relay)));
+        assert!(message.contains("not yet established"));
+        let (ok, mode, message) = dial_verdict(Some(&peer(PeerLinkState::Relay)));
         assert!(!ok);
         assert_eq!(mode, "hub_relay");
+        assert_eq!(message, "no direct path; keeping hub relay");
         let (ok, mode, _) = dial_verdict(None);
         assert!(!ok);
         assert_eq!(mode, "hub_relay");
