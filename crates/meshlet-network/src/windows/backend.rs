@@ -277,7 +277,7 @@ impl WindowsNetworkBackend {
     /// alias.
     /// A resolution failure fails closed (apply is refused); never continue with
     /// a wrong name.
-    pub(super) fn effective_interface_alias(&self) -> Result<String, NetworkError> {
+    pub fn effective_interface_alias(&self) -> Result<String, NetworkError> {
         if self.nt.is_some() {
             let adapter_name = nt_adapter_name(&nt_adapter_handle(&self.interface))?;
             crate::windows_wireguard_nt::resolve_nt_os_alias(&adapter_name)

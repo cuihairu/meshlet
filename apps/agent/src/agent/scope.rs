@@ -14,7 +14,7 @@ use meshlet_network::DevicePlan;
 /// AllowedIPs `/32`): the **longest-prefix** CIDR in the hub peer's AllowedIPs
 /// that contains this machine's overlay address. When segments overlap, the
 /// most specific one is this machine's own segment (a wide segment may cover others).
-pub(super) fn direct_scope(plan: &DevicePlan) -> Option<Ipv4Cidr> {
+pub(crate) fn direct_scope(plan: &DevicePlan) -> Option<Ipv4Cidr> {
     plan.tunnel
         .peers
         .iter()

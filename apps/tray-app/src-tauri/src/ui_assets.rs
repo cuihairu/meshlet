@@ -100,6 +100,27 @@ mod tests {
                 "PublishedServiceView",
                 &["name", "port", "protocol", "launch", "allow_ips"],
             ),
+            ("ProxyPeer", &["device_id", "name", "virtual_ipv4"]),
+            (
+                "ProxyConfig",
+                &[
+                    "id",
+                    "name",
+                    "kind",
+                    "target",
+                    "listen_port",
+                    "enabled",
+                    "advertise",
+                    "access_mode",
+                    "allow_ips",
+                    "bindings",
+                ],
+            ),
+            (
+                "ProxyStatus",
+                &["address", "scope", "peers", "states", "error"],
+            ),
+            ("ProxyView", &["services", "status"]),
             ("HostInfoView", &["os", "os_version", "services"]),
             (
                 "ServicePublishView",

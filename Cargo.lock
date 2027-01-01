@@ -2509,6 +2509,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "socket2",
  "ssh2-config-rs",
  "tokio",
  "tokio-util",
@@ -2691,13 +2692,19 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "chrono",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "meshlet-domain",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
+ "toml 0.8.23",
  "tracing",
  "utoipa",
+ "webpki-roots 1.0.10",
 ]
 
 [[package]]
@@ -2780,6 +2787,7 @@ dependencies = [
  "meshlet-domain",
  "meshlet-local-ipc",
  "meshlet-network",
+ "meshlet-publish",
  "meshlet-updater",
  "rand 0.9.5",
  "serde",

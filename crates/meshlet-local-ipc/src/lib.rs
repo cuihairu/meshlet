@@ -58,6 +58,8 @@ pub enum Request {
     /// Re-read `[[services.publish]]` from agent.toml and refresh the in-memory
     /// host/services snapshot (used after the tray edits the config).
     RefreshHostInfo,
+    /// Read-only proxy listener states and eligible peers. Never carries targets.
+    ProxyStatus,
 }
 
 impl Request {
@@ -76,6 +78,7 @@ impl Request {
             Request::Netcheck => "netcheck",
             Request::HostInfo => "host_info",
             Request::RefreshHostInfo => "refresh_host_info",
+            Request::ProxyStatus => "proxy_status",
         }
     }
 }

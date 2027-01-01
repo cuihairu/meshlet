@@ -371,6 +371,9 @@ pub struct HeartbeatResponse {
     /// Build version of every other Active node on this device's network
     /// ([`meshlet_domain::peer_versions_for`]); empty for a pending application.
     pub peers: Vec<meshlet_domain::PeerVersion>,
+    /// Segment-local registry, independent of P2P availability. Missing for pending nodes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_directory: Option<meshlet_domain::ServiceDirectory>,
     /// IDs already in the ledger, including any idempotent retries.
     pub netcheck_ack: Vec<String>,
 }
@@ -553,7 +556,12 @@ pub(crate) async fn heartbeat_handler(
         ),
         None => ("pending".to_string(), "registration".to_string()),
     };
+    let service_directory = device.as_ref().and_then(|viewer| {
+        let mesh = state.mesh.snapshot();
+        service_directory_for(&mesh, viewer, &now)
+    });
     Ok(Json(HeartbeatResponse {
+        service_directory,
         online_state,
         presence_source,
         last_seen_at: Some(now),
@@ -561,6 +569,26 @@ pub(crate) async fn heartbeat_handler(
         peers,
         netcheck_ack,
     }))
+}
+
+fn service_directory_for(
+    mesh: &service::MeshState,
+    viewer: &meshlet_domain::Device,
+    now: &str,
+) -> Option<meshlet_domain::ServiceDirectory> {
+    let current = mesh.registry.find_by_id(&viewer.id)?;
+    let segment = crate::device_plan::segment_for(mesh, &current.network_id.0, current)?;
+    if segment.status != meshlet_domain::SegmentStatus::Active {
+        return None;
+    }
+    meshlet_domain::ServiceDirectory::for_device(
+        current,
+        segment.cidr,
+        mesh.registry.devices(),
+        &mesh.device_host_info,
+        now,
+        mesh.presence_thresholds.agent_window,
+    )
 }
 
 async fn store_heartbeat_netchecks(
@@ -824,15 +852,54 @@ pub(crate) async fn peers_endpoints_handler(
     // candidate evidence. A failed/absent reading degrades to heartbeat-only
     // candidates (logged, distribution never fails on missing evidence).
     let observed = observed_peer_endpoints(&state, &network_id);
+    let hosts = current_hosts(&guard, device);
     let peers = meshlet_domain::peer_endpoints_for_with_hosts(
         source_segment.cidr,
         &device_id,
         guard.registry.devices(),
         &guard.direct_states,
         &observed,
-        &guard.device_host_info,
+        &hosts,
     );
     Ok(Json(peers))
+}
+
+/// Recheck the owner of one source IP before dialing a proxy upstream. IPs can
+/// change hands between heartbeats. This read never returns service metadata.
+#[utoipa::path(
+    get, path = "/api/v1/agent/device/service-peers/{ip}", tag = "agent",
+    params(("ip" = String, Path, description = "Source overlay IPv4")),
+    responses((status = 200, description = "Current same-segment peer", body = meshlet_domain::ServicePeer))
+)]
+pub(crate) async fn service_peer_handler(
+    State(state): State<SharedAppState>,
+    AuthorizedAgent(device_id): AuthorizedAgent,
+    Path(ip): Path<std::net::Ipv4Addr>,
+) -> Result<Json<meshlet_domain::ServicePeer>, AgentApiError> {
+    let mesh = state.mesh.snapshot();
+    let missing = || AgentApiError::NotFound("no active service peer".into());
+    let viewer = mesh.registry.find_by_id(&device_id).ok_or_else(missing)?;
+    let scope = crate::device_plan::segment_for(&mesh, &viewer.network_id.0, viewer)
+        .filter(|s| s.status == meshlet_domain::SegmentStatus::Active)
+        .ok_or_else(missing)?;
+    let mut candidates = mesh
+        .registry
+        .devices()
+        .iter()
+        .filter(|d| d.is_active() && d.virtual_ipv4 == ip && d.network_id == viewer.network_id);
+    let peer = candidates.next().ok_or_else(missing)?;
+    if candidates.next().is_some() {
+        return Err(missing());
+    }
+    if !viewer.is_active()
+        || !scope.cidr.contains(viewer.virtual_ipv4)
+        || !scope.cidr.contains(ip)
+        || viewer.id == peer.id
+        || peer.segment_id != viewer.segment_id
+    {
+        return Err(missing());
+    }
+    Ok(Json(meshlet_domain::ServicePeer::from(peer)))
 }
 
 /// `GET /api/v1/agent/device/peers/endpoints`: the list of peer candidate
@@ -879,15 +946,28 @@ pub(crate) async fn agent_peers_endpoints_handler(
     };
     // P1 打洞引擎弱 ①: same real-endpoint merge as [`peers_endpoints_handler`].
     let observed = observed_peer_endpoints(&state, &network_id);
+    let hosts = current_hosts(&guard, device);
     let peers = meshlet_domain::peer_endpoints_for_with_hosts(
         source_segment.cidr,
         &device_id,
         guard.registry.devices(),
         &guard.direct_states,
         &observed,
-        &guard.device_host_info,
+        &hosts,
     );
     Ok(Json(peers))
+}
+
+/// The legacy endpoints surface must not leak expired or cross-segment entries.
+fn current_hosts(
+    mesh: &service::MeshState,
+    viewer: &meshlet_domain::Device,
+) -> BTreeMap<DeviceId, HostInfo> {
+    service_directory_for(mesh, viewer, &service::now())
+        .into_iter()
+        .flat_map(|dir| dir.peers)
+        .filter_map(|p| Some((p.device_id, p.host_info?)))
+        .collect()
 }
 
 /// Read this hub's real WG peer-endpoint table for one network (P1 ①): the

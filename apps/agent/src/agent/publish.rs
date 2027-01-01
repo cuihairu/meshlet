@@ -58,6 +58,22 @@ impl Drop for PublishRuntime {
     }
 }
 impl super::Agent {
+    pub(crate) fn start_local_proxies(&self, path: std::path::PathBuf) {
+        let runtime = self.publish.runtime.as_ref().expect("publish runtime");
+        let ingress = crate::local_proxy::Ingress::new(
+            self.local_ipc_backend(),
+            self.dataplane.interface.clone(),
+            self.server_url.clone(),
+            self.token.clone(),
+        );
+        runtime.spawn(crate::local_proxy::run(
+            self.host_info_cache.proxies.clone(),
+            path,
+            ingress,
+            self.cp.cancellation_token(),
+        ));
+    }
+
     /// Publish section reconciliation (R-06): align local listeners and probe scheduling to the plan's
     /// expected publish state for this device. `None` (pending approval, no plan) = disable everything.
     pub(super) fn apply_publish(&mut self, plan: Option<&PublishPlan>) {

@@ -110,6 +110,38 @@ pub fn fetch_peer_endpoints(server_url: &str, token: &str) -> Result<Vec<PeerEnd
     serde_json::from_str(&body).map_err(|e| format!("parse the peer endpoints: {e}"))
 }
 
+/// This lookup is deliberately not cached: an IP can be reassigned between
+/// heartbeats. Only an authenticated, current success authorizes a new stream.
+pub(crate) fn service_peer(
+    server_url: &str,
+    token: &str,
+    ip: std::net::Ipv4Addr,
+) -> Option<meshlet_domain::ServicePeer> {
+    let url = format!(
+        "{}/api/v1/agent/device/service-peers/{ip}",
+        server_url.trim_end_matches('/')
+    );
+    // A redirect cannot vouch for a peer, and must never receive a device token.
+    static LOOKUP: OnceLock<ureq::Agent> = OnceLock::new();
+    let client = LOOKUP.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .try_proxy_from_env(false)
+            .redirects(0)
+            .timeout_connect(Duration::from_secs(3))
+            .timeout(Duration::from_secs(5))
+            .build()
+    });
+    let response = client
+        .get(&url)
+        .set("authorization", &format!("Bearer {token}"))
+        .call()
+        .ok()?;
+    if response.status() != 200 {
+        return None;
+    }
+    serde_json::from_reader(std::io::Read::take(response.into_reader(), 8192)).ok()
+}
+
 /// Public control-plane response reader for endpoints that deliberately have
 /// no device bearer credential (for example the release update manifest).
 pub(crate) fn read_public(response: Result<ureq::Response, ureq::Error>) -> Result<String, String> {
@@ -205,6 +237,9 @@ pub struct HeartbeatReceipt {
     pub server_version: String,
     #[serde(default)]
     pub peers: Vec<PeerVersion>,
+    /// Absent on an older hub: no trusted membership proof for local proxies.
+    #[serde(default)]
+    pub service_directory: Option<meshlet_domain::ServiceDirectory>,
     #[serde(default)]
     pub netcheck_ack: Option<Vec<String>>,
 }

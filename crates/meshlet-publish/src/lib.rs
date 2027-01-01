@@ -10,6 +10,7 @@ pub mod forwarding;
 pub mod health;
 pub mod http;
 pub mod plan;
+pub mod proxy;
 pub mod runtime;
 
 mod authorization;

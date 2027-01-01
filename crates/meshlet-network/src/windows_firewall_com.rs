@@ -213,6 +213,39 @@ pub fn add_firewall_rule(rule: &FirewallRuleSpec) -> Result<(), i32> {
     exec::add_firewall_rule(rule)
 }
 
+/// A proxy allowance never applies to another process reusing its port. For
+/// crash recovery the caller replaces its managed rule on each listener start.
+#[cfg(windows)]
+pub fn add_proxy_firewall_rule(
+    name: &str,
+    addr: Ipv4Addr,
+    port: u16,
+    sources: &[Ipv4Addr],
+) -> Result<(), i32> {
+    if sources.is_empty() || port == 0 || addr.is_unspecified() {
+        return Err(E_INVALIDARG);
+    }
+    let exe = std::env::current_exe().map_err(|_| E_INVALIDARG)?;
+    let spec = FirewallRuleSpec {
+        name: name.into(),
+        direction_in: true,
+        allow: true,
+        protocol: PROTOCOL_TCP,
+        local_ports: port.to_string(),
+        remote_ports: String::new(),
+        profiles: PROFILE_ALL,
+        description: "Meshlet local service proxy (selected overlay peers)".into(),
+        local_ip: Some(addr),
+        icmp_type_code: None,
+    };
+    let remotes = sources
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    exec::write_rule(&spec, Some((exe.to_str().ok_or(E_INVALIDARG)?, &remotes)))
+}
+
 /// Remove every rule under the managed name (`INetFwRules::Remove` removes
 /// one rule per name per call; the netsh-era exec stacked duplicates under
 /// one name — audit finding #3 — so an `Item` probe + `Remove` loop drains
@@ -464,6 +497,13 @@ mod exec {
 
     /// Build the rule from the controlled spec and add it to the store.
     pub fn add_firewall_rule(spec: &FirewallRuleSpec) -> Result<(), i32> {
+        write_rule(spec, None)
+    }
+
+    pub(super) fn write_rule(
+        spec: &FirewallRuleSpec,
+        proxy: Option<(&str, &str)>,
+    ) -> Result<(), i32> {
         let _apartment = ComApartment::new()?;
         let policy = firewall_policy()?;
         let rules = unsafe { policy.Rules() }.map_err(|error| error.code().0)?;
@@ -515,6 +555,12 @@ mod exec {
                     rule.SetRemotePorts(&BSTR::from(&spec.remote_ports))
                         .map_err(|error| error.code().0)?;
                 }
+            }
+            if let Some((program, sources)) = proxy {
+                rule.SetApplicationName(&BSTR::from(program))
+                    .map_err(|e| e.code().0)?;
+                rule.SetRemoteAddresses(&BSTR::from(sources))
+                    .map_err(|e| e.code().0)?;
             }
             if let Some(address) = spec.local_ip {
                 rule.SetLocalAddresses(&BSTR::from(address.to_string()))

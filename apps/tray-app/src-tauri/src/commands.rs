@@ -872,7 +872,14 @@ fn read_direct_peers_from_file() -> Vec<meshlet_api_types::DirectPeerView> {
         Ok(text) => text,
         Err(_) => return Vec::new(),
     };
-    serde_json::from_str(&text).unwrap_or_default()
+    // File fallback is useful for diagnostics, but cannot vouch for a service
+    // grant (offline, expired, or written under a previous network).
+    let mut rows: Vec<meshlet_api_types::DirectPeerView> =
+        serde_json::from_str(&text).unwrap_or_default();
+    for row in &mut rows {
+        row.host_info = None;
+    }
+    rows
 }
 
 /// Build versions of the hub and of every node, with the "outdated" flags
@@ -1021,6 +1028,108 @@ fn ssh_alias_for(name: &str) -> Option<String> {
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
         .collect::<String>();
     (!cleaned.is_empty()).then(|| format!("m-{cleaned}"))
+}
+
+use meshlet_publish::proxy::{
+    AccessMode, ProxyConfig, ProxyRegistry, ProxyStatus, ProxyView, PROXY_FILE,
+};
+
+fn proxy_path() -> Result<PathBuf, String> {
+    let path = PathBuf::from(meshlet_config_path());
+    if !path.is_absolute() {
+        return Err("no machine config directory".into());
+    }
+    Ok(path.with_file_name(PROXY_FILE))
+}
+
+fn proxy_status() -> Result<ProxyStatus, String> {
+    let value = meshlet_local_ipc::call(&state_dir(), Request::ProxyStatus)
+        .map_err(|e| format!("Proxy status unavailable; check the Agent version: {e}"))?;
+    serde_json::from_value(value).map_err(|e| format!("decode proxy status: {e}"))
+}
+
+#[tauri::command]
+pub(crate) async fn get_proxy_services() -> Result<ProxyView, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let services = ProxyRegistry::read(&proxy_path()?)
+            .map_err(|e| e.to_string())?
+            .map(|r| r.proxy_services)
+            .unwrap_or_default();
+        Ok(ProxyView {
+            services,
+            status: proxy_status()?,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The Agent never accepts a target or an ACL over its user-accessible IPC.
+/// Writing the protected sibling of agent.toml requires the same local rights.
+#[tauri::command]
+pub(crate) async fn save_proxy_services(services: Vec<ProxyConfig>) -> Result<ProxyView, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = proxy_path()?;
+        let previous = ProxyRegistry::read(&path).map_err(|e| e.to_string())?;
+        let mut status = proxy_status()?;
+        let owner = previous
+            .as_ref()
+            .filter(|r| !r.proxy_services.is_empty())
+            .map(|r| r.owner.clone())
+            .or_else(|| status.owner.clone())
+            .ok_or("Waiting for a service directory from the Hub")?;
+        let registry = ProxyRegistry {
+            owner,
+            proxy_services: services,
+        };
+        registry.validate().map_err(|e| e.to_string())?;
+        for s in &registry.proxy_services {
+            let old = previous
+                .as_ref()
+                .and_then(|r| r.proxy_services.iter().find(|o| o.id == s.id));
+            if !s.enabled || old == Some(s) {
+                continue;
+            }
+            if status.owner.as_ref() != Some(&registry.owner) {
+                return Err(
+                    "Different network or device; remove old proxies before enabling new ones"
+                        .to_string(),
+                );
+            }
+            s.build(status.address, status.scope)
+                .map_err(|e| e.to_string())?;
+            if s.access_mode == AccessMode::Allowlist {
+                for (ip, id) in &s.bindings {
+                    let current = status.peers.iter().find(|p| p.virtual_ipv4 == *ip);
+                    if current
+                        .map(|p| &p.device_id)
+                        .or_else(|| old.and_then(|o| o.bindings.get(ip)))
+                        != Some(id)
+                    {
+                        return Err(format!(
+                            "Reselect the owner of {ip} before enabling this whitelist"
+                        ));
+                    }
+                }
+            }
+        }
+        registry.save(&path).map_err(|e| e.to_string())?;
+        // A previous listener state is not proof the new settings were applied.
+        status.states.retain(|id, _| {
+            registry.proxy_services.iter().any(|s| {
+                &s.id == id
+                    && previous
+                        .as_ref()
+                        .is_some_and(|r| r.proxy_services.contains(s))
+            })
+        });
+        Ok(ProxyView {
+            services: registry.proxy_services,
+            status,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Launch the client tool for an allowed peer service. `overlay_ip` is strictly

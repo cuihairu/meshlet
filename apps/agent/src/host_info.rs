@@ -87,6 +87,7 @@ pub struct HostInfoSnapshot {
 /// Shared in-memory host info (written on each heartbeat / config change).
 #[derive(Clone, Default)]
 pub struct HostInfoCache {
+    pub(crate) proxies: crate::local_proxy::ProxyCache,
     inner: Arc<Mutex<Option<HostInfoSnapshot>>>,
 }
 
@@ -106,7 +107,9 @@ impl HostInfoCache {
     }
 
     pub fn snapshot(&self) -> Option<HostInfoSnapshot> {
-        self.inner.lock().ok().and_then(|guard| guard.clone())
+        let mut view = self.inner.lock().ok().and_then(|guard| guard.clone())?;
+        self.proxies.exclude_reserved(&mut view);
+        Some(view)
     }
 }
 
@@ -271,6 +274,7 @@ pub fn collect(config: &ServicesConfig) -> (HostInfo, HostInfoSnapshot) {
                 protocol: item.protocol.clone(),
                 launch: launch.clone(),
                 allow_ips: allow_ips.clone(),
+                bindings: Default::default(),
             });
         }
         views.push(ServiceView {
@@ -306,6 +310,7 @@ pub fn collect(config: &ServicesConfig) -> (HostInfo, HostInfoSnapshot) {
                 protocol: item.protocol.clone(),
                 launch: launch.clone(),
                 allow_ips: item.allow_ips.clone(),
+                bindings: Default::default(),
             });
         }
         views.push(ServiceView {

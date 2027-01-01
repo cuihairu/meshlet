@@ -74,6 +74,7 @@ pub(crate) struct PreparedHeartbeat {
     device_name: Option<String>,
     versions_cache: super::versions::VersionsCache,
     host_info_cache: crate::host_info::HostInfoCache,
+    proxy_epoch: u64,
 }
 
 impl PreparedHeartbeat {
@@ -88,6 +89,7 @@ impl PreparedHeartbeat {
             state_dir: std::env::temp_dir().to_string_lossy().into_owned(),
             device_name: None,
             versions_cache: super::versions::VersionsCache::default(),
+            proxy_epoch: 0,
             host_info_cache: crate::host_info::HostInfoCache::default(),
         }
     }
@@ -114,9 +116,11 @@ impl PreparedHeartbeat {
             };
         let services =
             crate::host_info::load_services_config(std::path::Path::new(&self.state_dir));
-        let (host_info, host_snapshot) = crate::host_info::collect(&services);
+        let (mut host_info, mut host_snapshot) = crate::host_info::collect(&services);
+        let proxies = &self.host_info_cache.proxies;
+        proxies.advertise(self.proxy_epoch, &mut host_info, &mut host_snapshot);
         self.host_info_cache.set(host_snapshot);
-        let receipt = server::heartbeat(
+        let mut receipt = server::heartbeat(
             server_url,
             token,
             last_handshake_at,
@@ -129,7 +133,9 @@ impl PreparedHeartbeat {
             batch.as_ref().map(|(_, reports)| reports.as_slice()),
             compat,
         )
+        .inspect_err(|_| proxies.update_directory(self.proxy_epoch, None))
         .map_err(|e| format!("heartbeat failed: {e}"))?;
+        proxies.update_directory(self.proxy_epoch, receipt.service_directory.take());
         self.host_info_cache.mark_reported(now_secs() * 1000);
         if let (Some(journal), Some((local_ids, reports)), Some(ack)) =
             (journal.as_ref(), batch, receipt.netcheck_ack.as_ref())
@@ -352,6 +358,7 @@ impl super::Agent {
             state_dir: self.state_dir.clone(),
             device_name: self.device_name.clone(),
             versions_cache: self.versions_cache.clone(),
+            proxy_epoch: self.host_info_cache.proxies.epoch(),
             host_info_cache: self.host_info_cache.clone(),
         }
     }
@@ -656,6 +663,7 @@ mod tests {
             state_dir: dir.to_string_lossy().into_owned(),
             device_name: Some("worker-host".into()),
             versions_cache: crate::agent::versions::VersionsCache::default(),
+            proxy_epoch: 0,
             host_info_cache: crate::host_info::HostInfoCache::default(),
         };
         prepared

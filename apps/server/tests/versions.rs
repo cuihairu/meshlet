@@ -160,6 +160,14 @@ async fn heartbeat(
     if let Some(version) = agent_version {
         payload["agent_version"] = serde_json::json!(version);
     }
+    send_heartbeat(app, token, payload).await
+}
+
+async fn send_heartbeat(
+    app: &Router,
+    token: &str,
+    payload: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
     let mut req = Request::builder()
         .method("POST")
         .uri("/api/v1/agent/heartbeat")
@@ -173,6 +181,65 @@ async fn heartbeat(
     let res = app.clone().oneshot(req).await.unwrap();
     let status = res.status();
     (status, body(res).await)
+}
+
+#[tokio::test]
+async fn service_directory_works_without_p2p_and_filters_the_recipient() {
+    let (app, cookie, net) = network().await;
+    let host = enroll(&app, &cookie, &net, "jump").await;
+    let office = enroll(&app, &cookie, &net, "office").await;
+    let denied = enroll(&app, &cookie, &net, "denied").await;
+    let (_, me) = heartbeat(&app, &office, None).await;
+    let ip = me["service_directory"]["address"].as_str().unwrap();
+    let id = me["service_directory"]["device_id"].as_str().unwrap();
+    let ad = serde_json::json!({"host_info":{"os":"Windows", "services":[
+        {"name":"OneAPI","port":13000,"launch":"http","allow_ips":[ip],"bindings":{(ip):id}},
+        {"name":"shared","port":13001},
+        {"name":"wrong owner","port":13002,"allow_ips":[ip],"bindings":{(ip):"previous"}}
+    ]}});
+    assert_eq!(send_heartbeat(&app, &host, ad).await.0, StatusCode::OK);
+    let visible = |body: serde_json::Value| {
+        let peer = body["service_directory"]["peers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "jump")
+            .unwrap();
+        peer["host_info"]["services"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let good = visible(heartbeat(&app, &office, None).await.1);
+    assert_eq!(good.len(), 2);
+    assert_eq!(good[0]["name"], "OneAPI");
+    assert_eq!(good[0]["allow_ips"], serde_json::json!([]));
+    assert!(good[0].get("bindings").is_none());
+    let restricted = visible(heartbeat(&app, &denied, None).await.1);
+    assert_eq!(restricted.len(), 1);
+    assert_eq!(restricted[0]["name"], "shared");
+    let lookup = |token: &str| {
+        app.clone().oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/agent/device/service-peers/{ip}"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        lookup("unknown").await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        lookup(&office).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    let result = lookup(&host).await.unwrap();
+    assert_eq!(result.status(), StatusCode::OK);
+    assert_eq!(body(result).await["device_id"], id);
+    heartbeat(&app, &host, None).await;
+    assert!(visible(heartbeat(&app, &office, None).await.1).is_empty());
 }
 
 const NEWER: &str = "0.1.0+2222222.20261204";

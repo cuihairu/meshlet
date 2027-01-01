@@ -68,6 +68,8 @@ fn main() {
             commands::get_host_info,
             commands::refresh_host_info,
             commands::save_published_services,
+            commands::get_proxy_services,
+            commands::save_proxy_services,
             commands::launch_service,
             commands::get_autostart,
             commands::set_autostart,

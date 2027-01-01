@@ -34,6 +34,7 @@ pub mod init_config;
 pub mod instance_lock;
 pub mod lan_discovery;
 pub mod local_ipc;
+mod local_proxy;
 pub mod mcp;
 pub mod net_event;
 pub mod path_policy;

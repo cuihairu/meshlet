@@ -84,10 +84,14 @@ fn handle(
             Ok(value) => Response::success(value),
             Err(error) => Response::failure(error),
         },
-        Request::DirectPeers => Response::success(
-            read_json(&state_dir.join("direct-peers.json"))
-                .unwrap_or_else(|| Value::Array(Vec::new())),
-        ),
+        Request::DirectPeers => {
+            let mut peers = read_json(&state_dir.join("direct-peers.json"))
+                .and_then(|value| serde_json::from_value(value).ok())
+                .unwrap_or_default();
+            host_info_cache.proxies.merge_peers(&mut peers);
+            Response::success(json!(peers))
+        }
+        Request::ProxyStatus => Response::success(json!(host_info_cache.proxies.status())),
         // Build versions of the hub and every node: prefer the Agent's live
         // in-memory snapshot (updated on each heartbeat), fall back to the
         // published file. This node's own version is always reconciled with
@@ -153,7 +157,8 @@ fn handle(
         }
         Request::RefreshHostInfo => {
             let services = crate::host_info::load_services_config(state_dir);
-            let (_info, snapshot) = crate::host_info::collect(&services);
+            let (_info, mut snapshot) = crate::host_info::collect(&services);
+            host_info_cache.proxies.exclude_reserved(&mut snapshot);
             host_info_cache.set(snapshot.clone());
             match serde_json::to_value(snapshot) {
                 Ok(value) => Response::success(value),

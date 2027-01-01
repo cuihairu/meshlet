@@ -30,6 +30,30 @@ pub fn collect_interfaces() -> Vec<InterfaceDiagnostic> {
     map_interfaces(interfaces)
 }
 
+/// Resolve a unique, up IPv4 owner. Never accept a duplicate on a physical
+/// adapter; an address alone does not identify the managed tunnel.
+pub fn tunnel_index(name: &str, address: std::net::Ipv4Addr) -> Option<u32> {
+    use netdev::prelude::OperState;
+    let interfaces = netdev::get_interfaces();
+    let mut owners = interfaces
+        .iter()
+        .filter(|i| i.ipv4.iter().any(|ip| ip.addr() == address));
+    let iface = owners.next()?;
+    if owners.next().is_some() || iface.index == 0 {
+        return None;
+    }
+    #[cfg(windows)]
+    let matches = iface
+        .friendly_name
+        .as_deref()
+        .is_some_and(|alias| alias.eq_ignore_ascii_case(name))
+        && iface.oper_state == OperState::Up;
+    // WireGuard devices with no carrier state are IF_OPER_UNKNOWN on Linux.
+    #[cfg(not(windows))]
+    let matches = iface.name == name && iface.is_up() && iface.oper_state != OperState::Down;
+    matches.then_some(iface.index)
+}
+
 /// Pure mapping step (unit-testable without touching the OS).
 fn map_interfaces(interfaces: Vec<netdev::Interface>) -> Vec<InterfaceDiagnostic> {
     interfaces

@@ -145,6 +145,10 @@ pub struct PublishedService {
     /// Allowed client IPs / CIDRs (overlay or underlay). Empty = any mesh peer.
     #[serde(default)]
     pub allow_ips: Vec<String>,
+    /// Local proxies additionally pin exact IP grants to a device identity.
+    /// The hub strips this map after checking it; never a proxy target.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bindings: BTreeMap<String, String>,
 }
 
 fn default_service_protocol() -> String {
@@ -159,7 +163,93 @@ impl Default for PublishedService {
             protocol: default_service_protocol(),
             launch: String::new(),
             allow_ips: Vec::new(),
+            bindings: BTreeMap::new(),
         }
+    }
+}
+
+/// The registry, not a peer's self-report, supplies the address, key and identity.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ServicePeer {
+    pub device_id: DeviceId,
+    pub name: String,
+    pub public_key: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub virtual_ipv4: Ipv4Addr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_info: Option<HostInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ServiceDirectory {
+    pub network_id: String,
+    pub device_id: DeviceId,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub address: Ipv4Addr,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub scope: Ipv4Cidr,
+    pub peers: Vec<ServicePeer>,
+}
+
+impl From<&Device> for ServicePeer {
+    fn from(device: &Device) -> Self {
+        Self {
+            device_id: device.id.clone(),
+            name: device.name.clone(),
+            public_key: device.public_key.clone(),
+            virtual_ipv4: device.virtual_ipv4,
+            host_info: None,
+        }
+    }
+}
+
+impl ServiceDirectory {
+    /// Include active members even without P2P candidates, but expire their
+    /// services using the same evidence window as the presence indicator.
+    pub fn for_device(
+        viewer: &Device,
+        scope: Ipv4Cidr,
+        devices: &[Device],
+        hosts: &BTreeMap<DeviceId, HostInfo>,
+        now: &str,
+        window: std::time::Duration,
+    ) -> Option<Self> {
+        if !viewer.is_active() || !scope.contains(viewer.virtual_ipv4) {
+            return None;
+        }
+        let peers = devices
+            .iter()
+            .filter(|d| {
+                d.is_active()
+                    && d.id != viewer.id
+                    && d.network_id == viewer.network_id
+                    && d.segment_id == viewer.segment_id
+                    && scope.contains(d.virtual_ipv4)
+            })
+            .map(|d| {
+                let host_info = hosts
+                    .get(&d.id)
+                    .filter(|_| {
+                        d.last_report_at
+                            .as_deref()
+                            .is_some_and(|at| crate::presence::fresh(at, now, window))
+                    })
+                    .and_then(|h| h.visible_to(viewer));
+                ServicePeer {
+                    host_info,
+                    ..ServicePeer::from(d)
+                }
+            })
+            .collect();
+        Some(Self {
+            network_id: viewer.network_id.to_string(),
+            device_id: viewer.id.clone(),
+            address: viewer.virtual_ipv4,
+            scope,
+            peers,
+        })
     }
 }
 
@@ -181,6 +271,42 @@ pub struct HostInfo {
 }
 
 impl HostInfo {
+    /// Return only entries intended for this recipient, without disclosing
+    /// the identities or addresses of other authorized consumers.
+    pub fn visible_to(&self, viewer: &Device) -> Option<Self> {
+        if !viewer.is_active() {
+            return None;
+        }
+        let ip = viewer.virtual_ipv4;
+        let mut info = self.clone();
+        info.services.retain_mut(|svc| {
+            let allowed = svc.allow_ips.is_empty()
+                || svc.allow_ips.iter().any(|entry| {
+                    let entry = entry.trim();
+                    if let Some((base, prefix)) = entry.split_once('/') {
+                        let (Ok(base), Ok(prefix)) = (base.parse(), prefix.parse()) else {
+                            return false;
+                        };
+                        Ipv4Cidr::from_host_address(base, prefix).is_ok_and(|net| net.contains(ip))
+                    } else {
+                        entry.parse::<Ipv4Addr>() == Ok(ip)
+                    }
+                });
+            if !allowed
+                || svc
+                    .bindings
+                    .get(&ip.to_string())
+                    .is_some_and(|id| id != &viewer.id.0)
+            {
+                return false;
+            }
+            svc.allow_ips.clear();
+            svc.bindings.clear();
+            true
+        });
+        (!info.is_empty()).then_some(info)
+    }
+
     /// An empty value means "not reported" (legacy agent / no observation yet).
     pub fn is_empty(&self) -> bool {
         self.os.is_empty() && self.os_version.is_empty() && self.services.is_empty()
@@ -346,9 +472,15 @@ pub fn peer_endpoints_for_with_hosts(
                 .filter(|ip| !is_private_ip(*ip))
         });
 
+    let viewer = devices.iter().find(|d| &d.id == self_id);
     let mut out = Vec::new();
     for device in devices {
-        if &device.id == self_id || !device.is_active() {
+        if &device.id == self_id
+            || !device.is_active()
+            || viewer.is_some_and(|v| {
+                v.network_id != device.network_id || v.segment_id != device.segment_id
+            })
+        {
             continue;
         }
         let Some(state) = direct.get(&device.id) else {
@@ -432,8 +564,7 @@ pub fn peer_endpoints_for_with_hosts(
             .collect();
         let host_info = host_info
             .get(&device.id)
-            .filter(|info| !info.is_empty())
-            .cloned();
+            .and_then(|info| viewer.and_then(|v| info.visible_to(v)));
         out.push(PeerEndpoints {
             device_id: device.id.clone(),
             public_key: device.public_key.clone(),
@@ -1167,10 +1298,57 @@ mod tests {
     }
 
     #[test]
+    fn service_directory_scopes_members_and_expires_advertisements() {
+        use crate::{HostInfo, PublishedService, ServiceDirectory};
+        let me = device("me", "10.240.0.2", DeviceStatus::Active);
+        let mut host = device("jump", "10.240.0.3", DeviceStatus::Active);
+        host.last_report_at = Some("2026-12-31T00:00:00Z".into());
+        let mut other_net = device("other-net", "10.240.0.4", DeviceStatus::Active);
+        other_net.network_id = NetworkId("other".into());
+        let mut other_segment = device("other-segment", "10.240.0.5", DeviceStatus::Active);
+        other_segment.segment_id = SegmentId("other".into());
+        let hosts = BTreeMap::from([(
+            host.id.clone(),
+            HostInfo {
+                services: vec![PublishedService {
+                    name: "private".into(),
+                    port: 13000,
+                    allow_ips: vec!["10.240.0.2".into()],
+                    bindings: BTreeMap::from([("10.240.0.2".into(), "me".into())]),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )]);
+        let members = [me.clone(), host, other_net, other_segment];
+        let visible = |viewer: &Device, now| {
+            ServiceDirectory::for_device(
+                viewer,
+                cidr(OVERLAY),
+                &members,
+                &hosts,
+                now,
+                std::time::Duration::from_secs(60),
+            )
+            .unwrap()
+            .peers
+        };
+        let peers = visible(&me, "2026-12-31T00:01:00Z");
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].host_info.as_ref().unwrap().services[0].port, 13000);
+        assert!(visible(&me, "2026-12-31T00:01:01Z")[0].host_info.is_none());
+        let replacement = device("replacement", "10.240.0.2", DeviceStatus::Active);
+        assert!(visible(&replacement, "2026-12-31T00:00:01Z")
+            .iter()
+            .all(|p| p.host_info.is_none()));
+    }
+
+    #[test]
     fn peer_endpoints_attaches_host_info_only_to_reporting_peers() {
         use super::peer_endpoints_for_with_hosts;
         use crate::{HostInfo, PublishedService};
         let devices = vec![
+            device("dev-self", "10.240.0.4", DeviceStatus::Active),
             device("dev-a", "10.240.0.2", DeviceStatus::Active),
             device("dev-b", "10.240.0.3", DeviceStatus::Active),
         ];
@@ -1186,6 +1364,7 @@ mod tests {
                     protocol: "tcp".into(),
                     launch: "ssh".into(),
                     allow_ips: vec!["10.240.0.0/16".into()],
+                    bindings: Default::default(),
                 }],
             },
         );
@@ -1227,7 +1406,10 @@ mod tests {
         assert_eq!(a.host_info.as_ref().unwrap().services[0].port, 22);
         assert!(b.host_info.is_none());
         let json = serde_json::to_string(&list).unwrap();
-        assert!(json.contains("10.240.0.0/16"));
+        assert!(
+            !json.contains("10.240.0.0/16"),
+            "do not forward private ACLs"
+        );
         assert!(json.contains("Windows 11 Pro"));
     }
 }

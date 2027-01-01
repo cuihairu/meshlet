@@ -20,6 +20,7 @@ use utoipa::OpenApi;
     paths(
         crate::agent::heartbeat_handler,
         crate::agent::desired_device_plan_handler,
+        crate::agent::service_peer_handler,
         crate::agent::agent_peers_endpoints_handler,
         crate::agent::peers_endpoints_handler,
         crate::convergence::receipt_handler,

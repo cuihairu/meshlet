@@ -318,6 +318,14 @@ pub fn run<F: FnOnce()>(
         }
     };
 
+    // Only trust the administrator's config directory, never the user-writable
+    // tray state directory or IPC messages, for local proxy targets.
+    if let Some(path) = &config_path {
+        agent.start_local_proxies(
+            PathBuf::from(path).with_file_name(meshlet_publish::proxy::PROXY_FILE),
+        );
+    }
+
     // Pre-warm the in-memory doctor before the IPC endpoint opens so the
     // first `doctor_check` / tray health panel has a real report.
     agent.observe_doctor();

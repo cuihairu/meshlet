@@ -318,6 +318,10 @@ pub fn router(state: SharedAppState) -> Router {
             get(agent::desired_device_plan_handler),
         )
         .route(
+            "/api/v1/agent/device/service-peers/{ip}",
+            get(agent::service_peer_handler),
+        )
+        .route(
             "/api/v1/agent/device/peers/endpoints",
             get(agent::agent_peers_endpoints_handler),
         )

@@ -9,6 +9,8 @@ import type {
   McpStatusView,
   NetworkDiagnostics,
   PeersReport,
+  ProxyConfig,
+  ProxyView,
   ServicePublishView,
   SshSyncStatusView,
   StatusReport,
@@ -117,6 +119,9 @@ export interface Commands {
     args: { services: ServicePublishView[] };
     result: HostInfoSnapshotView;
   };
+  /** Fixed-upstream proxies are managed separately from discovered services. */
+  get_proxy_services: { args: undefined; result: ProxyView };
+  save_proxy_services: { args: { services: ProxyConfig[] }; result: ProxyView };
   /** Launch the client tool for an allowed peer service. */
   launch_service: {
     args: { overlayIp: string; name: string; launch: string; port: number };

@@ -206,6 +206,41 @@ export interface HostInfoSnapshotView {
   reported_at_ms: number | null;
 }
 
+/** One locally configured proxy. Empty allowlists deny access, unlike auto-discovery. */
+export interface ProxyConfig {
+  id: string;
+  name: string;
+  kind: 'http' | 'tcp';
+  target: string;
+  listen_port: number;
+  enabled: boolean;
+  advertise: boolean;
+  access_mode: 'allowlist' | 'all_mesh';
+  allow_ips: string[];
+  /** Exact IPv4 (including /32) → selected device ID. Subnets are dynamic. */
+  bindings: Record<string, string>;
+}
+
+export interface ProxyPeer {
+  device_id: string;
+  name: string;
+  virtual_ipv4: string;
+}
+
+export interface ProxyStatus {
+  address: string | null;
+  scope: string | null;
+  peers: ProxyPeer[];
+  states: Record<string, string>;
+  error: string | null;
+}
+
+/** `get_proxy_services` / `save_proxy_services`. */
+export interface ProxyView {
+  services: ProxyConfig[];
+  status: ProxyStatus;
+}
+
 /** Direct-link mode of one peer. */
 export type DirectMode = 'p2p_direct' | 'direct_pending' | 'hub_relay';
 

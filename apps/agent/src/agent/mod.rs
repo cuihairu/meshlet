@@ -102,6 +102,7 @@ fn wait_for_event(
     rx: &std::sync::mpsc::Receiver<()>,
     wait: Duration,
     shutdown: Option<&AtomicBool>,
+    proxies: &crate::local_proxy::ProxyCache,
 ) -> WaitOutcome {
     let deadline = Instant::now() + wait;
     loop {
@@ -110,6 +111,9 @@ fn wait_for_event(
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
+            return WaitOutcome::Timeout;
+        }
+        if proxies.take_report_due() {
             return WaitOutcome::Timeout;
         }
         let slice = remaining.min(SHUTDOWN_POLL);
@@ -936,7 +940,12 @@ impl Agent {
             } else {
                 backoff
             };
-            match wait_for_event(&net_events, wait, shutdown.as_deref()) {
+            match wait_for_event(
+                &net_events,
+                wait,
+                shutdown.as_deref(),
+                &self.host_info_cache.proxies,
+            ) {
                 WaitOutcome::Event => {
                     // Drain the events already queued: one batch triggers only
                     // one immediate retry.
@@ -1141,6 +1150,7 @@ impl Agent {
                 // NET-STAB-03: an ambiguous 404 is no verdict — the ledger
                 // records it as the open offline window it is.
                 self.note_control_plane_contact(&e);
+                self.host_info_cache.proxies.set_plan(None);
                 let heartbeat = self.heartbeat_job(None);
                 self.cp.submit_heartbeat(heartbeat);
                 // Pending approval means no desired plan: tear down the publish
@@ -1156,6 +1166,7 @@ impl Agent {
                 return Ok(());
             }
             Err(e) => {
+                self.host_info_cache.proxies.set_plan(None);
                 self.slo.note_plan_fetch(false);
                 self.note_control_plane_contact(&e);
                 // P0 offline-restart (architecture review 2026-12-15 §3):
@@ -1199,7 +1210,11 @@ impl Agent {
         if let Err(error) = self.writer.transaction(|b| b.ensure_overlay_isolation()) {
             tracing::warn!(%error, "foreign-overlay isolation not enforced");
         }
+        self.host_info_cache.proxies.before_reconcile(&plan);
         let result = self.reconcile(&plan);
+        self.host_info_cache
+            .proxies
+            .set_plan(result.as_ref().ok().map(|_| &plan));
         // NET-STAB-01: count the kernel replay outcome (actual applies only; a
         // no-op round is not an apply). `reconcile` counts the failure here and
         // the restore separately inside `fail_transition`.

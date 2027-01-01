@@ -27,6 +27,7 @@ dirs = { workspace = true }
 meshlet-commands = { workspace = true }
 meshlet-api-types = { workspace = true }
 meshlet-local-ipc = { workspace = true }
+meshlet-publish = { workspace = true }
 meshlet-network = { workspace = true }
 meshlet-domain = { workspace = true }
 meshlet-updater = { workspace = true }

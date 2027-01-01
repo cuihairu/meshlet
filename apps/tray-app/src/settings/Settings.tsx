@@ -19,6 +19,8 @@ import type {
   VersionsSnapshot,
 } from '../shared/api-types';
 import { statusDetailLabel, statusDetailText } from '../shared/api-types';
+import { ProxyServices, ServiceAddress } from './ProxyServices';
+import { ipAllowed, validIpOrCidr } from './serviceRules';
 
 type Zone = 'conn' | 'direct' | 'svc' | 'diag' | 'cmd' | 'gen';
 type Message = { text: string; error?: boolean } | null;
@@ -27,7 +29,7 @@ const t = dictionary({
   en: {
     title: 'Meshlet Settings', tabs: { conn: 'Connection', direct: 'Direct', svc: 'Services', diag: 'Diagnostics', cmd: 'Commands', gen: 'General' },
     tunnelState: 'Tunnel state', overlayIp: 'Overlay IP', channel: 'Release channel', wgBackend: 'WireGuard backend', backendService: 'external wireguard.exe', backendNt: 'embedded WireGuardNT', backendMacBoringtun: 'macOS boringtun', serverVer: 'Server version', latestVer: 'Highest version', verTitle: 'Versions', hubCfg: 'Hub', server: 'Server URL', device: 'Device Name', hub: 'Hub Endpoint', save: 'Save', close: 'Close', saved: 'Saved. Restart agent to apply.', saveFailed: 'Save failed: ', peers: 'WireGuard peers (Hub link)', noPeers: 'No WireGuard peers', lastHandshake: 'Last handshake', never: 'never', relayedHandshake: '— (relayed via hub, no direct handshake)',
-    directTitle: 'Direct peers', directCols: ['Name', 'VIP', 'Endpoint', 'Mode', 'RTT', 'Direct handshake', 'OS / version', 'Services'], noDirect: 'No direct peers', directSummary: '{total} peers · {direct} direct · {pending} connecting', directHint: 'RTT and direct handshake appear only after a P2P link is established. Relayed peers carry traffic over the Hub link above and have no direct handshake.', modeDirect: 'direct', modePending: 'connecting', modeRelay: 'via hub', rttMeasured: 'measured', rttProbeFailed: 'probe failed', rttUnprobed: 'not probed', rttHandshakeFresh: 'handshake fresh', rttNoPath: 'no direct path', handshakeHint: 'No direct handshake until a P2P link is established', copyHint: 'Double-click to copy', copyFailed: 'Copy failed', copied: 'Copied',
+    directTitle: 'Mesh peers and services', directCols: ['Name', 'VIP', 'Endpoint', 'Mode', 'RTT', 'Direct handshake', 'OS / version', 'Services'], noDirect: 'No mesh peers yet', directSummary: '{total} peers · {direct} direct · {pending} connecting', directHint: 'Click a service count to see available services, including those reached via the hub. Relayed peers have no direct handshake or P2P RTT.', modeDirect: 'direct', modePending: 'connecting', modeRelay: 'via hub', rttMeasured: 'measured', rttProbeFailed: 'probe failed', rttUnprobed: 'not probed', rttHandshakeFresh: 'handshake fresh', rttNoPath: 'no direct path', handshakeHint: 'No direct handshake until a P2P link is established', copyHint: 'Double-click to copy', copyFailed: 'Copy failed', copied: 'Copied',
     verCols: ['Node', 'Version', 'State'], verServer: 'Server (hub)', verSelf: 'This device', verCurrent: 'Current version', compiledAt: 'Compiled', compiler: 'Compiler', verStale: 'The version snapshot is outdated: it was written by a previous build, so the comparison below may be wrong. It refreshes after the agent reports again.', verLatest: 'Up to date', verOutdated: 'Below the highest', verUnknown: 'Not reported', verSummary: '{outdated} below the highest version', verSummaryOk: 'The server and every node are on the highest version.', verNoData: 'No version information yet. It appears after the agent’s first heartbeat.', verHint: 'Red indicates a version below the highest. Nodes that do not report a version may be running an older agent.', verNoSnapshot: 'No versions.json was found in the agent state directory. The agent writes it after its first successful heartbeat.', verReadFailed: 'The version snapshot could not be read; see the read error above.', channelBuildDefault: 'This build belongs to the {channel} channel. Nothing is configured in agent.toml yet, so the build’s channel is reported; choosing one writes it to the config.', channelFailed: 'Could not switch the release channel: ',
     readFailed: 'Read failed: ', statusUnknown: 'Unknown', statusError: 'Cannot read status', ipcMissing: 'Tauri IPC unavailable', sourceSocket: 'agent socket', sourceFiles: 'local files', agentRunning: 'agent running', agentStopped: 'agent stopped', startAgent: 'Start agent', diagLoading: 'Collecting diagnostics...', diagFailed: 'Diagnostics failed: ', routes: 'Route table', ifaces: 'Interfaces', wg: 'WireGuard peers', diagCols: ['Interface', 'Address', 'State', 'MTU', 'Hardware'], wgCols: ['Endpoint', 'AllowedIPs', 'Handshake', 'Traffic'], notCollected: '(not collected)', noPeersWg: '(no direct peers)',
     autostart: 'Start with Windows', anim: 'Animations', lang: 'Language', logDir: 'Open log directory', logDirFailed: 'Open failed: ', autostartFailed: 'Autostart change failed: ', guardH2: 'Quit password', guard: 'Status', guardOn: 'On — password required to quit', guardOff: 'Not set', guardCurrent: 'Current password', guardNew: 'New password', guardSetBtn: 'Set password', guardChangeBtn: 'Change password', guardClearBtn: 'Remove password', guardMinLen: 'Password must be at least 4 characters', guardSetOk: 'Quit password set', guardChangeOk: 'Quit password changed', guardClearOk: 'Quit password removed', guardFailed: 'Operation failed: ', groupLabels: { connection: 'Connection management', diagnostics: 'Diagnostics', config: 'Configuration', service: 'Service control' }, copy: 'Copy',
@@ -43,7 +45,7 @@ const t = dictionary({
   zh: {
     title: 'Meshlet 设置', tabs: { conn: '连接', direct: '直连', svc: '本机服务', diag: '诊断', cmd: '命令', gen: '常规' },
     tunnelState: '隧道状态', overlayIp: '本机 overlay IP', channel: '发布渠道', wgBackend: 'WireGuard 后端', backendService: '外部 wireguard.exe', backendNt: '内置 WireGuardNT', backendMacBoringtun: 'macOS boringtun', serverVer: '服务器版本', latestVer: '最高版本', verTitle: '版本', hubCfg: 'Hub 配置', server: '服务器地址', device: '设备名称', hub: 'Hub 端点', save: '保存', close: '关闭', saved: '已保存，重启 agent 后生效', saveFailed: '保存失败: ', peers: 'WireGuard 对端（Hub 链路）', noPeers: '暂无 WireGuard 对端', lastHandshake: '最近握手', never: '从未', relayedHandshake: '—（经 Hub 中继，无直连握手）',
-    directTitle: '直连对端', directCols: ['名称', '虚拟 IP', '端点', '模式', 'RTT', '直连握手', '系统 / 版本', '服务'], noDirect: '暂无直连对端', directSummary: '共 {total} 个对端 · {direct} 个直连 · {pending} 个建立中', directHint: 'RTT / 直连握手仅在 P2P 直连建立后才有值；经 Hub 中继的对端流量走上方 Hub 链路，没有直连握手。', modeDirect: '直连', modePending: '建立中', modeRelay: '经 Hub 中继', rttMeasured: '实测', rttProbeFailed: '探测失败', rttUnprobed: '未探测', rttHandshakeFresh: '握手新鲜', rttNoPath: '无直连路径', handshakeHint: 'P2P 直连建立后才会产生直连握手', copyHint: '双击复制', copyFailed: '复制失败', copied: '已复制',
+    directTitle: '组网节点与服务', directCols: ['名称', '虚拟 IP', '端点', '模式', 'RTT', '直连握手', '系统 / 版本', '服务'], noDirect: '暂无组网节点', directSummary: '共 {total} 个对端 · {direct} 个直连 · {pending} 个建立中', directHint: '点击服务数量查看可访问的服务。经 Hub 中继的节点也可提供服务，但没有直连握手和 P2P RTT。', modeDirect: '直连', modePending: '建立中', modeRelay: '经 Hub 中继', rttMeasured: '实测', rttProbeFailed: '探测失败', rttUnprobed: '未探测', rttHandshakeFresh: '握手新鲜', rttNoPath: '无直连路径', handshakeHint: 'P2P 直连建立后才会产生直连握手', copyHint: '双击复制', copyFailed: '复制失败', copied: '已复制',
     verCols: ['节点', '版本', '状态'], verServer: '服务器（Hub）', verSelf: '本机', verCurrent: '当前版本', compiledAt: '编译时间', compiler: '编译器', verStale: '版本快照已过期：它由旧构建写入，下方对比可能不准确。agent 重新上报后会自动刷新。', verLatest: '已是最高', verOutdated: '低于最高版本', verUnknown: '未上报', verSummary: '{outdated} 个低于最高版本', verSummaryOk: '服务器和所有节点都是最高版本。', verNoData: '暂无版本信息，agent 首次心跳后出现。', verHint: '红色表示低于最高版本，建议优先升级。未上报版本的节点可能运行着较旧的 agent。', verNoSnapshot: '在 agent 状态目录中未找到 versions.json。agent 首次心跳成功后才会写入该文件。', verReadFailed: '版本快照读取失败，详见上方的读取错误。', channelBuildDefault: '本构建属于 {channel} 渠道。agent.toml 里尚未配置渠道，因此显示构建自带的渠道；选择一个渠道会写入配置文件。', channelFailed: '切换发布渠道失败：',
     readFailed: '读取失败: ', statusUnknown: '未知', statusError: '无法读取状态', ipcMissing: 'Tauri IPC 不可用', sourceSocket: 'agent socket', sourceFiles: '本地文件', agentRunning: 'agent 运行中', agentStopped: 'agent 未运行', startAgent: '拉起 agent', diagLoading: '诊断采集中...', diagFailed: '诊断失败: ', routes: '路由表', ifaces: '接口清单', wg: 'WireGuard 对端', diagCols: ['接口', '地址', '状态', 'MTU', '硬件'], wgCols: ['端点', 'AllowedIPs', '握手', '流量'], notCollected: '(未采集到)', noPeersWg: '(无直连对端)',
     autostart: '开机自启', anim: '动效', lang: '语言', logDir: '打开日志目录', logDirFailed: '打开失败: ', autostartFailed: '自启设置失败: ', guardH2: '退出密码', guard: '状态', guardOn: '已开启（退出时需验证）', guardOff: '未设置', guardCurrent: '当前密码', guardNew: '新密码', guardSetBtn: '设置密码', guardChangeBtn: '修改密码', guardClearBtn: '清除密码', guardMinLen: '密码至少 4 位', guardSetOk: '退出密码已设置', guardChangeOk: '退出密码已修改', guardClearOk: '退出密码已清除', guardFailed: '操作失败: ', groupLabels: { connection: '连接管理', diagnostics: '诊断', config: '配置', service: '服务控制' }, copy: '复制',
@@ -315,7 +317,7 @@ export function Settings() {
   };
   const openPeerService = async (peerName: string, overlayIp: string, svc: PublishedServiceView) => {
     const launch = svc.launch || inferLaunch(svc.name, svc.port);
-    if (launch === 'copy') { await copy(`${overlayIp}:${svc.port}`); return; }
+    if (launch === 'copy') return; // The address button handles copy-only services.
     try {
       // `name` carries the peer device name so the SSH launch builds the
       // `m-<device>` alias from SSH config sync (falling back to overlayIp).
@@ -541,8 +543,25 @@ export function Settings() {
   };
   const copy = async (value: string) => {
     const str = value; if (!str || str === '—') return;
-    try { await navigator.clipboard.writeText(str); setCopyToast(text.copied); }
-    catch { setCopyToast(text.copyFailed); }
+    try {
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(str);
+      else {
+        // Some WebViews do not expose the async clipboard on custom origins.
+        const field = document.createElement('textarea');
+        field.value = str;
+        field.style.cssText = 'position:fixed;top:0;left:-9999px';
+        const focus = document.activeElement;
+        document.body.append(field);
+        try {
+          field.select();
+          if (!document.execCommand('copy')) throw new Error(text.copyFailed);
+        } finally {
+          field.remove();
+          if (focus instanceof HTMLElement) focus.focus({ preventScroll: true });
+        }
+      }
+      setCopyToast(text.copied);
+    } catch { setCopyToast(text.copyFailed); }
     window.setTimeout(() => setCopyToast(''), 1300);
   };
   const updateDraft = (index: number, patch: Partial<ServiceDraft>) => {
@@ -618,12 +637,12 @@ export function Settings() {
         {[...(peerSnapshot?.peers ?? [])].sort((a, b) => b.last_handshake - a.last_handshake).map((peer, i) => <div key={`${peer.endpoint}-${i}`} className="peer-card"><div className="peer-header"><span className={`peer-dot ${peer.connected ? 'on' : 'off'}`}/><span>{peer.endpoint || '—'}</span></div><div className="peer-detail">{peer.allowed_ips} · {peer.public_key}</div><div className="peer-detail">{text.lastHandshake}: {time(peer.last_handshake, lang, text)} · ↓{bytes(peer.rx_bytes)} ↑{bytes(peer.tx_bytes)}</div></div>)}
       </div></section>}
 
-    {zone === 'direct' && <section className="zone"><h2>{text.directTitle}</h2><div className="card">{direct.length === 0 ? <><div className="muted">{text.noDirect}</div><p className="direct-hint">{text.directHint}</p></> : <><p className="direct-summary">{text.directSummary.replace('{total}', String(direct.length)).replace('{direct}', String(directCount)).replace('{pending}', String(pendingCount))}</p><table><thead><tr>{text.directCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{[...direct].sort((a, b) => Number(b.last_handshake_at ?? 0) - Number(a.last_handshake_at ?? 0)).flatMap((peer, i) => {
+    {zone === 'direct' && <section className="zone"><h2>{text.directTitle}</h2><div className="card">{readError && <div className="error-text">{readError}</div>}{message && <MessageBox message={message}/>}{direct.length === 0 ? <><div className="muted">{text.noDirect}</div><p className="direct-hint">{text.directHint}</p></> : <><p className="direct-summary">{text.directSummary.replace('{total}', String(direct.length)).replace('{direct}', String(directCount)).replace('{pending}', String(pendingCount))}</p><table><thead><tr>{text.directCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{[...direct].sort((a, b) => Number(b.last_handshake_at ?? 0) - Number(a.last_handshake_at ?? 0)).flatMap((peer) => {
       const host = peer.host_info;
       const allServices = host?.services ?? [];
       const allowedServices = allServices.filter((svc) => ipAllowed(svc.allow_ips, wgIf?.ipv4));
       const blocked = allServices.length - allowedServices.length;
-      const key = `${peer.device_id}-${peer.virtual_ipv4}-${i}`;
+      const key = `${peer.device_id}-${peer.virtual_ipv4}`;
       const expanded = expandedPeer === key;
       const rows: React.ReactNode[] = [<tr key={key}>
         <td><CopyValue value={peer.name} onCopy={copy} hint={text.copyHint}/></td>
@@ -641,7 +660,12 @@ export function Settings() {
           {allowedServices.length === 0 ? <div className="muted">{text.svcExpandEmpty}{blocked > 0 && <> · {text.svcExpandBlocked.replace('{n}', String(blocked))}</>}</div> : <div className="svc-expand-list">
             {allowedServices.map((svc, j) => {
               const kind = svc.launch || inferLaunch(svc.name, svc.port);
-              return <button type="button" key={`${svc.name}-${svc.port}-${j}`} className="svc-chip" title={`${svc.name} · ${svc.protocol.toUpperCase()} ${svc.port} · ${launchLabel(kind, text)}`} onClick={() => void openPeerService(peer.name, peer.virtual_ipv4, svc)}>{serviceGlyph(svc.launch, svc.name, svc.port)}<span className="svc-chip-meta">{svc.protocol.toUpperCase()} {svc.port}</span><span className="svc-chip-kind">{launchLabel(kind, text)}</span></button>;
+              return <div key={`${svc.name}-${svc.port}-${j}`} className="svc-chip">
+                <span className="svc-chip-name">{svc.name}</span>
+                <span className="svc-chip-meta">{kind === 'http' ? 'HTTP' : svc.protocol.toUpperCase()}</span>
+                <ServiceAddress address={peer.virtual_ipv4} port={svc.port} http={kind === 'http'} lang={lang} onCopy={copy}/>
+                {kind !== 'copy' && <button type="button" className="btn-mini" onClick={() => void openPeerService(peer.name, peer.virtual_ipv4, svc)}>{launchLabel(kind, text)}</button>}
+              </div>;
             })}
             {blocked > 0 && <span className="muted svc-blocked-note">🔒 {text.svcExpandBlocked.replace('{n}', String(blocked))}</span>}
           </div>}
@@ -650,7 +674,9 @@ export function Settings() {
       return rows;
     })}</tbody></table><p className="direct-hint">{text.directHint}</p></>}</div></section>}
 
-    {zone === 'svc' && <section className="zone"><h2>{text.svcTitle}</h2>
+    <section className="zone" hidden={zone !== 'svc'}>
+      <ProxyServices active={zone === 'svc' && ipcReady} lang={lang} windows={platform === 'windows'} onCopy={copy}/>
+      <h2>{text.svcTitle}</h2>
       <div className="card">
         <KV label={text.svcHost} value={hostInfo ? `${hostInfo.os || text.svcOsUnknown}${hostInfo.os_version ? ` · ${hostInfo.os_version}` : ''}` : '—'}/>
         <KV label={text.svcReported} value={hostInfo?.reported_at_ms ? new Date(hostInfo.reported_at_ms).toLocaleString() : text.svcNeverReported}/>
@@ -670,7 +696,7 @@ export function Settings() {
         <div className="row svc-actions"><button type="button" className="btn btn-ghost" onClick={() => void loadHostInfo()}>{text.svcRediscover}</button><button type="button" className="btn btn-primary" disabled={svcSaving} onClick={() => void saveServices()}>{text.svcSave}</button></div>
         {message && <MessageBox message={message}/>}
       </div>
-    </section>}
+    </section>
 
     {zone === 'diag' && <section className="zone"><h2 id="doctor-anchor">{text.doctorTitle}</h2><div className="card">{doctor ? <><div className="row"><span className={`status-dot ${doctor.healthy ? 'online' : 'error'}`}/><span>{doctor.healthy ? text.doctorHealthy : text.doctorDegraded}</span></div><div className="muted">{text.doctorSummary.replace('{dp}', doctor.data_plane_reachable ? 'up' : 'down').replace('{stats}', doctor.stats_handle_available ? 'ok' : 'unavailable').replace('{checks}', String(doctor.counters.checks_total)).replace('{trips}', String(doctor.counters.circuit_breaker_trips))}</div>{doctor.diagnostics.map((d, i) => <div className="doctor-row" key={`${d.code}-${i}`}><div className="row"><span className={`doctor-sev sev-${d.severity}`}>{d.severity}</span><span className="mono">{d.code}</span><span>{d.title}</span>{d.repair?.auto_repairable && <button type="button" className="btn-mini" disabled={repairing === d.code} onClick={() => void runRepair(d.code)}>{text.doctorRepair}</button>}</div>{Object.entries(d.evidence || {}).map(([k, v]) => <div className="muted mono" key={k}>{k}: {v}</div>)}{d.repair && <div className="muted">{d.repair.description}</div>}</div>)}</> : <div className="msg pending">{text.doctorLoading}</div>}{doctorMsg && <div className="msg pending" role="status">{doctorMsg}</div>}</div></section>}
     {zone === 'diag' && <section className="zone">{diagMessage && <div className={`msg ${diagFailed ? 'err' : 'pending'}`} role="status">{diagMessage}</div>}{diag ? <><h2 id="routes-anchor">{text.routes}</h2><div className="card"><pre>{diag.route_table?.length ? diag.route_table.join('\n') : text.notCollected}</pre></div><h2 id="ifaces-anchor">{text.ifaces}</h2><div className="card"><table><thead><tr>{text.diagCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{ifaceList.length ? ifaceList.map((item, i) => <tr key={`${item.name}-${i}`}><td className="mono">{item.name || '—'}</td><td className="mono">{item.ipv4 ? `${item.ipv4}${item.prefix != null ? `/${item.prefix}` : ''}` : '—'}</td><td>{item.state || '—'}</td><td>{item.mtu ?? '?'}</td><td>{item.description || '—'}</td></tr>) : <tr><td colSpan={5} className="muted">{text.notCollected}</td></tr>}</tbody></table></div><h2 id="wg-anchor">{text.wg}</h2><div className="card"><table><thead><tr>{text.wgCols.map((col) => <th key={col}>{col}</th>)}</tr></thead><tbody>{diag.wg?.length ? diag.wg.map((peer, i) => <tr key={`${peer.endpoint}-${i}`}><td className="mono">{peer.endpoint || '—'}</td><td className="mono">{peer.allowed_ips || '—'}</td><td>{time(peer.last_handshake, lang, text)}</td><td className="mono">↓{bytes(peer.rx_bytes)} ↑{bytes(peer.tx_bytes)}</td></tr>) : <tr><td colSpan={4} className="muted">{text.noPeersWg}</td></tr>}</tbody></table></div></> : <div className="msg pending">{text.diagLoading}</div>}</section>}
@@ -792,59 +818,12 @@ function draftsToView(drafts: ServiceDraft[]): ServicePublishView[] {
   });
 }
 
-function parseIpv4(value: string): number | null {
-  const parts = value.trim().split('.');
-  if (parts.length !== 4) return null;
-  let bits = 0;
-  for (const part of parts) {
-    if (!/^\d{1,3}$/.test(part)) return null;
-    const n = Number(part);
-    if (n > 255) return null;
-    bits = bits * 256 + n;
-  }
-  return bits >>> 0;
-}
-
-function validIpOrCidr(value: string): boolean {
-  const slash = value.indexOf('/');
-  if (slash < 0) return parseIpv4(value) !== null;
-  if (parseIpv4(value.slice(0, slash)) === null) return false;
-  const prefix = Number(value.slice(slash + 1));
-  return Number.isInteger(prefix) && prefix >= 0 && prefix <= 32;
-}
-
-/** Mirror of `apps/agent/src/host_info.rs::ip_allowed`: empty = any peer. */
-function ipAllowed(allowIps: string[] | undefined, clientIp: string | undefined): boolean {
-  if (!allowIps?.length) return true;
-  const ip = clientIp ? parseIpv4(clientIp) : null;
-  if (ip === null) return false;
-  return allowIps.some((entry) => {
-    const text = entry.trim();
-    const slash = text.indexOf('/');
-    if (slash < 0) return parseIpv4(text) === ip;
-    const base = parseIpv4(text.slice(0, slash));
-    const prefix = Number(text.slice(slash + 1));
-    if (base === null || !Number.isInteger(prefix) || prefix < 0 || prefix > 32) return false;
-    const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
-    return (ip & mask) === (base & mask);
-  });
-}
-
 function inferLaunch(name: string, port: number): string {
   const lower = name.toLowerCase();
   if (lower.includes('ssh') || port === 22) return 'ssh';
   if (lower.includes('rdp') || lower.includes('remote desktop') || port === 3389) return 'rdp';
   if (lower.includes('http') || lower.includes('web') || [80, 443, 8080, 8443].includes(port)) return 'http';
   return 'copy';
-}
-
-/** Short, recognisable label + icon for a peer's published service. */
-function serviceGlyph(launch: string, name: string, port: number): React.ReactNode {
-  const kind = launch || inferLaunch(name, port);
-  if (kind === 'ssh') return <><span className="svc-glyph">&gt;_</span>SSH</>;
-  if (kind === 'rdp') return <><span className="svc-glyph">▣</span>RDP</>;
-  if (kind === 'http') return <><span className="svc-glyph">◎</span>HTTP</>;
-  return <><span className="svc-glyph">⧉</span>{name.length > 10 ? `${name.slice(0, 10)}…` : name}</>;
 }
 
 function launchLabel(kind: string, t: Texts): string {
