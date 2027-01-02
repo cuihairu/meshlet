@@ -212,7 +212,7 @@ impl AuthStore {
         granted_by: &UserId,
         now: &Timestamp,
     ) -> Result<(), RbacStoreError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let exists: Option<(String,)> = sqlx::query_as("SELECT id FROM networks WHERE id = ?")
             .bind(network_id)
             .fetch_optional(&mut *tx)
@@ -252,7 +252,7 @@ impl AuthStore {
         user_id: &UserId,
         now: &Timestamp,
     ) -> Result<(), RbacStoreError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let sole = solely_owned_networks_tx(&mut tx, user_id).await?;
         if sole.iter().any(|n| n == network_id) {
             return Err(RbacStoreError::Domain(
@@ -294,7 +294,7 @@ impl AuthStore {
         &self,
         user_id: &UserId,
     ) -> Result<Vec<String>, RbacStoreError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         solely_owned_networks_tx(&mut tx, user_id).await
     }
 
@@ -384,7 +384,7 @@ impl AuthStore {
         target: &UserId,
         new_role: InstanceRole,
     ) -> Result<(), RbacStoreError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let actor_role = active_instance_role_tx(&mut tx, actor).await?;
         let (target_role, _) = active_or_any_account_tx(&mut tx, target).await?;
         let owners: i64 = sqlx::query_scalar(
@@ -419,7 +419,7 @@ impl AuthStore {
         status: AccountStatus,
         now: &Timestamp,
     ) -> Result<(), RbacStoreError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let actor_role = active_instance_role_tx(&mut tx, actor).await?;
         let (target_role, target_status) = active_or_any_account_tx(&mut tx, target).await?;
         if status == AccountStatus::Deactivated && target_status != AccountStatus::Deactivated {
@@ -467,7 +467,7 @@ impl AuthStore {
         keep_token_hash: Option<&str>,
         now: &Timestamp,
     ) -> Result<(), sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query("UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?")
             .bind(new_hash)
             .bind(&user_id.0)
@@ -505,7 +505,7 @@ impl AuthStore {
         user: &User,
         now: &Timestamp,
     ) -> Result<(), RbacStoreError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let used = sqlx::query(
             "UPDATE account_invitations SET used_at = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL",
         )
@@ -653,7 +653,7 @@ impl AuthStore {
         user: &User,
         now: &Timestamp,
     ) -> Result<AccountInvitationRow, RbacStoreError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let row = sqlx::query(
             "SELECT id, email, instance_role, network_id, network_role, invited_by, created_at, expires_at, used_at, revoked_at \
              FROM account_invitations WHERE token_hash = ?",

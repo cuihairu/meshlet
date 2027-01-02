@@ -43,7 +43,13 @@ pub async fn connect(url: &str) -> Result<SqlitePool, sqlx::Error> {
                     sqlx::query("PRAGMA synchronous = NORMAL")
                         .execute(&mut *conn)
                         .await?;
-                    sqlx::query("PRAGMA busy_timeout = 5000")
+                    // 10s (was 5s): a small host under memory pressure can stall a
+                    // SQLite writer past 5s, turning bursty contention into HTTP 500s
+                    // on the heartbeat / receipt paths. Keep it below the agent's
+                    // 15s heartbeat client timeout so a prolonged stall returns a
+                    // fast 500 the agent can retry, not an opaque transport timeout
+                    // that trips offline auto-netcheck.
+                    sqlx::query("PRAGMA busy_timeout = 10000")
                         .execute(&mut *conn)
                         .await?;
                 }

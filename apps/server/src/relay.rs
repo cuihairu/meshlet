@@ -265,7 +265,7 @@ pub(crate) async fn create_relay_handler(
     let mut tx = state
         .auth
         .pool()
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| ServiceError::Internal(e.to_string()))?;
     sqlx::query(
@@ -387,7 +387,7 @@ pub(crate) async fn delete_relay_handler(
     let mut tx = state
         .auth
         .pool()
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| ServiceError::Internal(e.to_string()))?;
     // Refuse deleting a relay that is still a device's home/backup until reassigned.
@@ -554,7 +554,7 @@ pub(crate) async fn assign_home_relays_handler(
     let mut tx = state
         .auth
         .pool()
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| ServiceError::Internal(e.to_string()))?;
     for a in &planned {

@@ -478,7 +478,7 @@ impl AuthStore {
         provider_id: &str,
         user_id: &UserId,
     ) -> Result<(), ExternalStoreError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM external_identities WHERE user_id = ?")
                 .bind(&user_id.0)
